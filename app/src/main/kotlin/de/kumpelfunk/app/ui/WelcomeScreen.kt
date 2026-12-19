@@ -31,6 +31,7 @@ import de.kumpelfunk.app.R
 
 const val URL_TERMS = "https://kumpelfunk.de/nutzung"
 const val URL_PRIVACY = "https://kumpelfunk.de/datenschutz"
+const val URL_SOURCE = "https://github.com/bambiplanlos/kumpelfunk"
 
 @Composable
 fun WelcomeScreen(onAccepted: () -> Unit) {
@@ -56,6 +57,7 @@ fun LegalLinks() {
     Column {
         TextButton({ links.openUri(URL_TERMS) }) { Text(stringResource(R.string.link_terms)) }
         TextButton({ links.openUri(URL_PRIVACY) }) { Text(stringResource(R.string.link_privacy)) }
+        TextButton({ links.openUri(URL_SOURCE) }) { Text(stringResource(R.string.link_source)) }
     }
 }
 

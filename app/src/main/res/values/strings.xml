@@ -87,6 +87,7 @@
     <string name="welcome_next">Weiter</string>
     <string name="link_terms">Nutzungsbedingungen</string>
     <string name="link_privacy">Datenschutzerklärung</string>
+    <string name="link_source">Quellcode</string>
     <string name="contact_verify">Sicherheit prüfen</string>
     <string name="block">Kontakt blockieren</string>
     <string name="block_confirm">Blockieren</string>
