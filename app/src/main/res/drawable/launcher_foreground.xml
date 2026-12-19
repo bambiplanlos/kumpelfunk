@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Schlägel und Eisen, das Zeichen der Bergleute, in einer Sprechblase. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#E0A070"
+        android:pathData="M36,31h36a7,7 0,0 1,7 7v26a7,7 0,0 1,-7 7H54L42,81V71h-6a7,7 0,0 1,-7 -7V38a7,7 0,0 1,7 -7z" />
+    <group android:pivotX="54" android:pivotY="51" android:rotation="45">
+        <path android:fillColor="#15181B" android:pathData="M52.4,38h3.2v30h-3.2z" />
+        <path android:fillColor="#15181B" android:pathData="M46,35h16v7.5h-16z" />
+    </group>
+    <group android:pivotX="54" android:pivotY="51" android:rotation="-45">
+        <path android:fillColor="#15181B" android:pathData="M52.4,38h3.2v30h-3.2z" />
+        <path android:fillColor="#15181B" android:pathData="M46,38.7L49,35h13v7.5H49z" />
+    </group>
+</vector>

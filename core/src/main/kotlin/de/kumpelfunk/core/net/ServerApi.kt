@@ -1,0 +1,35 @@
+package de.kumpelfunk.core.net
+
+import de.kumpelfunk.core.wire.ClientFrame
+import de.kumpelfunk.core.wire.KeyBundle
+import de.kumpelfunk.core.wire.OneTimeKey
+import de.kumpelfunk.core.wire.RegisterRequest
+import de.kumpelfunk.core.wire.RegisterResponse
+import de.kumpelfunk.core.wire.ServerFrame
+import de.kumpelfunk.core.wire.SignedKeysUpload
+
+/** Der Server hat geantwortet, aber abgelehnt. */
+class ApiRejected(val status: Int, val code: String) : Exception("server rejected request: $status")
+
+/** Alle Aufrufe werfen [ApiRejected] oder bei Netzproblemen [java.io.IOException]. */
+interface ServerApi {
+    suspend fun register(request: RegisterRequest): RegisterResponse
+    suspend fun login(username: String, sign: (ByteArray) -> ByteArray)
+    suspend fun keyBundle(username: String): KeyBundle
+    suspend fun uploadOneTimeKeys(keys: List<OneTimeKey>)
+    suspend fun uploadSignedKeys(keys: SignedKeysUpload)
+
+    /** Hält die Verbindung und kehrt zurück, wenn sie endet. */
+    suspend fun connect(onOpen: suspend () -> Unit, onFrame: suspend (ServerFrame) -> Unit)
+    suspend fun send(frame: ClientFrame)
+    suspend fun uploadBlob(data: ByteArray): String
+    suspend fun downloadBlob(id: String): ByteArray
+    suspend fun deleteBlob(id: String)
+
+    /** Ein Blockierter erfährt davon nichts. */
+    suspend fun setBlocked(username: String, blocked: Boolean)
+    suspend fun deleteAccount()
+
+    /** Kennung zum Wecken dieses Handys, null zum Abmelden. */
+    suspend fun setPushToken(token: String?)
+}

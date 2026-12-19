@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+.idea/
+build/
+local.properties
+.superpowers/
+certs/
+*.db
+*.db-wal
+*.db-shm
+*.p12
+*.key
+server-data/
+*.pass

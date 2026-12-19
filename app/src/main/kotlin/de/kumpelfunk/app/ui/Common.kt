@@ -1,0 +1,146 @@
+package de.kumpelfunk.app.ui
+
+import android.text.format.DateUtils
+import androidx.annotation.StringRes
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import de.kumpelfunk.app.R
+import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.app.images.InvalidImageException
+import de.kumpelfunk.core.client.ConnectionState
+import de.kumpelfunk.core.client.ContactException
+import de.kumpelfunk.core.client.ImageTooLargeException
+import de.kumpelfunk.core.net.ApiRejected
+import de.kumpelfunk.core.wire.ErrorCodes
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import java.io.IOException
+
+@StringRes
+fun errorText(error: Exception): Int = when (error) {
+    is IOException -> R.string.error_offline
+    is InvalidImageException -> R.string.error_invalid_image
+    is ImageTooLargeException -> R.string.error_image_too_large
+    is ContactException -> when (error.reason) {
+        ContactException.Reason.INVALID_NAME -> R.string.error_invalid_name
+        ContactException.Reason.OWN_NAME -> R.string.error_own_name
+        ContactException.Reason.UNKNOWN_USER -> R.string.error_unknown_user
+        ContactException.Reason.KEY_MISMATCH -> R.string.error_key_mismatch
+    }
+    is ApiRejected -> when {
+        error.code == ErrorCodes.NAME_TAKEN -> R.string.error_name_taken
+        error.code == ErrorCodes.BAD_INVITE -> R.string.error_bad_invite
+        error.status == 429 -> R.string.error_too_many
+        else -> R.string.error_generic
+    }
+    else -> R.string.error_generic
+}
+
+/** Eine Aufgabe im Hintergrund, die weiterläuft, wenn das Handy gedreht wird. */
+class TaskViewModel : ViewModel() {
+    data class State(val busy: Boolean = false, @param:StringRes val error: Int? = null, val result: String? = null)
+
+    val state = MutableStateFlow(State())
+
+    fun start(task: suspend () -> String) {
+        if (state.value.busy) return
+        state.value = State(busy = true)
+        viewModelScope.launch(Dispatchers.IO) {
+            state.value = try {
+                State(result = task())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                State(error = errorText(e))
+            }
+        }
+    }
+
+    fun reset() { state.value = State() }
+}
+
+@Composable
+fun BackButton(onClick: () -> Unit) = IconButton(onClick) {
+    Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
+}
+
+@Composable
+fun Avatar(name: String) = Box(
+    Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+    contentAlignment = Alignment.Center,
+) {
+    Text(
+        name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimaryContainer,
+        style = MaterialTheme.typography.titleMedium,
+    )
+}
+
+/** Nur sichtbar, wenn etwas nicht stimmt. */
+@Composable
+fun ConnectionBanner(container: AppContainer) {
+    val state by container.client.connection.collectAsStateWithLifecycle()
+    val text = when (state) {
+        ConnectionState.OFFLINE -> R.string.offline_banner
+        ConnectionState.ACCOUNT_REVOKED -> R.string.revoked_banner
+        else -> return
+    }
+    var asking by rememberSaveable { mutableStateOf(false) }
+    if (asking) {
+        val scope = rememberCoroutineScope()
+        ConfirmDialog(
+            stringResource(R.string.reset_question), stringResource(R.string.reset_explain), R.string.reset_confirm,
+            onDismiss = { asking = false },
+        ) { scope.launch(Dispatchers.IO + NonCancellable) { container.resetAccount() } }
+    }
+    if (state == ConnectionState.ACCOUNT_REVOKED) {
+        Button({ asking = true }, Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(stringResource(R.string.reset_button))
+        }
+    }
+    Text(
+        stringResource(text),
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.errorContainer)
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        color = MaterialTheme.colorScheme.onErrorContainer,
+        style = MaterialTheme.typography.bodyMedium,
+        textAlign = TextAlign.Center,
+    )
+}
+
+/** Heute die Uhrzeit, sonst das Datum. */
+@Composable
+fun timeText(timestamp: Long): String {
+    val flags = if (DateUtils.isToday(timestamp)) DateUtils.FORMAT_SHOW_TIME
+    else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_NUMERIC_DATE
+    return DateUtils.formatDateTime(LocalContext.current, timestamp, flags)
+}

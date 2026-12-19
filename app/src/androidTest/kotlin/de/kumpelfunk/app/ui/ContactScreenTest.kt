@@ -1,0 +1,154 @@
+package de.kumpelfunk.app.ui
+
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import de.kumpelfunk.core.store.Contact
+import de.kumpelfunk.core.store.MessageState
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.After
+import org.junit.Rule
+import org.junit.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+// Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
+@OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
+class ContactScreenTest {
+    @get:Rule
+    val compose = createComposeRule(StandardTestDispatcher())
+    private val screen = TestScreen(compose)
+    private val api = FakeServerApi()
+    private val container = testContainer(api)
+
+    @After
+    fun closeScreen() = screen.close()
+
+    private fun openChat() {
+        container.store.saveContact(Contact("bob"))
+        screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
+        compose.await("bob")
+        compose.onNodeWithText("bob").performClick()
+        compose.waitUntil(WAIT) { compose.count("bob") == 1 && compose.count("Kumpelfunk") == 0 }
+    }
+
+    private fun openContact() {
+        openChat()
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Kontakt blockieren")
+    }
+
+    private fun press(text: String) = compose.onNodeWithText(text).press()
+    private fun confirm() = compose.onNodeWithTag("confirm").performClick()
+    private fun blocked() = container.store.contact("bob")!!.blocked
+
+    @Test
+    fun blockierenUndAufheben() {
+        openContact()
+        press("Kontakt blockieren")
+        compose.onNodeWithText("Abbrechen").performClick()
+        assertFalse(blocked())
+        press("Kontakt blockieren")
+        confirm()
+        compose.waitUntil(WAIT) { blocked() }
+        assertEquals(listOf("bob" to true), api.blocks.toList())
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.await("Du hast bob blockiert.")
+        assertEquals(0, compose.count("Nachricht"))
+        compose.onNodeWithText("Blockierung aufheben").performClick()
+        compose.waitUntil(WAIT) { !blocked() }
+        compose.await("Nachricht")
+    }
+
+    @Test
+    fun blockierenOhneNetzMeldetFehler() {
+        openContact()
+        api.offline = true
+        press("Kontakt blockieren")
+        confirm()
+        compose.await("Keine Verbindung zum Server.")
+        assertFalse(blocked())
+    }
+
+    @Test
+    fun chatLoeschenNurNachRueckfrage() {
+        container.store.saveMessage(message("1", "alt", MessageState.RECEIVED))
+        openContact()
+        press("Chat löschen")
+        assertEquals(1, container.store.messages("bob").size)
+        confirm()
+        compose.waitUntil(WAIT) { container.store.messages("bob").isEmpty() }
+        assertNotNull(container.store.contact("bob"))
+    }
+
+    @Test
+    fun meldungEnthaeltNamenAberKeineNachrichten() {
+        container.store.saveMessage(message("1", "GEHEIM", MessageState.RECEIVED))
+        val uri = reportUri("bob", "anna").toString()
+        assertTrue(uri.startsWith("mailto:kontakt.kumpelfunk@gmail.com?"), uri)
+        assertTrue("bob" in uri && "anna" in uri)
+        assertFalse("GEHEIM" in uri)
+    }
+
+    @Test
+    fun nichtZugestelltesErneutSenden() {
+        api.addUser("bob")
+        container.store.saveMessage(message("1", "nochmal", MessageState.NOT_DELIVERED))
+        openChat()
+        compose.await("Nicht zugestellt. Erneut senden")
+        compose.onNodeWithText("Nicht zugestellt. Erneut senden").performClick()
+        compose.waitUntil(WAIT) { container.store.outgoing("1")!!.state != MessageState.NOT_DELIVERED }
+    }
+
+    @Test
+    fun kontoLoeschenVerlangtDenEigenenNamen() {
+        container.store.saveContact(Contact("bob"))
+        screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
+        compose.await("bob")
+        compose.onNodeWithContentDescription("Einstellungen").performClick()
+        press("Konto löschen")
+        compose.onNodeWithTag("confirm").assertIsNotEnabled()
+        compose.onNodeWithTag("confirmName").performTextInput("bob")
+        compose.onNodeWithTag("confirm").assertIsNotEnabled()
+        compose.onNodeWithTag("confirmName").performTextReplacement("Anna")
+        compose.onNodeWithTag("confirm").assertIsEnabled()
+        api.offline = true
+        confirm()
+        compose.await("Keine Verbindung zum Server.")
+        assertEquals("anna", container.store.username())
+
+        api.offline = false
+        press("Konto löschen")
+        compose.onNodeWithTag("confirmName").performTextReplacement("anna")
+        confirm()
+        compose.await("Loslegen")
+        assertNull(container.store.username())
+        assertNull(container.store.contact("bob"))
+        assertEquals(1, api.deletions)
+    }
+
+    @Test
+    fun gesperrtesKontoKannSichNeuAnmelden() {
+        api.revoked = true
+        container.store.saveContact(Contact("bob"))
+        screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
+        compose.waitUntil(20_000) { compose.count("Neu anmelden") == 1 }
+        compose.onNodeWithText("Neu anmelden").performClick()
+        compose.onNodeWithText("bob").assertIsDisplayed()
+        confirm()
+        compose.await("Loslegen")
+        assertNull(container.store.username())
+    }
+}

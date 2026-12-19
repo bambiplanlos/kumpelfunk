@@ -1,0 +1,85 @@
+package de.kumpelfunk.server
+
+import io.ktor.utils.io.ByteReadChannel
+import io.ktor.utils.io.readAvailable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.attribute.FileTime
+import java.time.Clock
+import kotlin.io.path.deleteIfExists
+import kotlin.io.path.getLastModifiedTime
+import kotlin.io.path.isRegularFile
+import kotlin.io.path.listDirectoryEntries
+import kotlin.io.path.outputStream
+
+@Serializable
+data class BlobResponse(val blobId: String)
+
+/** Verschlüsselte Bilder als Dateien. Den Schlüssel kennt der Server nie, das Konto merkt er sich nur für die Grenze. */
+class Blobs(
+    private val dir: Path,
+    private val db: Database,
+    private val clock: Clock,
+    private val bytesPerAccount: Long = Limits().blobBytesPerAccount,
+) {
+    init { Files.createDirectories(dir) }
+
+    /** null, wenn die Daten oder alle wartenden Bilder des Kontos zusammen zu groß sind. */
+    suspend fun save(accountId: String, input: ByteReadChannel): String? = withContext(Dispatchers.IO) {
+        val id = randomId(32)
+        val part = dir.resolve("$id.part")
+        try {
+            var total = 0L
+            val buffer = ByteArray(64 * 1024)
+            part.outputStream().use { output ->
+                while (true) {
+                    val count = input.readAvailable(buffer)
+                    if (count < 0) break
+                    total += count
+                    if (total > MAX_SIZE) return@withContext null
+                    output.write(buffer, 0, count)
+                }
+            }
+            if (!reserve(id, accountId, Files.size(part))) return@withContext null
+            Files.setLastModifiedTime(part, FileTime.from(clock.instant()))
+            Files.move(part, dir.resolve(id))
+            id
+        } finally {
+            part.deleteIfExists()
+        }
+    }
+
+    private fun reserve(id: String, accountId: String, size: Long): Boolean = db.tx {
+        val used = query("SELECT coalesce(sum(size), 0) FROM blobs WHERE account_id = ?", accountId) { it.getLong(1) }.single()
+        if (used + size > bytesPerAccount) return@tx false
+        update("INSERT INTO blobs (id, account_id, size) VALUES (?, ?, ?)", id, accountId, size)
+        true
+    }
+
+    private fun forget(id: String) { db.tx { update("DELETE FROM blobs WHERE id = ?", id) } }
+
+    fun file(id: String): Path? = id.takeIf(VALID_ID::matches)?.let(dir::resolve)?.takeIf { it.isRegularFile() }
+
+    fun delete(id: String) {
+        file(id)?.deleteIfExists()
+        forget(id)
+    }
+
+    fun cleanup() {
+        val limit = FileTime.from(clock.instant().minus(RETENTION))
+        for (file in dir.listDirectoryEntries()) {
+            if (file.getLastModifiedTime() > limit) continue
+            file.deleteIfExists()
+            forget(file.fileName.toString())
+        }
+    }
+
+    companion object {
+        /** 10 MB Bild plus Reserve für die Verschlüsselung. */
+        const val MAX_SIZE = 10 * 1024 * 1024 + 16 * 1024
+        private val VALID_ID = Regex("[A-Za-z0-9_-]{43}")
+    }
+}

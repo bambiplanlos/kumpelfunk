@@ -1,0 +1,154 @@
+package de.kumpelfunk.app.ui
+
+import android.content.Context
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.junit4.ComposeContentTestRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.test.core.app.ApplicationProvider
+import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.crypto.SignalCryptoEngine
+import de.kumpelfunk.core.net.ApiRejected
+import de.kumpelfunk.core.net.ServerApi
+import de.kumpelfunk.core.store.InMemoryKumpelfunkStore
+import de.kumpelfunk.core.store.MessageState
+import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.wire.ClientFrame
+import de.kumpelfunk.core.wire.KeyBundle
+import de.kumpelfunk.core.wire.OneTimeKey
+import de.kumpelfunk.core.wire.RegisterRequest
+import de.kumpelfunk.core.wire.RegisterResponse
+import de.kumpelfunk.core.wire.ServerFrame
+import de.kumpelfunk.core.wire.SignedKeysUpload
+import kotlinx.coroutines.awaitCancellation
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
+
+const val WAIT = 5_000L
+
+/**
+ * Baut die Oberfläche im Hauptthread wieder ab. Bliebe sie stehen, würde die Testregel die laufenden
+ * Effekte am Ende im Test-Thread abbrechen, und androidx.lifecycle verweigert das.
+ */
+class TestScreen(private val compose: ComposeContentTestRule) {
+    var visible by mutableStateOf(true)
+        private set
+
+    fun show(content: @Composable () -> Unit) = compose.setContent { if (visible) content() }
+
+    fun close() {
+        compose.runOnUiThread { visible = false }
+        compose.waitForIdle()
+    }
+}
+
+/** Server im Arbeitsspeicher: kennt Schlüsselpakete, stellt aber nichts zu. */
+class FakeServerApi : ServerApi {
+    var registerError: Exception? = null
+    var offline = false
+    var revoked = false
+    var deletions = 0
+    val blocks = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
+    var logins = 0
+    val pushTokens = java.util.concurrent.CopyOnWriteArrayList<String?>()
+    val blobs = mutableMapOf<String, ByteArray>()
+    val registered = mutableListOf<String>()
+    private val bundles = mutableMapOf<String, KeyBundle>()
+
+    /** Legt einen Benutzer an und gibt seinen Schlüssel zurück. */
+    fun addUser(name: String): ByteArray {
+        val keys = SignalCryptoEngine(InMemoryKumpelfunkStore()).createAccountKeys()
+        bundles[name] = KeyBundle(
+            "acc-" + keys.registrationId, keys.identityKey, keys.registrationId, keys.signedPreKey, keys.kyberPreKey, null,
+        )
+        return keys.identityKey
+    }
+
+    private fun checkOnline() { if (offline) throw IOException("offline") }
+
+    override suspend fun register(request: RegisterRequest): RegisterResponse {
+        checkOnline()
+        registerError?.let { throw it }
+        registered += request.username
+        return RegisterResponse("acc-own")
+    }
+    override suspend fun login(username: String, sign: (ByteArray) -> ByteArray) {
+        logins++
+        checkOnline()
+        if (revoked) throw ApiRejected(401, "")
+    }
+    override suspend fun keyBundle(username: String): KeyBundle {
+        checkOnline()
+        return bundles[username] ?: throw ApiRejected(404, "UNKNOWN_USER")
+    }
+    override suspend fun uploadOneTimeKeys(keys: List<OneTimeKey>) = Unit
+    override suspend fun uploadSignedKeys(keys: SignedKeysUpload) = Unit
+    /** Was der Server über die Weck-Kennung sagt. */
+    var forgetsPushToken = false
+
+    override suspend fun connect(onOpen: suspend () -> Unit, onFrame: suspend (ServerFrame) -> Unit) {
+        onOpen()
+        onFrame(ServerFrame.Drained(pushRegistered = pushTokens.isNotEmpty() && !forgetsPushToken))
+        awaitCancellation()
+    }
+    override suspend fun send(frame: ClientFrame) = Unit
+    override suspend fun uploadBlob(data: ByteArray) = "a".repeat(43)
+    override suspend fun downloadBlob(id: String): ByteArray {
+        checkOnline()
+        return blobs[id] ?: throw ApiRejected(404, "")
+    }
+    override suspend fun deleteBlob(id: String) = Unit
+    override suspend fun setBlocked(username: String, blocked: Boolean) {
+        checkOnline()
+        blocks += username to blocked
+    }
+    override suspend fun deleteAccount() {
+        checkOnline()
+        deletions++
+    }
+    override suspend fun setPushToken(token: String?) {
+        checkOnline()
+        pushTokens += token
+    }
+}
+
+private val testRun = AtomicInteger()
+
+/** Jeder Test bekommt einen eigenen Ordner, denn die Datenbank des vorigen kann noch offen sein. */
+fun testContainer(api: FakeServerApi, registeredAs: String? = "anna"): AppContainer {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val number = testRun.incrementAndGet()
+    if (number == 1) {
+        context.noBackupFilesDir.listFiles { file -> file.name.startsWith("ui-test") }?.forEach { it.deleteRecursively() }
+    }
+    val name = "ui-test-$number"
+    context.getSharedPreferences("settings-$name", Context.MODE_PRIVATE).edit().clear().commit()
+    return AppContainer(context, api, name).also { container ->
+        container.settings.consented = true
+        if (registeredAs != null) {
+            SignalCryptoEngine(container.store).createAccountKeys()
+            container.store.saveAccount(registeredAs, "acc-own")
+        }
+    }
+}
+
+fun message(id: String, text: String?, state: MessageState, chat: String = "bob", time: Long = 1_000) = StoredMessage(
+    id, chat, state !in setOf(MessageState.RECEIVED, MessageState.UNDECRYPTABLE), text?.let { Content.Text(it) },
+    state, time, read = false,
+)
+
+/**
+ * Löst den Knopf direkt aus. performScrollTo() läuft endlos, wenn die Bildschirmtastatur den Knopf verdeckt,
+ * und performClick() träfe ihn dann nicht.
+ */
+fun SemanticsNodeInteraction.press() = assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+
+fun ComposeContentTestRule.count(text: String) = onAllNodesWithText(text).fetchSemanticsNodes().size
+fun ComposeContentTestRule.await(text: String) = waitUntil(WAIT) { count(text) > 0 }

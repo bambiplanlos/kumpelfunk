@@ -1,0 +1,4 @@
+body{margin:0 auto;max-width:44rem;padding:2rem 1.2rem 4rem;background:#fbf7f3;color:#1d1b19;font:17px/1.65 system-ui,sans-serif}
+h1,h2{color:#8a4b1f;line-height:1.25}h2{margin-top:2.2rem;font-size:1.25rem}a{color:#8a4b1f}
+nav{margin-bottom:2rem;display:flex;flex-wrap:wrap;gap:.4rem 1.2rem}
+@media(prefers-color-scheme:dark){body{background:#15181b;color:#e6e2de}h1,h2,a{color:#e0a070}}

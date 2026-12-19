@@ -1,0 +1,134 @@
+package de.kumpelfunk.app.ui
+
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
+import de.kumpelfunk.app.R
+import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.core.wire.Username
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+
+const val CONTACT_MAIL = "kontakt.kumpelfunk@gmail.com"
+
+/** Nur die beiden Namen. Was passiert ist, schreibt man selbst dazu, Nachrichten gehen nie automatisch mit. */
+fun reportUri(username: String, own: String): Uri = Uri.parse(
+    "mailto:$CONTACT_MAIL?subject=" + Uri.encode("Kumpelfunk: Kontakt $username melden") + "&body=" +
+        Uri.encode("Ich möchte den Kontakt „$username“ melden.\nMein Benutzername: $own\n\nWas ist passiert?\n\n"),
+)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit) {
+    val contact by remember(username) { container.store.observeContact(username) }.collectAsStateWithLifecycle(null)
+    val own by produceState("") { value = withContext(Dispatchers.IO) { container.store.username().orEmpty() } }
+    val task = viewModel<TaskViewModel>(key = "contact/$username")
+    val state by task.state.collectAsStateWithLifecycle()
+    var asking by rememberSaveable { mutableStateOf<String?>(null) }
+    var noMail by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val blocked = contact?.blocked == true
+
+    Scaffold(topBar = { TopAppBar({ Text(username) }, navigationIcon = { BackButton(onBack) }) }) { padding ->
+        Column(
+            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(24.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Avatar(username)
+                Text(
+                    stringResource(if (contact?.verified == true) R.string.verify_done else R.string.verify_open, username),
+                )
+            }
+            Button(onVerify, Modifier.fillMaxWidth()) { Text(stringResource(R.string.contact_verify)) }
+            OutlinedButton({ asking = if (blocked) "unblock" else "block" }, Modifier.fillMaxWidth(), enabled = !state.busy) {
+                Text(stringResource(if (blocked) R.string.unblock else R.string.block))
+            }
+            OutlinedButton({
+                try {
+                    context.startActivity(Intent(Intent.ACTION_SENDTO, reportUri(username, own)))
+                } catch (_: ActivityNotFoundException) {
+                    noMail = true
+                }
+            }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.report)) }
+            if (noMail) Text(stringResource(R.string.report_no_mail, CONTACT_MAIL))
+            OutlinedButton({ asking = "delete" }, Modifier.fillMaxWidth(), enabled = !state.busy) {
+                Text(stringResource(R.string.delete_chat))
+            }
+            state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+        }
+    }
+    when (asking) {
+        "block" -> ConfirmDialog(stringResource(R.string.block_question, username), stringResource(R.string.block_explain), R.string.block_confirm, { asking = null }) {
+            task.start { container.client.setBlocked(username, true); "" }
+        }
+        "unblock" -> ConfirmDialog(stringResource(R.string.unblock_question, username), stringResource(R.string.unblock_explain), R.string.unblock, { asking = null }) {
+            task.start { container.client.setBlocked(username, false); "" }
+        }
+        "delete" -> ConfirmDialog(stringResource(R.string.delete_chat_question, username), stringResource(R.string.delete_chat_explain), R.string.delete, { asking = null }) {
+            task.start { container.deleteChat(username); "" }
+        }
+    }
+}
+
+/** Mit [typedName] muss der Name zur Bestätigung eingetippt werden. */
+@Composable
+fun ConfirmDialog(
+    title: String, text: String, action: Int, onDismiss: () -> Unit, typedName: String? = null, onConfirm: () -> Unit,
+) {
+    var typed by rememberSaveable { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(text)
+                if (typedName != null) {
+                    OutlinedTextField(
+                        typed, { typed = it }, Modifier.testTag("confirmName"), singleLine = true,
+                        label = { Text(stringResource(R.string.register_username)) },
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                { onDismiss(); onConfirm() }, Modifier.testTag("confirm"),
+                enabled = typedName == null || Username.normalize(typed) == typedName,
+            ) { Text(stringResource(action), color = MaterialTheme.colorScheme.error) }
+        },
+        dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },
+    )
+}

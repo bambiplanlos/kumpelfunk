@@ -1,0 +1,102 @@
+package de.kumpelfunk.app.service
+
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.app.Person
+import de.kumpelfunk.app.R
+import de.kumpelfunk.app.ui.MainActivity
+import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.store.StoredMessage
+
+enum class NotificationDetail { NAME_AND_TEXT, NAME, NONE }
+
+/** Name und Text entstehen erst hier auf dem Handy. Auf dem gesperrten Bildschirm steht nur „Neue Nachricht“. */
+class Notifier(
+    private val context: Context,
+    private val allowed: () -> Boolean = { NotificationManagerCompat.from(context).areNotificationsEnabled() },
+    private val revealingLockScreen: () -> Boolean = { isRevealingLockScreen(context) },
+    private val detail: () -> NotificationDetail,
+) {
+    private val manager = NotificationManagerCompat.from(context)
+
+    init {
+        context.getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel(CHANNEL, context.getString(R.string.channel_messages), NotificationManager.IMPORTANCE_HIGH),
+        )
+    }
+
+    /** Zeigt alle ungelesenen Nachrichten eines Chats oder entfernt die Benachrichtigung, wenn es keine gibt. */
+    @SuppressLint("MissingPermission") // allowed() prüft genau das.
+    fun update(chat: String, unread: List<StoredMessage>, silent: Boolean = false) {
+        if (unread.isEmpty()) return manager.cancel(chat, MESSAGE_ID)
+        if (!allowed()) return
+        val level = if (revealingLockScreen()) NotificationDetail.NONE else detail()
+        val builder = base(if (level == NotificationDetail.NONE) null else chat, chat)
+            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setPublicVersion(base(null, null).build())
+            .setSilent(silent)
+        if (level == NotificationDetail.NAME_AND_TEXT) {
+            val person = Person.Builder().setName(chat).setKey(chat).build()
+            val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.me)).build())
+            for (message in unread.takeLast(MAX_LINES)) style.addMessage(text(message), message.timestamp, person)
+            builder.setStyle(style)
+        }
+        manager.cancel(null, MESSAGE_ID)
+        manager.notify(chat, MESSAGE_ID, builder.build())
+    }
+
+    /** Nach dem Entsperren: Jetzt dürfen Name und Text erscheinen, ohne dass es noch einmal klingelt. */
+    fun refresh(unread: (chat: String) -> List<StoredMessage>) {
+        val shown = context.getSystemService(NotificationManager::class.java).activeNotifications
+        for (chat in shown.filter { it.id == MESSAGE_ID }.mapNotNull { it.tag }) update(chat, unread(chat), silent = true)
+    }
+
+    /** Es wartet etwas, konnte aber noch nicht abgeholt werden. */
+    @SuppressLint("MissingPermission")
+    fun showGeneric() { if (allowed()) manager.notify(null, MESSAGE_ID, base(null, null).build()) }
+
+    fun clearGeneric() = manager.cancel(null, MESSAGE_ID)
+
+    fun clearAll() = manager.cancelAll()
+
+    private fun text(message: StoredMessage): String = when (val content = message.content) {
+        is Content.Text -> content.text.take(MAX_TEXT)
+        is Content.Image -> context.getString(R.string.chats_photo)
+        Content.Unknown -> context.getString(R.string.message_unknown)
+        null -> context.getString(R.string.message_undecryptable)
+    }
+
+    private fun base(title: String?, chat: String?): NotificationCompat.Builder {
+        val open = Intent(context, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .putExtra(MainActivity.EXTRA_CHAT, chat)
+        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        return NotificationCompat.Builder(context, CHANNEL)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title ?: context.getString(R.string.app_name))
+            .setContentText(context.getString(R.string.notification_message))
+            .setContentIntent(PendingIntent.getActivity(context, chat.hashCode(), open, flags))
+            .setAutoCancel(true)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+    }
+
+    companion object {
+        const val MESSAGE_ID = 2
+        private const val CHANNEL = "messages"
+        private const val MAX_LINES = 6
+        private const val MAX_TEXT = 500
+
+        /** Gesperrt, und Android ist so eingestellt, dass es dort auch vertrauliche Inhalte zeigt. */
+        private fun isRevealingLockScreen(context: Context): Boolean =
+            context.getSystemService(KeyguardManager::class.java).isDeviceLocked &&
+                Settings.Secure.getInt(context.contentResolver, "lock_screen_allow_private_notifications", 1) == 1
+    }
+}

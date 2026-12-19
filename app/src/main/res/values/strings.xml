@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Kumpelfunk</string>
+    <string name="back">Zurück</string>
+
+    <string name="register_title">Willkommen bei Kumpelfunk</string>
+    <string name="register_intro">Du brauchst nur einen Einladungscode und einen Namen. Keine Telefonnummer, keine E-Mail.</string>
+    <string name="register_invite">Einladungscode</string>
+    <string name="register_username">Benutzername</string>
+    <string name="register_username_hint">3 bis 24 Zeichen: a–z, 0–9 und _</string>
+    <string name="register_advanced">Erweitert</string>
+    <string name="register_server">Serveradresse</string>
+    <string name="register_submit">Loslegen</string>
+    <string name="register_backup_note">Geht dieses Handy verloren, sind auch deine Chats weg. Eine Sicherung gibt es noch nicht.</string>
+
+    <string name="error_offline">Keine Verbindung zum Server.</string>
+    <string name="error_name_taken">Dieser Name ist schon vergeben.</string>
+    <string name="error_bad_invite">Einladungscode ungültig oder abgelaufen.</string>
+    <string name="error_too_many">Zu viele Versuche. Bitte warte eine Minute.</string>
+    <string name="error_unknown_user">Diesen Benutzer gibt es nicht.</string>
+    <string name="error_own_name">Das bist du selbst.</string>
+    <string name="error_invalid_name">Dieser Name ist ungültig.</string>
+    <string name="error_generic">Das hat nicht geklappt. Bitte versuche es noch einmal.</string>
+
+    <string name="chats_empty_title">Noch keine Chats</string>
+    <string name="chats_empty_text">Tippe oben auf +, um jemanden hinzuzufügen.</string>
+    <string name="chats_no_messages">Noch keine Nachrichten</string>
+    <string name="chats_photo">Foto</string>
+    <string name="push_blocked_title">Dieses Handy lässt sich nicht wecken</string>
+    <string name="push_blocked_text">Ist die App geschlossen, sieht sie nur etwa alle 15 Minuten nach neuen Nachrichten. Meist sperrt ein Werbefilter wie NextDNS, AdGuard oder Pi-hole den Weckdienst. Erlaube dort diese Adresse: firebaseinstallations.googleapis.com</string>
+    <string name="push_blocked_retry">Erneut versuchen</string>
+    <string name="offline_banner">Keine Verbindung</string>
+    <string name="revoked_banner">Dieses Konto wurde gesperrt. Es können keine Nachrichten mehr gesendet oder empfangen werden.</string>
+    <string name="verified">geprüft</string>
+
+    <string name="add_title">Kontakt hinzufügen</string>
+    <string name="error_key_mismatch">Achtung: Der Schlüssel passt nicht zu diesem Namen.</string>
+    <string name="scan_code">Code scannen</string>
+    <string name="scan_no_camera">Kumpelfunk darf die Kamera nicht benutzen. Du kannst den Namen eintippen.</string>
+    <string name="scan_not_kumpelfunk">Das ist kein Kumpelfunk-Code.</string>
+    <string name="scan_other_user">Dieser Code gehört zu %1$s, nicht zu %2$s.</string>
+    <string name="own_code">Dein Code</string>
+    <string name="own_code_hint">Dein Code zum Scannen für andere:</string>
+
+    <string name="verify_title">%1$s prüfen</string>
+    <string name="verify_open">%1$s ist noch nicht geprüft.</string>
+    <string name="verify_done">%1$s ist geprüft.</string>
+    <string name="verify_explain">Trefft euch und scannt gegenseitig eure Codes. Danach weißt du sicher, dass du wirklich mit %1$s schreibst. Das hier ist dein Code:</string>
+    <string name="verify_scan">Code von %1$s scannen</string>
+    <string name="verify_mismatch">Achtung: Der Schlüssel passt nicht zu %1$s.</string>
+    <string name="key_changed">Der Sicherheitsschlüssel von %1$s hat sich geändert. Das passiert bei einem neuen Handy, kann aber auch ein Angriff sein.</string>
+    <string name="key_verify_again">Neu prüfen</string>
+    <string name="key_send_anyway">Trotzdem senden</string>
+
+    <string name="add_submit">Hinzufügen</string>
+
+    <string name="lock_title">Kumpelfunk ist gesperrt</string>
+    <string name="lock_unlock">Entsperren</string>
+    <string name="settings_title">Einstellungen</string>
+    <string name="settings_account">Angemeldet als %1$s</string>
+    <string name="settings_lock">App-Sperre</string>
+    <string name="settings_lock_hint">Fingerabdruck oder Geräte-PIN beim Öffnen und nach einer Minute im Hintergrund.</string>
+    <string name="settings_lock_missing">Richte zuerst in Android eine Bildschirmsperre ein.</string>
+    <string name="settings_screenshots">Screenshots erlauben</string>
+    <string name="settings_screenshots_hint">Ist das aus, sperrt Android Screenshots von Kumpelfunk auf diesem Handy. Dein Gegenüber kann trotzdem welche machen.</string>
+    <string name="settings_server_hint">Nur ändern, wenn der Server umgezogen ist. Deine Chats bleiben erhalten.</string>
+    <string name="settings_server_apply">Adresse übernehmen</string>
+    <string name="settings_about">Kumpelfunk %1$s, Testversion. Noch nicht unabhängig geprüft, bitte nichts wirklich Heikles schreiben. Freie Software unter AGPL-3.0.</string>
+
+    <string name="channel_messages">Nachrichten</string>
+    <string name="me">Ich</string>
+    <string name="settings_notifications">Benachrichtigungen</string>
+    <string name="settings_notifications_hint">Name und Text entschlüsselt erst dein Handy. Auf dem gesperrten Bildschirm steht nur „Neue Nachricht“.</string>
+    <string name="settings_notifications_off">Benachrichtigungen sind ausgeschaltet.</string>
+    <string name="settings_notifications_enable">Einschalten</string>
+    <string name="detail_name_and_text">Name und Text</string>
+    <string name="detail_name">Nur Name</string>
+    <string name="detail_none">Nichts davon</string>
+    <string name="notification_message">Neue Nachricht</string>
+
+    <string name="cancel">Abbrechen</string>
+    <string name="delete">Löschen</string>
+    <string name="welcome_text">Kumpelfunk verschlüsselt deine Nachrichten so, dass nur du und dein Gegenüber sie lesen können. Ohne Telefonnummer, Werbung und Tracking.</string>
+    <string name="welcome_test">Das ist eine Testversion, die noch nicht unabhängig geprüft wurde. Schreib bitte nichts wirklich Heikles.</string>
+    <string name="welcome_age">Ich bin mindestens 16 Jahre alt.</string>
+    <string name="welcome_terms">Ich stimme den Nutzungsbedingungen zu und habe die Datenschutzerklärung gelesen.</string>
+    <string name="welcome_next">Weiter</string>
+    <string name="link_terms">Nutzungsbedingungen</string>
+    <string name="link_privacy">Datenschutzerklärung</string>
+    <string name="contact_verify">Sicherheit prüfen</string>
+    <string name="block">Kontakt blockieren</string>
+    <string name="block_confirm">Blockieren</string>
+    <string name="block_question">%1$s blockieren?</string>
+    <string name="block_explain">Du bekommst keine Nachrichten mehr von diesem Kontakt. Er erfährt nichts davon. Was er solange schreibt, kommt auch später nicht an.</string>
+    <string name="unblock">Blockierung aufheben</string>
+    <string name="unblock_question">Blockierung von %1$s aufheben?</string>
+    <string name="unblock_explain">Neue Nachrichten kommen dann wieder an.</string>
+    <string name="blocked_info">Du hast %1$s blockiert.</string>
+    <string name="report">Kontakt melden</string>
+    <string name="report_no_mail">Auf diesem Handy gibt es keine E-Mail-App. Schreib bitte an %1$s.</string>
+    <string name="delete_chat">Chat löschen</string>
+    <string name="delete_chat_question">Chat mit %1$s löschen?</string>
+    <string name="delete_chat_explain">Alle Nachrichten und Bilder dieses Chats verschwinden von deinem Handy. Bei deinem Gegenüber bleiben sie.</string>
+    <string name="delete_account">Konto löschen</string>
+    <string name="delete_account_question">Konto wirklich löschen?</string>
+    <string name="delete_account_explain">Dein Konto, alle Chats, Bilder und Kontakte werden endgültig gelöscht. Schon zugestellte Nachrichten bleiben bei deinen Kontakten. Tippe zur Bestätigung deinen Namen ein: %1$s</string>
+    <string name="reset_button">Neu anmelden</string>
+    <string name="reset_question">Neu anmelden?</string>
+    <string name="reset_explain">Dafür werden alle Chats und Kontakte auf diesem Handy gelöscht. Du brauchst einen neuen Einladungscode.</string>
+    <string name="reset_confirm">Löschen und neu anmelden</string>
+
+    <string name="image_send">Foto senden</string>
+    <string name="image_large">Foto groß</string>
+    <string name="image_broken">Bild kann nicht angezeigt werden.</string>
+    <string name="image_unavailable">Dieses Bild ist nicht mehr verfügbar.</string>
+    <string name="image_retry">Bild nicht geladen. Zum Wiederholen antippen.</string>
+    <string name="error_invalid_image">Dieses Bild kann nicht gelesen werden.</string>
+    <string name="error_image_too_large">Dieses Bild ist zu groß (höchstens 10 MB).</string>
+    <string name="close">Schließen</string>
+
+    <string name="message_hint">Nachricht</string>
+    <string name="message_send">Senden</string>
+    <string name="message_too_long">Zu lang: %1$s von %2$s Zeichen</string>
+    <string name="message_undecryptable">Diese Nachricht konnte nicht entschlüsselt werden.</string>
+    <string name="message_unknown">Diese Nachricht braucht eine neuere Kumpelfunk-Version.</string>
+    <string name="state_waiting">wartet</string>
+    <string name="state_sent">gesendet</string>
+    <string name="state_delivered">zugestellt</string>
+    <string name="state_not_delivered">Nicht zugestellt. Erneut senden</string>
+    <string name="state_blocked">Wartet auf deine Bestätigung</string>
+</resources>

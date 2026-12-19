@@ -1,0 +1,124 @@
+package de.kumpelfunk.app.service
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationManager
+import android.content.Context
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.rule.GrantPermissionRule
+import de.kumpelfunk.app.ui.message
+import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.store.MessageState
+import de.kumpelfunk.core.store.StoredMessage
+import org.junit.After
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+@RunWith(AndroidJUnit4::class)
+class NotifierTest {
+    @get:Rule
+    val permission: GrantPermissionRule =
+        if (Build.VERSION.SDK_INT >= 33) GrantPermissionRule.grant(Manifest.permission.POST_NOTIFICATIONS)
+        else GrantPermissionRule.grant()
+
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val manager = context.getSystemService(NotificationManager::class.java)
+    private var detail = NotificationDetail.NAME_AND_TEXT
+    private var revealing = false
+    private val notifier = Notifier(context, revealingLockScreen = { revealing }, detail = { detail })
+    private val secret = message("1", "GEHEIMER-TEXT", MessageState.RECEIVED)
+
+    @Before
+    fun before() { notifier.clearAll(); Thread.sleep(300) }
+
+    @After
+    fun after() = notifier.clearAll()
+
+    private fun shown(): Map<String?, Notification> {
+        Thread.sleep(500)
+        return manager.activeNotifications.filter { it.id == Notifier.MESSAGE_ID }.associate { it.tag to it.notification }
+    }
+
+    private fun everything(notification: Notification) = NotificationCompat.MessagingStyle
+        .extractMessagingStyleFromNotification(notification)?.messages.orEmpty()
+        .joinToString { "${it.person?.name}: ${it.text}" } +
+        " | " + notification.extras.getCharSequence(Notification.EXTRA_TITLE) +
+        " | " + notification.extras.getCharSequence(Notification.EXTRA_TEXT)
+
+    @Test
+    fun entsperrtNameUndTextGesperrtNichts() {
+        notifier.update("bob", listOf(secret))
+        val notification = shown().getValue("bob")
+        assertTrue("bob: GEHEIMER-TEXT" in everything(notification), everything(notification))
+        assertEquals(Notification.VISIBILITY_PRIVATE, notification.visibility)
+        val public = everything(notification.publicVersion)
+        assertTrue("Neue Nachricht" in public)
+        assertFalse("bob" in public || "GEHEIM" in public, public)
+    }
+
+    /** Viele Handys zeigen auf dem gesperrten Bildschirm alles. Dann darf der Text gar nicht erst drinstehen. */
+    @Test
+    fun gesperrtesHandyDasAllesZeigtBekommtNurDenHinweis() {
+        revealing = true
+        notifier.update("bob", listOf(secret))
+        everything(shown().getValue("bob")).let { assertTrue("bob" !in it && "GEHEIM" !in it && "Neue Nachricht" in it, it) }
+        revealing = false
+        notifier.refresh { listOf(secret) }
+        assertTrue("bob: GEHEIMER-TEXT" in everything(shown().getValue("bob")))
+    }
+
+    @Test
+    fun stufenVerbergenNameUndText() {
+        detail = NotificationDetail.NAME
+        notifier.update("bob", listOf(secret))
+        everything(shown().getValue("bob")).let { assertTrue("bob" in it && "GEHEIM" !in it, it) }
+        detail = NotificationDetail.NONE
+        notifier.update("bob", listOf(secret))
+        everything(shown().getValue("bob")).let {
+            assertTrue("bob" !in it && "GEHEIM" !in it && "Neue Nachricht" in it, it)
+        }
+    }
+
+    @Test
+    fun jeChatEineUndGelesenesVerschwindet() {
+        notifier.update("bob", listOf(secret, message("2", "zwei", MessageState.RECEIVED)))
+        notifier.update("eve", listOf(message("3", "drei", MessageState.RECEIVED, chat = "eve")))
+        assertEquals(setOf<String?>("bob", "eve"), shown().keys)
+        assertTrue("bob: zwei" in everything(shown().getValue("bob")))
+        notifier.update("bob", emptyList())
+        assertEquals(setOf<String?>("eve"), shown().keys)
+    }
+
+    @Test
+    fun bildUndUnlesbaresHabenText() {
+        val content = Content.Image("x", ByteArray(0), ByteArray(0), 1, 1, 1)
+        val image = StoredMessage("1", "bob", false, content, MessageState.RECEIVED, 1, false)
+        notifier.update("bob", listOf(image, message("2", null, MessageState.UNDECRYPTABLE)))
+        val text = everything(shown().getValue("bob"))
+        assertTrue("bob: Foto" in text && "nicht entschlüsselt" in text, text)
+    }
+
+    @Test
+    fun allgemeinerHinweisWeichtDerEchtenNachricht() {
+        notifier.showGeneric()
+        assertTrue("Neue Nachricht" in everything(shown().getValue(null)))
+        notifier.update("bob", listOf(secret))
+        assertEquals(setOf<String?>("bob"), shown().keys)
+    }
+
+    @Test
+    fun ohneErlaubnisKeinAbsturz() {
+        val silent = Notifier(context, allowed = { false }, detail = { detail })
+        silent.update("bob", listOf(secret))
+        silent.showGeneric()
+        assertEquals(0, shown().size)
+    }
+}

@@ -1,0 +1,213 @@
+package de.kumpelfunk.app.data
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.crypto.Ciphertext
+import de.kumpelfunk.core.crypto.SignalCryptoEngine
+import de.kumpelfunk.core.store.Contact
+import de.kumpelfunk.core.store.MessageState
+import de.kumpelfunk.core.store.OutboxItem
+import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.wire.KeyBundle
+import de.kumpelfunk.core.wire.KeyUpload
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertFails
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+@RunWith(AndroidJUnit4::class)
+class SqlKumpelfunkStoreTest {
+    private val context = ApplicationProvider.getApplicationContext<Context>()
+    private val dir = File(context.cacheDir, "store-test")
+    private val key = ByteArray(32) { it.toByte() }
+
+    @Before
+    fun before() { dir.deleteRecursively(); dir.mkdirs() }
+
+    @After
+    fun after() { dir.deleteRecursively() }
+
+    private fun open(name: String = "a", key: ByteArray = this.key) = SqlKumpelfunkStore(File(dir, "$name.db"), key)
+
+    private fun text(id: String, text: String, outgoing: Boolean = false, time: Long = 1, chat: String = "bob") =
+        StoredMessage(
+            id, chat, outgoing, Content.Text(text),
+            if (outgoing) MessageState.WAITING else MessageState.RECEIVED, time, read = outgoing,
+        )
+
+    private fun bundle(name: String, keys: KeyUpload) = KeyBundle(
+        "acc-$name", keys.identityKey, keys.registrationId, keys.signedPreKey, keys.kyberPreKey, keys.oneTimeKeys[0],
+    )
+
+    @Test
+    fun allesUeberlebtSchliessenUndOeffnen() {
+        val image = Content.Image("blob", byteArrayOf(1), byteArrayOf(2), 3, 4, 5)
+        open().use { store ->
+            store.saveAccount("anna", "acc")
+            store.saveContact(Contact("bob", "b", byteArrayOf(1), true, byteArrayOf(2)))
+            store.saveMessage(text("1", "hallo"))
+            store.saveMessage(StoredMessage("2", "bob", true, image, MessageState.SENT, 2, true))
+            store.saveMessage(StoredMessage("3", "bob", false, null, MessageState.UNDECRYPTABLE, 3, false))
+            store.putOutbox(OutboxItem("2", "bob", Ciphertext(3, byteArrayOf(9))))
+            store.putOutbox(OutboxItem("4", "bob", null))
+        }
+        open().use { store ->
+            assertEquals("anna", store.username())
+            val contact = store.contact("bob")!!
+            assertTrue(contact.verified)
+            assertContentEquals(byteArrayOf(2), contact.pendingIdentityKey)
+            val messages = store.messages("bob")
+            assertEquals(listOf("1", "2", "3"), messages.map { it.id })
+            assertEquals(Content.Text("hallo"), messages[0].content)
+            assertEquals(5, (messages[1].content as Content.Image).height)
+            assertNull(messages[2].content)
+            assertEquals(listOf("2", "4"), store.outbox().map { it.messageId })
+            assertContentEquals(byteArrayOf(9), store.outbox()[0].ciphertext!!.body)
+            assertNull(store.outbox()[1].ciphertext)
+        }
+    }
+
+    @Test
+    fun ersetzenAendertDiePositionNicht() = open().use { store ->
+        store.saveMessage(text("1", "eins", outgoing = true))
+        store.saveMessage(text("2", "zwei", outgoing = true))
+        store.putOutbox(OutboxItem("1", "bob", null))
+        store.putOutbox(OutboxItem("2", "bob", null))
+        store.saveMessage(text("1", "eins neu", outgoing = true))
+        store.putOutbox(OutboxItem("1", "bob", Ciphertext(2, byteArrayOf(1))))
+        store.setState("2", MessageState.DELIVERED)
+        assertEquals(listOf(Content.Text("eins neu"), Content.Text("zwei")), store.messages("bob").map { it.content })
+        assertEquals(listOf("1", "2"), store.outbox().map { it.messageId })
+        assertEquals(MessageState.DELIVERED, store.outgoing("2")!!.state)
+        store.removeOutbox("1")
+        assertEquals(listOf("2"), store.outbox().map { it.messageId })
+    }
+
+    @Test
+    fun gleicheKennungVerschiedenerAbsenderKollidiertNicht() = open().use { store ->
+        store.saveMessage(text("1", "eigene", outgoing = true))
+        store.saveMessage(text("1", "von bob"))
+        store.saveMessage(text("1", "von eve", chat = "eve"))
+        store.setState("1", MessageState.DELIVERED)
+        assertTrue(store.hasIncoming("bob", "1"))
+        assertFalse(store.hasIncoming("carl", "1"))
+        assertEquals(listOf(MessageState.DELIVERED, MessageState.RECEIVED), store.messages("bob").map { it.state })
+    }
+
+    @Test
+    fun abgebrocheneTransaktionMachtNachrichtUndSitzungRueckgaengig() {
+        val anna = open("anna")
+        val bob = open("bob")
+        val annaEngine = SignalCryptoEngine(anna).also { it.createAccountKeys() }
+        val bobEngine = SignalCryptoEngine(bob)
+        val bobKeys = bobEngine.createAccountKeys()
+        anna.saveAccount("anna", "acc-anna")
+        bob.saveAccount("bob", "acc-bob")
+        annaEngine.startSession("bob", bundle("bob", bobKeys))
+        val message = annaEngine.encrypt("bob", "Moin".toByteArray())
+        assertFails {
+            bob.transaction {
+                bobEngine.decrypt("anna", message)
+                bob.saveMessage(text("1", "Moin", chat = "anna"))
+                error("Absturz")
+            }
+        }
+        assertFalse(bobEngine.hasSession("anna"))
+        assertTrue(bob.messages("anna").isEmpty())
+
+        assertEquals("Moin", String(bobEngine.decrypt("anna", message)))
+        val reply = bobEngine.encrypt("anna", "zurück".toByteArray())
+        assertEquals("zurück", String(annaEngine.decrypt("bob", reply)))
+        anna.close()
+        bob.close()
+    }
+
+    @Test
+    fun chatUndAllesLoeschen() = open().use { store ->
+        store.saveAccount("anna", "acc")
+        store.saveContact(Contact("bob", blocked = true))
+        store.saveMessage(text("1", "weg", outgoing = true))
+        store.saveMessage(text("2", "bleibt", chat = "eve"))
+        store.putOutbox(OutboxItem("1", "bob", null))
+        store.deleteMessages("bob")
+        assertTrue(store.messages("bob").isEmpty())
+        assertTrue(store.outbox().isEmpty())
+        assertTrue(store.contact("bob")!!.blocked)
+        assertEquals(1, store.messages("eve").size)
+        store.wipe()
+        assertNull(store.username())
+        assertNull(store.contact("bob"))
+        assertTrue(store.messages("eve").isEmpty())
+    }
+
+    @Test
+    fun dateiIstVerschluesselt() {
+        open().use { it.saveMessage(text("1", "KLARTEXT-PROBE-7431")) }
+        for (file in dir.listFiles()!!) {
+            val content = String(file.readBytes(), Charsets.ISO_8859_1)
+            assertFalse("SQLite format 3" in content)
+            assertFalse("KLARTEXT-PROBE" in content)
+        }
+        assertFails { open(key = ByteArray(32)).use { it.messages("bob") } }
+        open().use { assertEquals(1, it.messages("bob").size) }
+    }
+
+    @Test
+    fun uebersichtZeigtLetzteNachrichtUndUngelesene() = runBlocking {
+        val store = open()
+        store.saveContact(Contact("carl"))
+        store.saveContact(Contact("bob", verified = true))
+        store.saveMessage(text("1", "alt", time = 10))
+        store.saveMessage(text("2", "neu", time = 20))
+        store.saveContact(Contact("eve"))
+        store.saveMessage(text("3", "neuer", time = 30, chat = "eve"))
+        var chats = store.observeChats().first()
+        assertEquals(listOf("eve", "bob", "carl"), chats.map { it.username })
+        assertEquals(Content.Text("neu"), chats[1].last!!.content)
+        assertEquals(2, chats[1].unread)
+        assertTrue(chats[1].verified)
+        assertNull(chats[2].last)
+
+        store.markRead("bob")
+        chats = store.observeChats().first { it[1].unread == 0 }
+        assertNotNull(chats)
+        assertEquals(2, store.observeMessages("bob").first().size)
+        store.close()
+    }
+
+    @Test
+    fun schluesselBleibtGleichUndLiegtNichtOffen() {
+        val vaultDir = File(dir, "keys")
+        val first = KeyVault(vaultDir).key("test")
+        assertEquals(32, first.size)
+        assertContentEquals(first, KeyVault(vaultDir).key("test"))
+        assertFalse(first.contentEquals(KeyVault(vaultDir).key("anderer")))
+        val stored = String(File(vaultDir, "test").readBytes(), Charsets.ISO_8859_1)
+        assertFalse(String(first, Charsets.ISO_8859_1) in stored)
+    }
+
+    @Test
+    fun bilderLiegenVerschluesselt() {
+        val files = EncryptedImageFiles(File(dir, "images"), key)
+        val jpeg = "JPEG-INHALT-7431".toByteArray()
+        files.write("abc", jpeg)
+        assertContentEquals(jpeg, files.read("abc"))
+        assertNull(files.read("fehlt"))
+        val stored = File(dir, "images").listFiles()!!.single()
+        assertFalse("JPEG-INHALT" in String(stored.readBytes(), Charsets.ISO_8859_1))
+        stored.writeBytes(byteArrayOf(1, 2, 3))
+        assertNull(files.read("abc"))
+    }
+}

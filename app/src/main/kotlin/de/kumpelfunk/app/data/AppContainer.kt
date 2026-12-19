@@ -1,0 +1,231 @@
+package de.kumpelfunk.app.data
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.Network
+import androidx.core.content.ContextCompat
+import de.kumpelfunk.app.service.FetchWorker
+import de.kumpelfunk.app.service.Notifier
+import de.kumpelfunk.core.client.ConnectionState
+import de.kumpelfunk.core.client.KumpelfunkClient
+import de.kumpelfunk.core.crypto.SignalCryptoEngine
+import de.kumpelfunk.core.net.ApiRejected
+import de.kumpelfunk.core.net.HttpServerApi
+import de.kumpelfunk.core.net.ServerApi
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.io.File
+import java.io.IOException
+import java.time.Clock
+import kotlin.time.Duration.Companion.seconds
+
+/** Baut alle Teile der App einmal zusammen. Öffnet die Datenbank, also nicht im UI-Thread erzeugen. */
+class AppContainer(context: Context, api: ServerApi? = null, name: String = "main") {
+    private val dir = File(context.noBackupFilesDir, name).apply { mkdirs() }
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var connection: Job? = null
+    private val vault = KeyVault(File(dir, "keys"))
+
+    val settings = Settings(context, name)
+    val store = SqlKumpelfunkStore(File(dir, "kumpelfunk.db"), vault.key("database"))
+    val client = KumpelfunkClient(
+        store,
+        SignalCryptoEngine(store),
+        api ?: HttpServerApi.create { settings.serverUrl },
+        EncryptedImageFiles(File(dir, "images"), vault.key("images")),
+        Clock.systemUTC(),
+    )
+
+    val notifier = Notifier(context, detail = { settings.notificationDetail.value })
+
+    /** Meldet das Handy zum Wecken an. Nur die echte App setzt das, Tests nicht. */
+    var startPush: () -> Unit = {}
+
+    /** Der gerade sichtbare Chat, für den keine Benachrichtigung nötig ist. */
+    @Volatile var visibleChat: String? = null
+
+    private val appContext = context.applicationContext
+    private val pushUpload = Mutex()
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var leaving: Job? = null
+
+    init {
+        scope.launch {
+            client.incoming.collect { if (it.chat != visibleChat) notifier.update(it.chat, unread(it.chat)) }
+        }
+        scope.launch {
+            client.connection.collect { if (it == ConnectionState.ONLINE) uploadPushToken() }
+        }
+        scope.launch {
+            // Der Server hat die Kennung nicht (mehr), zum Beispiel weil Google sie für ungültig hielt.
+            client.drained.collect { pushRegistered ->
+                if (!pushRegistered) {
+                    settings.uploadedPushToken = ""
+                    uploadPushToken()
+                }
+            }
+        }
+        val unlocked = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) { scope.launch { notifier.refresh(::unread) } }
+        }
+        ContextCompat.registerReceiver(
+            appContext, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    private fun unread(chat: String) = store.messages(chat).filter { !it.outgoing && !it.read }
+
+    fun markRead(chat: String) {
+        store.markRead(chat)
+        notifier.update(chat, emptyList())
+    }
+
+    var stopPush: () -> Unit = {}
+
+    fun deleteChat(chat: String) {
+        client.deleteChat(chat)
+        notifier.update(chat, emptyList())
+    }
+
+    /** Scheitert der Server, bleibt alles, wie es war, und die App verbindet sich wieder. */
+    suspend fun deleteAccount() {
+        disconnect()
+        try {
+            client.deleteAccount()
+        } catch (e: Exception) {
+            connect()
+            throw e
+        }
+        forget()
+    }
+
+    /** Nach einer Sperre: nur dieses Handy leeren, auf dem Server gibt es das Konto nicht mehr. */
+    fun resetAccount() {
+        disconnect()
+        client.resetLocal()
+        forget()
+    }
+
+    private fun forget() {
+        stopPush()
+        FetchWorker.stopPolling(appContext)
+        settings.pushToken = ""
+        settings.uploadedPushToken = ""
+        pushBlockedState.value = false
+        notifier.clearAll()
+    }
+
+    /** Verbindet, sobald ein Konto da ist. Mehrfache Aufrufe schaden nicht. */
+    @Synchronized
+    fun connect() {
+        if (store.username() == null) return
+        startPush()
+        if (connection?.isActive != true) connection = scope.launch { client.run() }
+    }
+
+    @Synchronized
+    fun restartConnection() {
+        disconnect()
+        connect()
+    }
+
+    @Synchronized
+    fun disconnect() {
+        connection?.cancel()
+        connection = null
+    }
+
+    /** Solange die App verbunden ist: Nach einem Netzwechsel sofort neu verbinden statt auf den Abriss zu warten. */
+    @Synchronized
+    private fun watchNetwork(watch: Boolean) {
+        val manager = appContext.getSystemService(ConnectivityManager::class.java)
+        if (watch == (networkCallback != null)) return
+        if (!watch) {
+            networkCallback?.let(manager::unregisterNetworkCallback)
+            networkCallback = null
+            return
+        }
+        networkCallback = object : ConnectivityManager.NetworkCallback() {
+            private var first = true
+
+            /** Kommt beim Anmelden sofort einmal für das vorhandene Netz. */
+            override fun onAvailable(network: Network) { if (first) first = false else client.networkChanged() }
+            override fun onLost(network: Network) { first = false }
+        }.also(manager::registerDefaultNetworkCallback)
+    }
+
+    /** Verbunden bleibt die App nur, solange man sie sieht und kurz danach. Den Rest erledigt der Weckruf. */
+    @Synchronized
+    fun setVisible(visible: Boolean, lingerMillis: Long = 30_000) {
+        leaving?.cancel()
+        leaving = scope.launch {
+            if (visible) {
+                watchNetwork(true)
+                return@launch connect()
+            }
+            delay(lingerMillis)
+            watchNetwork(false)
+            disconnect()
+            if (store.outbox().isNotEmpty()) FetchWorker.schedule(appContext)
+        }
+    }
+
+    /** Google hat geweckt. false, wenn gerade nichts abgeholt werden konnte. */
+    suspend fun onWake(): Boolean {
+        if (store.username() == null) return true
+        val fetched = client.fetchOnce(WAKE_TIMEOUT)
+        if (!fetched) {
+            notifier.showGeneric()
+            FetchWorker.schedule(appContext)
+        }
+        return fetched
+    }
+
+    private val pushBlockedState = MutableStateFlow(false)
+
+    /** Das Handy lässt sich nicht wecken, meist wegen eines Werbefilters. */
+    val pushBlocked: StateFlow<Boolean> = pushBlockedState.asStateFlow()
+
+    fun onPushUnavailable() {
+        if (settings.pushToken.isNotEmpty()) return
+        pushBlockedState.value = true
+        FetchWorker.startPolling(appContext)
+    }
+
+    fun onPushToken(token: String) {
+        pushBlockedState.value = false
+        FetchWorker.stopPolling(appContext)
+        settings.pushToken = token
+        scope.launch { uploadPushToken() }
+    }
+
+    /** Klappt es nicht, wird es bei der nächsten Verbindung wiederholt. */
+    private suspend fun uploadPushToken() = pushUpload.withLock {
+        val token = settings.pushToken
+        val state = store.accountId() + "|" + token
+        if (token.isEmpty() || store.accountId() == null || settings.uploadedPushToken == state) return@withLock
+        try {
+            client.setPushToken(token)
+            settings.uploadedPushToken = state
+        } catch (_: IOException) {
+        } catch (_: ApiRejected) {
+        }
+    }
+
+    private companion object {
+        /** Android lässt einem geweckten Handy ungefähr 20 Sekunden. */
+        val WAKE_TIMEOUT = 15.seconds
+    }
+}

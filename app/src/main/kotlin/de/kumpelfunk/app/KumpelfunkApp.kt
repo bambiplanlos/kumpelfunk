@@ -1,0 +1,25 @@
+package de.kumpelfunk.app
+
+import android.app.Application
+import android.os.SystemClock
+import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.app.push.Push
+import de.kumpelfunk.app.security.AppLock
+
+class KumpelfunkApp : Application() {
+    /** Erster Zugriff öffnet die Datenbank und gehört deshalb nicht in den UI-Thread. */
+    val container: AppContainer by lazy {
+        AppContainer(this).apply {
+            startPush = { Push.start(this@KumpelfunkApp, ::onPushToken, ::onPushUnavailable) }
+            stopPush = { Push.stop(this@KumpelfunkApp) }
+        }
+    }
+
+    val lock = AppLock(SystemClock::elapsedRealtime)
+
+    override fun onCreate() {
+        super.onCreate()
+        // Weckt Google die App, muss Firebase schon bereit sein. Ohne Konto bleibt es beim bloßen Einrichten.
+        Push.initialize(this)
+    }
+}
