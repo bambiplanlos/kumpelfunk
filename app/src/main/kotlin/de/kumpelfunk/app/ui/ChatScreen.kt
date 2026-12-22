@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -37,6 +38,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +77,8 @@ import java.util.Locale
 
 private const val MAX_TEXT = 10_000
 
+private fun listKey(message: StoredMessage) = "${message.outgoing}${message.id}"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit) {
@@ -112,6 +116,22 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
         if (visible && messages.any { !it.read }) withContext(Dispatchers.IO) { container.markRead(username) }
     }
 
+    // Die Liste hält sonst die alte Nachricht fest, und neue blieben unsichtbar unter dem Rand.
+    // Wer weiter oben liest, wird nur durch eigene Nachrichten nach unten geholt.
+    val list = rememberLazyListState()
+    val newest = messages.lastOrNull()
+    val shown = remember { arrayOfNulls<String>(1) }
+    SideEffect {
+        val key = newest?.let(::listKey)
+        // Ist die bisher letzte Nachricht gelöscht, kam nichts Neues dazu.
+        if (key != null && key != shown[0] && (shown[0] == null || messages.any { listKey(it) == shown[0] })) {
+            // Nicht nach der Position fragen: Die Liste kann schon verschoben sein, bevor das hier läuft.
+            val wasAtBottom = shown[0] == null || list.layoutInfo.visibleItemsInfo.any { it.key == shown[0] }
+            if (newest.outgoing || wasAtBottom) list.requestScrollToItem(0)
+        }
+        shown[0] = key
+    }
+
     Scaffold(topBar = {
         TopAppBar(
             title = {
@@ -135,11 +155,12 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
             ConnectionBanner(container)
             if (contact?.pendingIdentityKey != null) KeyChangeCard(container, username, onVerify)
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp).testTag("messages"),
+                state = list,
                 reverseLayout = true,
                 verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
             ) {
-                items(messages.asReversed(), key = { "${it.outgoing}${it.id}" }) {
+                items(messages.asReversed(), key = ::listKey) {
                     val content = it.content
                     if (content is Content.Timer) TimerNotice(container, it, content) else MessageBubble(container, player, it)
                 }

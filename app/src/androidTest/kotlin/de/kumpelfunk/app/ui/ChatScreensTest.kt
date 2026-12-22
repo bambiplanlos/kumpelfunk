@@ -10,7 +10,11 @@ import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import de.kumpelfunk.core.store.Contact
@@ -91,6 +95,35 @@ class ChatScreensTest {
         send.assertIsEnabled().performClick()
         compose.waitUntil(WAIT) { container.store.messages("bob").size == 1 }
         compose.await("Moin")
+    }
+
+    private fun awaitDisplayed(text: String) = try {
+        compose.waitUntil(WAIT) { compose.onAllNodesWithText(text).fetchSemanticsNodes().size == 1 && compose.onNodeWithText(text).isDisplayed() }
+    } catch (e: ComposeTimeoutException) {
+        val visible = (1..43).map { "alt $it" }.filter { compose.count(it) == 1 && compose.onNodeWithText(it).isDisplayed() }
+        throw AssertionError("$text fehlt, sichtbar: $visible", e)
+    }
+
+    @Test
+    fun neueNachrichtenBleibenImVollenChatSichtbar() {
+        for (n in 1..40) container.store.saveMessage(message("$n", "alt $n", MessageState.RECEIVED))
+        openBob()
+        compose.await("alt 40")
+        container.store.saveMessage(message("41", "neu empfangen", MessageState.RECEIVED))
+        compose.await("neu empfangen")
+        compose.onNodeWithText("neu empfangen").assertIsDisplayed()
+
+        compose.onNodeWithTag("messages").performScrollToIndex(35)
+        awaitDisplayed("alt 5")
+        container.store.saveMessage(message("42", "stört nicht", MessageState.RECEIVED))
+        compose.waitUntil(WAIT) { container.store.messages("bob").all { it.read } }
+        awaitDisplayed("alt 5")
+
+        compose.onNodeWithTag("message").performTextInput("eigene")
+        compose.onNodeWithContentDescription("Senden").performClick()
+        compose.waitUntil(WAIT) { container.store.messages("bob").size == 43 }
+        compose.waitUntil(WAIT) { compose.count("stört nicht") == 1 }
+        awaitDisplayed("eigene")
     }
 
     @Test
