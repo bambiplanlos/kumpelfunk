@@ -13,8 +13,10 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.ui.MainActivity
+import de.kumpelfunk.app.ui.groupNotice
 import de.kumpelfunk.app.ui.timerNotice
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.store.Group
 import de.kumpelfunk.core.store.StoredMessage
 
 enum class NotificationDetail { NAME_AND_TEXT, NAME, NONE }
@@ -24,6 +26,8 @@ class Notifier(
     private val context: Context,
     private val allowed: () -> Boolean = { NotificationManagerCompat.from(context).areNotificationsEnabled() },
     private val revealingLockScreen: () -> Boolean = { isRevealingLockScreen(context) },
+    /** Was über dem Chat steht: der Benutzername oder der Name der Gruppe. */
+    private val title: (chat: String) -> String = { it },
     private val detail: () -> NotificationDetail,
 ) {
     private val manager = NotificationManagerCompat.from(context)
@@ -40,14 +44,17 @@ class Notifier(
         if (unread.isEmpty()) return manager.cancel(chat, MESSAGE_ID)
         if (!allowed()) return
         val level = if (revealingLockScreen()) NotificationDetail.NONE else detail()
-        val builder = base(if (level == NotificationDetail.NONE) null else chat, chat)
+        val builder = base(if (level == NotificationDetail.NONE) null else title(chat), chat)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(base(null, null).build())
             .setSilent(silent)
         if (level == NotificationDetail.NAME_AND_TEXT) {
-            val person = Person.Builder().setName(chat).setKey(chat).build()
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.me)).build())
-            for (message in unread.takeLast(MAX_LINES)) style.addMessage(text(message), message.timestamp, person)
+            if (Group.idOf(chat) != null) style.setConversationTitle(title(chat)).setGroupConversation(true)
+            for (message in unread.takeLast(MAX_LINES)) {
+                val name = message.sender ?: chat
+                style.addMessage(text(message), message.timestamp, Person.Builder().setName(name).setKey(name).build())
+            }
             builder.setStyle(style)
         }
         manager.cancel(null, MESSAGE_ID)
@@ -74,6 +81,8 @@ class Notifier(
         is Content.Voice -> context.getString(R.string.chats_voice)
         is Content.Timer -> timerNotice(context, message.chat, message.outgoing, content.seconds)
         is Content.Reaction -> context.getString(R.string.reacted, content.emoji.orEmpty())
+        is Content.GroupNotice -> groupNotice(context, message, content)
+        is Content.InGroup, is Content.GroupState, Content.GroupLeave,
         Content.Unknown -> context.getString(R.string.message_unknown)
         null -> context.getString(R.string.message_undecryptable)
     }

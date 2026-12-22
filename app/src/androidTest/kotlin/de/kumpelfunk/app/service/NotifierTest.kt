@@ -65,6 +65,20 @@ class NotifierTest {
     }
 
     @Test
+    fun gruppeZeigtGruppennamenUndAbsender() {
+        val named = Notifier(context, title = { "Wandern" }, revealingLockScreen = { false }, detail = { detail })
+        val invitation = secret.copy(id = "2", content = Content.GroupNotice(Content.GroupChange.JOINED), sender = "carla")
+        named.update("#gruppe", listOf(secret.copy(sender = "bob"), invitation))
+        val notification = shown().getValue("#gruppe")
+        val text = everything(notification)
+        assertTrue("bob: GEHEIMER-TEXT" in text, text)
+        assertTrue("carla hat dich in die Gruppe aufgenommen." in text, text)
+        val style = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)!!
+        assertEquals("Wandern", style.conversationTitle.toString())
+        assertFalse("#gruppe" in text, text)
+    }
+
+    @Test
     fun reaktionStehtInDerBenachrichtigung() {
         notifier.update("bob", listOf(secret.copy(content = Content.Reaction("1", "👍"))))
         val text = everything(shown().getValue("bob"))

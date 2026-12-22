@@ -12,7 +12,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
 import de.kumpelfunk.app.data.ChatBackground
 
-private fun ColorScheme.isLight() = surface.luminance() > .5f
+internal fun ColorScheme.isLight() = surface.luminance() > .5f
 
 fun backdropColor(colors: ColorScheme, background: ChatBackground): Color {
     val base = if (colors.isLight()) colors.surfaceContainerHigh else colors.surfaceContainerLowest

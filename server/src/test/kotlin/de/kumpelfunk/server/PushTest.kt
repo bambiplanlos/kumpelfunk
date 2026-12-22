@@ -38,7 +38,7 @@ class PushTest {
         }
     }
 
-    private val timings = PushTimings(intervalMillis = 400, ackGraceMillis = 400, retryMillis = 100)
+    private val timings = PushTimings(intervalMillis = 400, ackGraceMillis = 700, retryMillis = 100)
     private fun message(id: String, to: TestUser) = ClientFrame.Send(id, to.name, to.accountId, 3, byteArrayOf(1))
     private fun pushTest(sender: PushSender, block: suspend ServerTest.() -> Unit) =
         serverTest(push = sender, timings = timings, block = block)

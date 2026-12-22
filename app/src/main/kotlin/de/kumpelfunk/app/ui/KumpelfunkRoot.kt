@@ -24,6 +24,8 @@ private const val ADD = "add"
 const val SETTINGS = "settings"
 private const val CHAT = "chat/"
 private const val VERIFY = "verify/"
+private const val NEW_GROUP = "newgroup"
+private const val ADD_MEMBERS = "members/"
 
 /** Zeigt den aktuellen Bildschirm. „Zurück“ führt zur Chatliste, vom Prüfen zum Chat. */
 @Composable
@@ -63,6 +65,8 @@ fun KumpelfunkRoot(
         route = when {
             current.startsWith(VERIFY) -> CHAT + current.removePrefix(VERIFY)
             current.startsWith(CONTACT) -> CHAT + current.removePrefix(CONTACT)
+            current.startsWith(ADD_MEMBERS) -> "$CONTACT#" + current.removePrefix(ADD_MEMBERS)
+            current == NEW_GROUP -> ADD
             else -> CHATS
         }
     }
@@ -82,11 +86,20 @@ fun KumpelfunkRoot(
                 container, bottomBar, onAdd = { route = ADD }, onOpen = { route = CHAT + it },
             )
             current == SETTINGS -> SettingsScreen(container, deviceSecure, bottomBar)
-            current == ADD -> AddContactScreen(container, onBack = back, onAdded = { route = CHAT + it })
+            current == ADD -> AddContactScreen(container, onBack = back, onAdded = { route = CHAT + it }, onGroup = { route = NEW_GROUP })
+            current == NEW_GROUP -> PickMembersScreen(container, null, onBack = back, onDone = { route = CHAT + it })
+            current.startsWith(ADD_MEMBERS) -> PickMembersScreen(
+                container, current.removePrefix(ADD_MEMBERS), onBack = back, onDone = { route = CONTACT + it },
+            )
             current.startsWith(CHAT) -> ChatScreen(
                 container, current.removePrefix(CHAT), onBack = back,
                 onVerify = { route = VERIFY + current.removePrefix(CHAT) },
                 onContact = { route = CONTACT + current.removePrefix(CHAT) },
+            )
+            current.startsWith("$CONTACT#") -> GroupScreen(
+                container, current.removePrefix("$CONTACT#"), onBack = back,
+                onAdd = { route = ADD_MEMBERS + current.removePrefix("$CONTACT#") }, onOpen = { route = CHAT + it },
+                onVerify = { route = VERIFY + it }, onGone = { route = CHATS },
             )
             current.startsWith(CONTACT) -> ContactScreen(
                 container, current.removePrefix(CONTACT), onBack = back,

@@ -13,6 +13,9 @@ import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.net.ServerApi
+import de.kumpelfunk.core.store.Contact
+import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.GroupStatus
 import de.kumpelfunk.core.store.InMemoryImageFiles
 import de.kumpelfunk.core.store.InMemoryKumpelfunkStore
 import de.kumpelfunk.core.store.MessageState
@@ -120,9 +123,9 @@ class EndToEndTest {
     private suspend fun ServerTest.device(name: String, code: String = invite()) =
         Device(this, name).also { it.client.register(code, name) }
 
-    private suspend fun eventually(what: String, condition: () -> Boolean) = withContext(Dispatchers.Default) {
+    private suspend fun eventually(what: String, seconds: Int = 10, condition: () -> Boolean) = withContext(Dispatchers.Default) {
         try {
-            withTimeout(10_000) { while (!condition()) delay(20) }
+            withTimeout(seconds * 1_000L) { while (!condition()) delay(20) }
         } catch (_: Exception) {
             error("nicht eingetreten: $what")
         }
@@ -878,16 +881,16 @@ class EndToEndTest {
         val id = anna.client.sendText("bob", "Moin")
         eventually("da") { bob.texts("anna").size == 1 }
         bob.client.react("anna", id, "👍")
-        eventually("Reaktion da") { anna.reactions("bob") == mapOf(id to Reactions(other = "👍")) }
+        eventually("Reaktion da") { anna.reactions("bob") == mapOf(id to Reactions(others = mapOf("bob" to "👍"))) }
         assertEquals(Reactions(own = "👍"), bob.reactions("anna")[id])
         assertFalse(anna.store.reactions("bob").single().read, "meldet sich beim Verfasser")
         assertEquals(1, anna.store.messages("bob").size, "steht nicht als Nachricht im Verlauf")
 
         bob.client.react("anna", id, "❤️")
         anna.client.react("bob", id, "😂")
-        eventually("ersetzt") { anna.reactions("bob")[id] == Reactions("😂", "❤️") }
+        eventually("ersetzt") { anna.reactions("bob")[id] == Reactions("😂", mapOf("bob" to "❤️")) }
         assertEquals(1, anna.store.reactions("bob").count { !it.read && !it.outgoing })
-        eventually("bei bob") { bob.reactions("anna")[id] == Reactions("❤️", "😂") }
+        eventually("bei bob") { bob.reactions("anna")[id] == Reactions("❤️", mapOf("anna" to "😂")) }
         assertTrue(bob.store.reactions("anna").all { it.read }, "auf fremde Nachrichten meldet sich nichts")
 
         bob.client.react("anna", id, "❤️")
@@ -921,7 +924,7 @@ class EndToEndTest {
         eventually("da") { bob.texts("anna").contains("vergeht") }
         eventually("zugestellt") { states(anna.sent("bob")) == setOf(MessageState.DELIVERED) }
         anna.client.react("bob", id, "🙏")
-        eventually("Reaktion da") { bob.reactions("anna")[id]?.other == "🙏" }
+        eventually("Reaktion da") { bob.reactions("anna")[id]?.others?.get("anna") == "🙏" }
         bob.client.markRead("anna")
         bob.stop()
         bob.client.react("anna", id, "👍")
@@ -951,6 +954,266 @@ class EndToEndTest {
         eventually("danach") { anna.texts("bob") == listOf<String?>("danach") }
         assertTrue(anna.reactions("bob").isEmpty())
         assertTrue(anna.store.reactions("bob").all { it.read && it.content == Content.Reaction("", null) })
+    }
+
+    // --- Gruppen ---
+
+    private fun Device.group(chat: String) = store.group(chat.substring(1))
+    private fun Device.groupTexts(chat: String) =
+        store.messages(chat).mapNotNull { message -> (message.content as? Content.Text)?.let { (message.sender ?: "ich") to it.text } }
+    private fun Device.changes(chat: String) =
+        store.messages(chat).mapNotNull { (it.content as? Content.GroupNotice)?.change }
+
+    /** Anna kennt alle, alle kennen Anna, aber sonst niemand niemanden. */
+    private suspend fun ServerTest.people(scope: CoroutineScope, vararg names: String): List<Device> {
+        val all = names.map { device(it).start(scope) }
+        for (other in all.drop(1)) {
+            all[0].client.addContact(other.name)
+            other.client.addContact(all[0].name)
+        }
+        return all
+    }
+
+    @Test
+    fun gruppeAlleSchreibenMitAllen() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val chat = anna.client.createGroup(" Wandern ", listOf("bob", "carl"))
+        eventually("Gruppe da") { listOf(bob, carl).all { it.group(chat)?.status == GroupStatus.ACTIVE } }
+        assertEquals(Group(chat.substring(1), "Wandern", listOf("anna", "bob", "carl"), "anna", 1), bob.group(chat))
+        val id = anna.client.sendText(chat, "Samstag?")
+        eventually("alle lesen") { listOf(bob, carl).all { it.groupTexts(chat) == listOf("anna" to "Samstag?") } }
+        eventually("zugestellt") { anna.store.outgoing(id)!!.state == MessageState.DELIVERED }
+
+        bob.client.sendText(chat, "Bin dabei", id)
+        carl.client.react(chat, id, "👍")
+        bob.client.react(chat, id, "❤️")
+        for (device in listOf(anna, carl)) {
+            eventually("Antwort bei ${device.name}") { ("bob" to "Bin dabei") in device.groupTexts(chat) }
+            assertEquals(id, device.store.messages(chat).last().content?.replyTo)
+        }
+        eventually("Reaktionen") { anna.reactions(chat)[id] == Reactions(null, mapOf("carl" to "👍", "bob" to "❤️")) }
+        eventually("Reaktionen bei bob") { bob.reactions(chat)[id] == Reactions("❤️", mapOf("carl" to "👍")) }
+        carl.client.react(chat, id, "👍")
+        eventually("zurückgenommen") { anna.reactions(chat)[id] == Reactions(null, mapOf("bob" to "❤️")) }
+
+        // Bob und Carl kennen sich nur aus der Gruppe. Im Einzelchat steht davon nichts.
+        assertFalse(bob.store.contact("carl")!!.listed)
+        assertTrue(bob.store.contact("anna")!!.listed)
+        assertTrue(bob.store.messages("anna").isEmpty() && bob.store.messages("carl").isEmpty())
+        carl.client.sendText("bob", "privat")
+        eventually("privat") { bob.texts("carl") == listOf<String?>("privat") }
+        assertTrue(bob.store.contact("carl")!!.listed)
+        for (device in listOf(anna, bob, carl)) eventually("Postausgang leer") { device.store.outbox().isEmpty() }
+    }
+
+    @Test
+    fun gruppenfotoLadenAlleObwohlEsEinerSchonHat() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val chat = anna.client.createGroup("Fotos", listOf("bob", "carl"))
+        eventually("Gruppe") { bob.group(chat) != null && carl.group(chat) != null }
+        carl.stop()
+        anna.client.sendImage(chat, byteArrayOf(1, 2, 3), 1, 1)
+        fun photo(device: Device) = device.store.messages(chat).firstOrNull { it.content is Content.Image }
+        eventually("bob hat es") { photo(bob) != null }
+        assertContentEquals(byteArrayOf(1, 2, 3), bob.client.loadAttachment(photo(bob)!!))
+        assertEquals(1, blobs(this), "nur einmal hochgeladen")
+        carl.start(scope)
+        eventually("carl hat es") { photo(carl) != null }
+        assertContentEquals(byteArrayOf(1, 2, 3), carl.client.loadAttachment(photo(carl)!!))
+    }
+
+    @Test
+    fun einladungVonUnbekanntenFragtErst() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        val carl = device("carl").start(scope)
+        for (name in listOf("bob", "carl")) anna.client.addContact(name)
+        val chat = anna.client.createGroup("Fremde", listOf("bob", "carl"))
+        eventually("eingeladen") { listOf(bob, carl).all { it.group(chat)?.status == GroupStatus.INVITED } }
+        assertFailsWith<IllegalArgumentException> { bob.client.sendText(chat, "zu früh") }
+        val early = anna.client.sendText(chat, "Schon da?")
+        eventually("angekommen") { anna.store.outgoing(early)!!.state == MessageState.DELIVERED }
+        // Vor dem Beitritt ist von Fremden nichts zu sehen, auch nicht in Vorschau oder Mitteilung.
+        for (device in listOf(bob, carl)) assertTrue(device.groupTexts(chat).isEmpty())
+        bob.client.acceptGroup(chat.substring(1))
+        assertEquals(listOf("anna" to "Schon da?"), bob.groupTexts(chat))
+        bob.client.sendText(chat, "Hallo")
+        eventually("Hallo") { ("bob" to "Hallo") in anna.groupTexts(chat) }
+        carl.client.declineGroup(chat.substring(1))
+        assertNull(carl.group(chat))
+        assertTrue(carl.store.messages(chat).isEmpty())
+        eventually("carl fehlt") { listOf(anna, bob).all { it.group(chat)!!.members == listOf("anna", "bob") } }
+    }
+
+    @Test
+    fun hinzufuegenEntfernenVerlassenUndUebergeben() = e2e { scope ->
+        val (anna, bob, carl, dora) = people(scope, "anna", "bob", "carl", "dora")
+        val chat = anna.client.createGroup("Runde", listOf("bob", "carl"))
+        val id = chat.substring(1)
+        eventually("Gruppe") { bob.group(chat) != null && carl.group(chat) != null }
+        anna.client.sendText(chat, "vor dora")
+        eventually("vor dora") { carl.groupTexts(chat).size == 1 }
+        anna.client.addMembers(id, listOf("dora"))
+        anna.client.renameGroup(id, "Neue Runde")
+        eventually("dora da") { listOf(bob, carl, dora).all { it.group(chat)?.let { g -> g.members.size == 4 && g.name == "Neue Runde" } == true } }
+        dora.client.sendText(chat, "Hallo, ich bin neu")
+        eventually("alle lesen dora") { listOf(anna, bob, carl).all { ("dora" to "Hallo, ich bin neu") in it.groupTexts(chat) } }
+        assertTrue(dora.groupTexts(chat).none { it.second == "vor dora" })
+
+        anna.client.removeMember(id, "carl")
+        eventually("carl draußen") { carl.group(chat)!!.status == GroupStatus.REMOVED && "carl" !in bob.group(chat)!!.members }
+        assertFailsWith<IllegalArgumentException> { carl.client.sendText(chat, "ich noch") }
+        assertFailsWith<IllegalArgumentException> { bob.client.removeMember(id, "dora") }
+
+        anna.client.leaveGroup(id)
+        eventually("bob verwaltet") { listOf(bob, dora).all { it.group(chat)!!.let { g -> g.admin == "bob" && g.members == listOf("bob", "dora") } } }
+        bob.client.sendText(chat, "ohne anna und carl")
+        eventually("dora liest") { ("bob" to "ohne anna und carl") in dora.groupTexts(chat) }
+        dora.client.leaveGroup(id)
+        eventually("dora weg") { bob.group(chat)!!.members == listOf("bob") }
+        for (device in listOf(anna, carl)) assertTrue(device.groupTexts(chat).none { it.second.startsWith("ohne") })
+        assertEquals(
+            listOf(Content.GroupChange.JOINED, Content.GroupChange.ADDED, Content.GroupChange.RENAMED, Content.GroupChange.REMOVED,
+                Content.GroupChange.LEFT, Content.GroupChange.ADMIN, Content.GroupChange.LEFT),
+            bob.changes(chat),
+        )
+
+        // Carl kann wieder dazukommen, auch durch den neuen Verwalter.
+        bob.client.addContact("carl")
+        bob.client.addMembers(id, listOf("carl"))
+        eventually("carl eingeladen") { carl.group(chat)!!.status == GroupStatus.INVITED }
+        carl.client.declineGroup(id)
+        assertNull(carl.group(chat))
+    }
+
+    /** Schickt an der App vorbei, was ein verändertes Programm schicken könnte. */
+    private fun Device.forge(to: String, group: String, id: String, content: Content) {
+        store.saveMessage(StoredMessage(id, to, true, Content.InGroup(group, id, content), MessageState.WAITING, 1, true))
+        store.putOutbox(OutboxItem(id, to, null))
+        client.retryNow()
+    }
+
+    @Test
+    fun faelschungenInGruppenBleibenWirkungslos() = e2e { scope ->
+        val (anna, bob, carl, eva) = people(scope, "anna", "bob", "carl", "eva")
+        val chat = anna.client.createGroup("Echt", listOf("bob", "carl"))
+        val id = chat.substring(1)
+        eventually("Gruppe") { bob.group(chat) != null && carl.group(chat) != null }
+        val real = anna.client.sendText(chat, "Original")
+        eventually("Original") { carl.groupTexts(chat).size == 1 }
+        val before = carl.group(chat)
+
+        carl.client.addContact("bob")
+        carl.client.addContact("eva")
+        bob.forge("carl", id, "f1", Content.GroupState("Gekapert", listOf("bob", "carl"), "bob", 99))
+        bob.forge("carl", id, real, Content.Text("Verfälscht"))
+        bob.forge("carl", id, "f2", Content.InGroup(id, "x", Content.Text("verschachtelt")))
+        bob.forge("carl", id, "f3", Content.GroupNotice(Content.GroupChange.REMOVED, listOf("anna")))
+        eva.client.addContact("carl")
+        eva.forge("carl", id, "f4", Content.Text("Ich gehöre nicht dazu"))
+        eva.forge("carl", id, "f5", Content.GroupLeave)
+        eva.forge("carl", "../böse", "f6", Content.Text("x"))
+        bob.client.sendText("carl", "danach")
+        eva.client.sendText("carl", "danach")
+        eventually("alles verarbeitet") { carl.texts("bob") == listOf<String?>("danach") && carl.texts("eva") == listOf<String?>("danach") }
+        assertEquals(before, carl.group(chat))
+        assertEquals(listOf("anna" to "Original"), carl.groupTexts(chat))
+        assertEquals(listOf(Content.GroupChange.JOINED), carl.changes(chat))
+    }
+
+    @Test
+    fun nachrichtUeberholtDieEinladungUndGehtNichtVerloren() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val carl = device("carl").start(scope)
+        carl.client.addContact("anna")
+        // Anna erreicht Carl vorerst nicht.
+        anna.store.saveContact(Contact("carl"))
+        anna.api.onBundle = { bundle -> if (bundle.accountId == carl.store.accountId()) throw IllegalStateException("gestört") else bundle }
+        val chat = anna.client.createGroup("Eilig", listOf("bob", "carl"))
+        eventually("bob") { bob.group(chat) != null }
+        bob.client.sendText(chat, "Ich war schneller")
+        eventually("bei anna") { ("bob" to "Ich war schneller") in anna.groupTexts(chat) }
+        eventually("bei carl angekommen") { bob.sent(chat).last().state == MessageState.DELIVERED }
+        assertNull(carl.group(chat))
+        assertTrue(carl.store.messages(chat).isEmpty())
+        anna.api.onBundle = { it }
+        anna.client.sendText(chat, "Jetzt aber")
+        eventually("beides da") {
+            carl.groupTexts(chat).toSet() == setOf("bob" to "Ich war schneller", "anna" to "Jetzt aber")
+        }
+    }
+
+    @Test
+    fun neuerSchluesselEinesMitgliedsHaeltDieAnderenNichtAuf() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val chat = anna.client.createGroup("Schlüssel", listOf("bob", "carl"))
+        eventually("Gruppe") { bob.group(chat) != null && carl.group(chat) != null }
+        bob.stop()
+        Accounts(db, clock).revoke("bob")
+        val newBob = device("bob").start(scope)
+        val id = anna.client.sendText(chat, "Wer liest das?")
+        eventually("carl liest") { carl.groupTexts(chat).size == 1 }
+        eventually("bob wartet") {
+            anna.store.deliveries(chat, id).associate { it.member to it.state } ==
+                mapOf("bob" to MessageState.BLOCKED_KEY_CHANGE, "carl" to MessageState.DELIVERED)
+        }
+        assertEquals(MessageState.SENT, anna.store.outgoing(id)!!.state)
+        assertTrue(anna.client.confirmNewKey("bob"))
+        eventually("zugestellt") { anna.store.outgoing(id)!!.state == MessageState.DELIVERED }
+        // Das neue Handy kannte die Gruppe nicht. Mit der Bestätigung lädt Annas Handy es wieder ein.
+        eventually("eingeladen") { newBob.group(chat)?.status == GroupStatus.INVITED }
+        newBob.client.acceptGroup(chat.substring(1))
+        assertEquals(listOf("anna" to "Wer liest das?"), newBob.groupTexts(chat))
+        assertTrue(newBob.store.messages("anna").isEmpty())
+        assertEquals(listOf(Content.GroupChange.JOINED), carl.changes(chat))
+    }
+
+    @Test
+    fun selbstloeschenGiltFuerDieGanzeGruppe() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val chat = anna.client.createGroup("Kurz", listOf("bob", "carl"))
+        eventually("Gruppe") { bob.group(chat) != null && carl.group(chat) != null }
+        assertFailsWith<IllegalArgumentException> { bob.client.setTimer(chat, 60) }
+        anna.client.setTimer(chat, 60)
+        eventually("Zeit gilt") { bob.group(chat)!!.timer == 60 && carl.group(chat)!!.timer == 60 }
+        val id = bob.client.sendText(chat, "vergeht")
+        eventually("alle") { listOf(anna, carl).all { ("bob" to "vergeht") in it.groupTexts(chat) } }
+        eventually("zugestellt") { bob.store.outgoing(id)!!.state == MessageState.DELIVERED }
+        for (device in listOf(anna, carl)) device.client.markRead(chat)
+        clock.advance(Duration.ofMinutes(2))
+        for (device in listOf(anna, bob, carl)) {
+            device.client.deleteExpired()
+            assertTrue(device.groupTexts(chat).isEmpty())
+        }
+        assertTrue(bob.store.deliveries(chat, id).isEmpty())
+    }
+
+    @Test
+    fun volleGruppeMitFuenfzig() = e2e { scope ->
+        val names = List(Group.MAX_MEMBERS) { "p%02d".format(it) }
+        val all = names.map { name ->
+            clock.advance(Duration.ofSeconds(10))
+            device(name).start(scope)
+        }
+        val admin = all[0]
+        for (name in names.drop(1)) {
+            clock.advance(Duration.ofSeconds(2))
+            admin.client.addContact(name)
+        }
+        assertFailsWith<IllegalArgumentException> { admin.client.createGroup("zu voll", names.drop(1) + "noch_wer") }
+        val start = System.nanoTime()
+        val chat = admin.client.createGroup("Verein", names.drop(1))
+        val ids = List(10) { admin.client.sendText(chat, "Nachricht $it") }
+        // Eine Hälfte tritt sofort bei, die andere erst, wenn schon alles auf ihrem Handy wartet.
+        fun join(devices: List<Device>) = devices.forEach { it.client.acceptGroup(chat.substring(1)) }
+        val (soon, late) = all.drop(1).chunked(25)
+        eventually("eingeladen", 40) { soon.all { it.group(chat) != null } }
+        join(soon)
+        eventually("zugestellt", 40) { ids.all { admin.store.outgoing(it)!!.state == MessageState.DELIVERED } }
+        join(late)
+        eventually("alle haben alles", 40) { all.drop(1).all { it.groupTexts(chat).size == 10 } }
+        println("50 Handys, 10 Nachrichten: ${(System.nanoTime() - start) / 1_000_000} ms")
+        for (device in all.drop(1)) assertEquals(List(10) { "Nachricht $it" }, device.groupTexts(chat).map { it.second })
     }
 
     @Test

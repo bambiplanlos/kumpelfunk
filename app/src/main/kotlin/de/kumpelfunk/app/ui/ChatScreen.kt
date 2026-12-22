@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -83,6 +84,8 @@ import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.app.images.ImagePreparer
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.GroupStatus
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.Reactions
 import de.kumpelfunk.core.store.StoredMessage
@@ -92,6 +95,7 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -105,6 +109,15 @@ private fun listKey(message: StoredMessage) = "${message.outgoing}${message.id}"
 fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit) {
     val messages by remember(username) { container.store.observeMessages(username) }
         .collectAsStateWithLifecycle(emptyList())
+    val groupId = Group.idOf(username)
+    val group by remember(username) { container.store.observeGroup(groupId) }.collectAsStateWithLifecycle(null)
+    // Abgelehnt oder gelöscht, auch wenn man über eine alte Benachrichtigung hierher kommt.
+    if (groupId != null) LaunchedEffect(groupId) {
+        container.store.observeGroup(groupId).first { it == null }
+        onBack()
+    }
+    val members by remember(username) { container.store.observeMembers(groupId) }.collectAsStateWithLifecycle(emptyList())
+    val title = if (groupId == null) username else group?.name.orEmpty()
     val reactionRows by remember(username) { container.store.observeReactions(username) }
         .collectAsStateWithLifecycle(emptyList())
     val reactions = remember(reactionRows) { currentReactions(reactionRows) }
@@ -180,16 +193,22 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
         TopAppBar(
             title = {
                 Row(Modifier.clickable(onClick = onContact), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(username, 38.dp)
+                    Avatar(title, 38.dp)
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                username, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.titleMedium,
                             )
                             if (contact?.verified == true) VerifiedIcon()
                         }
-                        contact?.timer?.let {
+                        group?.let {
+                            Text(
+                                pluralStringResource(R.plurals.group_people, it.members.size, it.members.size),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                        (contact?.timer ?: group?.timer)?.let {
                             Text(
                                 stringResource(R.string.timer_active, timerLabel(LocalContext.current, it)),
                                 style = MaterialTheme.typography.labelSmall,
@@ -204,6 +223,14 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()) {
             ConnectionBanner(container)
             if (contact?.pendingIdentityKey != null) KeyChangeCard(container, username, onVerify)
+            if (group?.status == GroupStatus.ACTIVE) members.firstOrNull { it.pendingIdentityKey != null }?.let {
+                Text(
+                    stringResource(R.string.group_key_changed, it.username),
+                    Modifier.fillMaxWidth().clickable(onClick = onContact).background(MaterialTheme.colorScheme.errorContainer)
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium,
+                )
+            }
             LazyColumn(
                 Modifier.weight(1f).fillMaxWidth().chatBackdrop(background).testTag("messages"),
                 state = list,
@@ -219,15 +246,24 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                         }
                         val content = message.content
                         if (content is Content.Timer) TimerNotice(container, message, content)
+                        else if (content is Content.GroupNotice) Pill(groupNotice(LocalContext.current, message, content))
                         else {
-                            val answer = canAnswer(message) && contact?.blocked != true
+                            val answer = canAnswer(message) && contact?.blocked != true && (groupId == null || group?.status == GroupStatus.ACTIVE)
                             MessageBubble(
                                 container, player, message, textSize, reactions[message.id], content?.replyTo?.let { byId[it] },
-                                highlighted == message.id, onQuote = ::jumpTo, onReply = if (answer) ({ replyTo = message.id }) else null,
+                                highlighted == message.id, showSender = message.sender != null && !follows(before, message), onQuote = ::jumpTo, onReply = if (answer) ({ replyTo = message.id }) else null,
                             )
                         }
                     }
                 }
+            }
+            when (group?.status) {
+                GroupStatus.INVITED -> return@Column InvitationBar(container, group!!)
+                GroupStatus.LEFT, GroupStatus.REMOVED -> return@Column Text(
+                    stringResource(R.string.group_not_member), Modifier.fillMaxWidth().clickable(onClick = onContact).padding(16.dp),
+                    textAlign = TextAlign.Center,
+                )
+                else -> Unit
             }
             if (contact?.blocked == true) {
                 BlockedBar(container, username)
@@ -319,12 +355,14 @@ private fun MessageInput(
 @Composable
 private fun MessageBubble(
     container: AppContainer, player: VoicePlayer, message: StoredMessage, textSize: TextSize, reactions: Reactions?,
-    quoted: StoredMessage?, highlighted: Boolean, onQuote: (String) -> Unit, onReply: (() -> Unit)?,
+    quoted: StoredMessage?, highlighted: Boolean, showSender: Boolean, onQuote: (String) -> Unit, onReply: (() -> Unit)?,
 ) {
     var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val text = (message.content as? Content.Text)?.text
+    var showDelivery by remember { mutableStateOf(false) }
+    if (showDelivery) DeliveryDialog(container, message) { showDelivery = false }
     val openMenu = { if (onReply != null || text != null) menu = true }
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
@@ -346,6 +384,10 @@ private fun MessageBubble(
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
+                    if (showSender) Text(
+                        message.sender.orEmpty(), color = senderColor(message.sender.orEmpty(), !colors.isLight()),
+                        style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
                     message.content?.replyTo?.let { id ->
                         Quote(
                             quoted, ink,
@@ -357,7 +399,14 @@ private fun MessageBubble(
                     CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {
                         MessageContent(container, player, message, openMenu)
                     }
-                    Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    val details = message.outgoing && Group.idOf(message.chat) != null && message.state != MessageState.NOT_DELIVERED
+                    Row(
+                        Modifier.align(Alignment.End).then(
+                            if (details) Modifier.clickable(onClickLabel = stringResource(R.string.delivery_show)) { showDelivery = true }
+                            else Modifier,
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         Text(
                             clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
                             color = if (message.outgoing) ink else colors.onSurfaceVariant,
@@ -382,14 +431,14 @@ private fun MessageBubble(
                     },
                 )
             }
-            if (reactions != null) ReactionChip(reactions, message.chat, openMenu)
+            if (reactions != null) ReactionChip(reactions, openMenu)
         }
     }
 }
 
 /** Schreibt dieselbe Person kurz danach weiter, rücken die Blasen zusammen. */
 private fun follows(before: StoredMessage?, message: StoredMessage) = before != null && before.outgoing == message.outgoing &&
-    before.content !is Content.Timer && message.timestamp - before.timestamp in 0..FOLLOW_MILLIS
+    before.sender == message.sender && before.content !is Content.Timer && before.content !is Content.GroupNotice && message.timestamp - before.timestamp in 0..FOLLOW_MILLIS
 
 /** Hinweis mitten im Chat, auf jedem Hintergrund lesbar. */
 @Composable
@@ -420,7 +469,7 @@ private fun MessageContent(container: AppContainer, player: VoicePlayer, message
         is Content.Image -> ChatImage(container, message, content, onLongPress)
         is Content.Voice -> VoiceMessage(container, player, message, content)
         // Steht als Hinweis ohne Sprechblase im Chat.
-        is Content.Timer, is Content.Reaction -> Unit
+        is Content.Timer, is Content.Reaction, is Content.GroupNotice, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> Unit
         Content.Unknown -> Text(stringResource(R.string.message_unknown), fontStyle = FontStyle.Italic)
         null -> Text(stringResource(R.string.message_undecryptable), fontStyle = FontStyle.Italic)
     }

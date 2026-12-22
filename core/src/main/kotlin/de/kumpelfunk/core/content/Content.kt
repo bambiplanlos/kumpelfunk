@@ -81,6 +81,40 @@ sealed interface Content {
             Voice(blobId, key, sha256, size, durationMillis, expiresAfter, replyTo)
     }
 
+    /**
+     * Nachricht an eine Gruppe. Jedes Mitglied bekommt einen eigenen Umschlag, [id] ist in allen gleich,
+     * damit sich Antworten und Reaktionen darauf beziehen können. Der Server sieht nichts davon.
+     */
+    @Serializable
+    @SerialName("group")
+    data class InGroup(val group: String, val id: String, val content: Content) : Content {
+        override val expiresAfter: Int? get() = null
+    }
+
+    /** Vollständiger Stand einer Gruppe. Gilt nur vom Verwalter und mit höherer [revision] als bisher. */
+    @Serializable
+    @SerialName("groupState")
+    data class GroupState(
+        val name: String, val members: List<String>, val admin: String, val revision: Int, val timer: Int? = null,
+    ) : Content {
+        override val expiresAfter: Int? get() = null
+    }
+
+    @Serializable
+    @SerialName("groupLeave")
+    data object GroupLeave : Content {
+        override val expiresAfter: Int? get() = null
+    }
+
+    enum class GroupChange { JOINED, RENAMED, ADDED, REMOVED, LEFT, ADMIN, TIMER }
+
+    /** Hinweis im Verlauf einer Gruppe. Entsteht nur auf dem Handy und wird nie verschickt. */
+    @Serializable
+    @SerialName("groupNotice")
+    data class GroupNotice(val change: GroupChange, val names: List<String> = emptyList(), val seconds: Int? = null) : Content {
+        override val expiresAfter: Int? get() = null
+    }
+
     /** Inhaltstyp aus einer neueren App-Version. */
     @Serializable
     @SerialName("unknown")

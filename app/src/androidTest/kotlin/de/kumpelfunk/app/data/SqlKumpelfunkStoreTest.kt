@@ -7,6 +7,9 @@ import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.Ciphertext
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.store.Contact
+import de.kumpelfunk.core.store.Delivery
+import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.GroupStatus
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.OutboxItem
 import de.kumpelfunk.core.store.Reactions
@@ -119,6 +122,8 @@ class SqlKumpelfunkStoreTest {
             open().use { store ->
                 assertTrue(store.contact("bob")!!.verified)
                 assertNull(store.contact("bob")!!.timer)
+                assertTrue(store.contact("bob")!!.listed)
+                assertNull(store.messages("bob").first().sender)
                 assertEquals(Content.Text("alt"), store.messages("bob").first().content)
                 store.saveMessage(text("2", "neu").copy(expiresAt = 100))
             }
@@ -145,7 +150,7 @@ class SqlKumpelfunkStoreTest {
         }
         open().use { store ->
             assertEquals(listOf("1"), store.messages("bob").map { it.id })
-            assertEquals(mapOf("1" to Reactions("👍", "😂")), currentReactions(store.reactions("bob")))
+            assertEquals(mapOf("1" to Reactions("👍", mapOf("bob" to "😂"))), currentReactions(store.reactions("bob")))
             val chat = runBlocking { store.observeChats().first() }.single()
             assertEquals("1", chat.last?.id)
             store.saveMessage(store.messages("bob").single().copy(read = true))
@@ -210,6 +215,64 @@ class SqlKumpelfunkStoreTest {
         assertEquals("zurück", String(annaEngine.decrypt("bob", reply)))
         anna.close()
         bob.close()
+    }
+
+    @Test
+    fun gruppenUeberlebenUndHaltenOrdnung() {
+        val group = Group("gruppe-0123456789", "Wandern", listOf("anna", "bob", "eve"), "anna", 3, 60, GroupStatus.ACTIVE, muted = true)
+        val delivery = Delivery("e1", group.chat, "g1", "bob", MessageState.WAITING)
+        open().use { store ->
+            store.saveContact(Contact("bob"))
+            store.saveContact(Contact("eve", listed = false))
+            store.saveGroup(group)
+            store.saveGroup(group.copy(id = "gruppe-ohne-zeit-1", name = "Zweite", timer = null, status = GroupStatus.LEFT))
+            store.saveMessage(text("g1", "an alle", outgoing = true, chat = group.chat, time = 2))
+            store.saveMessage(text("g2", "von eve", chat = group.chat, time = 3).copy(sender = "eve"))
+            store.saveMessage(text("h", "wartet von eve", chat = "?" + group.id).copy(sender = "eve"))
+            store.saveDelivery(delivery)
+            store.putOutbox(OutboxItem("e1", "bob", null))
+            store.markSeen("eve", "s1", 5)
+        }
+        open().use { store ->
+            assertEquals(group, store.group(group.id))
+            assertEquals(listOf(null, 60), store.groups().map { it.timer }.sortedBy { it ?: 0 })
+            assertEquals(delivery, store.delivery("e1"))
+            assertEquals("eve", store.messages(group.chat).last().sender)
+            assertTrue(store.wasSeen("eve", "s1"))
+            assertFalse(store.wasSeen("bob", "s1"))
+            store.forgetSeen(6)
+            assertFalse(store.wasSeen("eve", "s1"))
+            val chats = runBlocking { store.observeChats().first() }
+            assertEquals(listOf("Wandern", "Zweite", "bob"), chats.map { it.title }.sorted())
+            assertEquals("g2", chats.first().last?.id)
+            assertEquals(1, chats.first().unread)
+            assertEquals(listOf("bob"), runBlocking { store.observeContacts().first() }.map { it.username })
+            assertEquals(listOf("bob", "eve"), runBlocking { store.observeMembers(group.id).first() }.map { it.username })
+            assertEquals(listOf("g2"), store.search("eve").map { it.id })
+
+            store.deleteMessage(store.messages(group.chat).first())
+            assertTrue(store.outbox().isEmpty())
+            assertNull(store.delivery("e1"))
+            store.saveDelivery(delivery)
+            store.putOutbox(OutboxItem("e1", "bob", null))
+            store.deleteMessages(group.chat)
+            assertTrue(store.outbox().isEmpty() && store.deliveries(group.chat, "g1").isEmpty())
+            store.wipe()
+            assertTrue(store.groups().isEmpty())
+        }
+    }
+
+    /** An einer Nachricht hängende Reaktionen sind einzeln unterwegs und müssen mit ihr verschwinden. */
+    @Test
+    fun geloeschteGruppennachrichtNimmtIhreReaktionenMit() = open().use { store ->
+        val chat = "#gruppe-0123456789"
+        store.saveMessage(text("1", "Moin", chat = chat).copy(sender = "bob"))
+        store.saveMessage(StoredMessage("r", chat, true, Content.Reaction("1", "👍"), MessageState.WAITING, 2, true))
+        store.saveDelivery(Delivery("e", chat, "r", "bob", MessageState.WAITING))
+        store.putOutbox(OutboxItem("e", "bob", null))
+        store.deleteMessage(store.messages(chat).single())
+        assertTrue(store.reactions(chat).isEmpty() && store.outbox().isEmpty())
+        assertNull(store.delivery("e"))
     }
 
     @Test

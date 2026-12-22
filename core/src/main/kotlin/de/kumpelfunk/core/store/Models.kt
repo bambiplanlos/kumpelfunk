@@ -17,6 +17,8 @@ data class Contact(
     val blocked: Boolean = false,
     /** Selbstlöschende Nachrichten: Sekunden, null heißt aus. */
     val timer: Int? = null,
+    /** false, wenn man sich nur aus einer Gruppe kennt. Dann fehlt der Name in Kontakten und Chats. */
+    val listed: Boolean = true,
 )
 
 data class StoredMessage(
@@ -30,10 +32,53 @@ data class StoredMessage(
     val read: Boolean,
     /** Wann diese Nachricht gelöscht wird. null, solange die Zeit nicht läuft. */
     val expiresAt: Long? = null,
+    /** Wer sie geschrieben hat. Nur bei empfangenen Gruppennachrichten gesetzt. */
+    val sender: String? = null,
 )
 
-/** Je Seite höchstens eine Reaktion auf eine Nachricht. */
-data class Reactions(val own: String? = null, val other: String? = null)
+enum class GroupStatus { INVITED, ACTIVE, LEFT, REMOVED }
+
+data class Group(
+    val id: String,
+    val name: String,
+    /** Einschließlich einem selbst, solange man dabei ist. */
+    val members: List<String>,
+    val admin: String,
+    val revision: Int,
+    val timer: Int? = null,
+    val status: GroupStatus = GroupStatus.ACTIVE,
+    val muted: Boolean = false,
+) {
+    val chat: String get() = GROUP_PREFIX + id
+
+    companion object {
+        /** Kommt in Benutzernamen nicht vor. */
+        private const val GROUP_PREFIX = "#"
+        const val MAX_MEMBERS = 50
+        const val MAX_NAME = 50
+
+        /** Kennung der Gruppe oder null, wenn [chat] ein Einzelchat ist. */
+        fun idOf(chat: String): String? = if (chat.startsWith(GROUP_PREFIX)) chat.substring(1) else null
+    }
+}
+
+/** Stand einer Gruppennachricht bei einem Mitglied. [envelopeId] kennt auch der Server, [messageId] nur die Gruppe. */
+data class Delivery(
+    val envelopeId: String, val chat: String, val messageId: String, val member: String, val state: MessageState,
+)
+
+/** Was der Absender einer Gruppennachricht unter ihr sieht. */
+fun combinedState(states: Collection<MessageState>): MessageState = when {
+    states.isEmpty() -> MessageState.DELIVERED
+    MessageState.WAITING in states -> MessageState.WAITING
+    states.all { it == MessageState.NOT_DELIVERED } -> MessageState.NOT_DELIVERED
+    states.all { it == MessageState.DELIVERED } -> MessageState.DELIVERED
+    states.any { it == MessageState.SENT || it == MessageState.DELIVERED } -> MessageState.SENT
+    else -> MessageState.BLOCKED_KEY_CHANGE
+}
+
+/** Je Person höchstens eine Reaktion auf eine Nachricht. [others] nach Benutzername. */
+data class Reactions(val own: String? = null, val others: Map<String, String> = emptyMap())
 
 /** Die gültigen Reaktionen je Nachricht. [rows] in Schreibreihenfolge, die jeweils letzte zählt. */
 fun currentReactions(rows: List<StoredMessage>): Map<String, Reactions> {
@@ -43,7 +88,10 @@ fun currentReactions(rows: List<StoredMessage>): Map<String, Reactions> {
         // Kam sie nicht an, gilt weiter die vorige.
         if (row.state == MessageState.NOT_DELIVERED) continue
         val known = result[reaction.target] ?: Reactions()
-        result[reaction.target] = if (row.outgoing) known.copy(own = reaction.emoji) else known.copy(other = reaction.emoji)
+        result[reaction.target] = if (row.outgoing) known.copy(own = reaction.emoji) else {
+            val name = row.sender ?: row.chat
+            known.copy(others = reaction.emoji?.let { known.others + (name to it) } ?: (known.others - name))
+        }
     }
     return result.filterValues { it != Reactions() }
 }

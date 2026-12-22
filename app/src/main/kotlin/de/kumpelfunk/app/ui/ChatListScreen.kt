@@ -72,7 +72,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
-enum class ChatFilter { ALL, UNREAD, VERIFIED }
+enum class ChatFilter { ALL, UNREAD, GROUPS, VERIFIED }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,11 +114,14 @@ fun ChatListScreen(container: AppContainer, bottomBar: @Composable () -> Unit, o
                 EmptyChats()
                 return@Column
             }
-            FilterRow(filter, list.count { it.unread > 0 }) { filter = it }
+            val groups = list.any { it.isGroup }
+            if (!groups && filter == ChatFilter.GROUPS) filter = ChatFilter.ALL
+            FilterRow(filter, list.count { it.unread > 0 }, groups) { filter = it }
             val visible = list.filter {
                 when (filter) {
                     ChatFilter.ALL -> true
                     ChatFilter.UNREAD -> it.unread > 0
+                    ChatFilter.GROUPS -> it.isGroup
                     ChatFilter.VERIFIED -> it.verified
                 }
             }
@@ -134,13 +137,14 @@ fun ChatListScreen(container: AppContainer, bottomBar: @Composable () -> Unit, o
 }
 
 @Composable
-private fun FilterRow(selected: ChatFilter, unread: Int, onSelect: (ChatFilter) -> Unit) = Row(
+private fun FilterRow(selected: ChatFilter, unread: Int, groups: Boolean, onSelect: (ChatFilter) -> Unit) = Row(
     Modifier.horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp),
 ) {
-    for ((filter, label) in listOf(
+    for ((filter, label) in listOfNotNull(
         ChatFilter.ALL to stringResource(R.string.filter_all),
         ChatFilter.UNREAD to
             if (unread > 0) stringResource(R.string.filter_unread_count, unread) else stringResource(R.string.filter_unread),
+        if (groups) ChatFilter.GROUPS to stringResource(R.string.filter_groups) else null,
         ChatFilter.VERIFIED to stringResource(R.string.filter_verified),
     )) {
         FilterChip(
@@ -178,7 +182,7 @@ private fun SearchBar(text: String, onChange: (String) -> Unit, onClose: () -> U
 private fun SearchResults(container: AppContainer, chats: List<ChatPreview>, text: String, onOpen: (String) -> Unit) {
     val wanted = text.trim()
     if (wanted.isEmpty()) return
-    val names = chats.filter { it.username.contains(wanted, ignoreCase = true) }
+    val names = chats.filter { it.title.contains(wanted, ignoreCase = true) }
     val hits by produceState<List<StoredMessage>?>(null, wanted, chats) {
         delay(200)
         value = withContext(Dispatchers.IO) { container.store.search(wanted) }
@@ -193,8 +197,8 @@ private fun SearchResults(container: AppContainer, chats: List<ChatPreview>, tex
             )
         }
         items(hits.orEmpty(), key = { "message/${it.chat}/${it.outgoing}/${it.id}" }) { hit ->
-            val verified = chats.any { it.username == hit.chat && it.verified }
-            ChatRow(ChatPreview(hit.chat, verified, hit, 0)) { onOpen(hit.chat) }
+            val chat = chats.firstOrNull { it.username == hit.chat } ?: ChatPreview(hit.chat, false, hit, 0)
+            ChatRow(chat.copy(last = hit, unread = 0)) { onOpen(hit.chat) }
         }
     }
 }
@@ -231,10 +235,10 @@ private fun ChatRow(chat: ChatPreview, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
-    Avatar(chat.username)
+    Avatar(chat.title)
     Column(Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(chat.username, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(chat.title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (chat.verified) VerifiedIcon()
         }
         Text(
@@ -276,9 +280,14 @@ private fun previewText(message: StoredMessage?): String = when (val content = m
     is Content.Voice -> own(message, stringResource(R.string.chats_voice))
     is Content.Timer -> timerNotice(LocalContext.current, message.chat, message.outgoing, content.seconds)
     // Reaktionen stehen nie als eigene Nachricht im Verlauf.
-    Content.Unknown, is Content.Reaction -> stringResource(R.string.message_unknown)
+    is Content.GroupNotice -> groupNotice(LocalContext.current, message, content)
+    Content.Unknown, is Content.Reaction, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> stringResource(R.string.message_unknown)
     null -> stringResource(if (message == null) R.string.chats_no_messages else R.string.message_undecryptable)
 }
 
 @Composable
-private fun own(message: StoredMessage, text: String) = if (message.outgoing) stringResource(R.string.chats_own, text) else text
+private fun own(message: StoredMessage, text: String) = when {
+    message.outgoing -> stringResource(R.string.chats_own, text)
+    message.sender != null -> stringResource(R.string.chats_from, message.sender!!, text)
+    else -> text
+}

@@ -54,7 +54,7 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     /** Löscht Nachrichten und Postausgang eines Chats, nicht den Kontakt. */
     abstract fun deleteMessages(chat: String)
 
-    /** Löscht auch die Reaktionen darauf, samt noch nicht gesendeter. */
+    /** Löscht auch die Reaktionen darauf und alles, was davon noch zu senden wäre. */
     abstract fun deleteMessage(message: StoredMessage)
 
     /** Nachrichten, deren Zeit abgelaufen ist. */
@@ -65,10 +65,32 @@ abstract class KumpelfunkStore : SignalProtocolStore {
 
     /** In Schreibreihenfolge. */
     abstract fun outbox(): List<OutboxItem>
+    abstract fun outbox(messageId: String): OutboxItem?
 
     /** Ersetzt einen vorhandenen Eintrag, ohne seine Position zu ändern. */
     abstract fun putOutbox(item: OutboxItem)
     abstract fun removeOutbox(messageId: String)
+
+    // --- Gruppen ---
+
+    abstract fun group(id: String): Group?
+    abstract fun groups(): List<Group>
+    abstract fun saveGroup(group: Group)
+
+    /** Nur die Gruppe selbst, nicht ihre Nachrichten. */
+    abstract fun deleteGroup(id: String)
+
+    abstract fun delivery(envelopeId: String): Delivery?
+    abstract fun deliveries(chat: String, messageId: String): List<Delivery>
+    abstract fun saveDelivery(delivery: Delivery)
+
+    /**
+     * Schon verarbeitete Umschläge. Bei Gruppen steht die Umschlag-Kennung nicht an der Nachricht, und eine
+     * wiederholte Zustellung sähe sonst aus wie eine unlesbare Nachricht.
+     */
+    abstract fun wasSeen(from: String, envelopeId: String): Boolean
+    abstract fun markSeen(from: String, envelopeId: String, now: Long)
+    abstract fun forgetSeen(before: Long)
 
     // --- eigenes Konto ---
 
@@ -196,7 +218,7 @@ abstract class KumpelfunkStore : SignalProtocolStore {
         put(Kind.USED_BASE_KEY, key, ByteArray(0))
     }
 
-    // Gruppen gibt es in Version 1 nicht.
+    // Gruppen verschlüsseln für jedes Mitglied einzeln und brauchen keinen gemeinsamen Schlüssel.
     override fun storeSenderKey(sender: SignalProtocolAddress, id: UUID, record: SenderKeyRecord) =
         throw UnsupportedOperationException()
     override fun loadSenderKey(sender: SignalProtocolAddress, id: UUID): SenderKeyRecord =

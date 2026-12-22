@@ -16,6 +16,11 @@ import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.net.ServerApi
+import de.kumpelfunk.core.store.Group
+import java.io.File
+import java.io.IOException
+import java.time.Clock
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -28,10 +33,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.io.File
-import java.io.IOException
-import java.time.Clock
-import kotlin.time.Duration.Companion.seconds
 
 /** Baut alle Teile der App einmal zusammen. Öffnet die Datenbank, also nicht im UI-Thread erzeugen. */
 class AppContainer(context: Context, api: ServerApi? = null, name: String = "main") {
@@ -50,7 +51,7 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
         Clock.systemUTC(),
     )
 
-    val notifier = Notifier(context, detail = { settings.notificationDetail.value })
+    val notifier = Notifier(context, title = { chat -> Group.idOf(chat)?.let(store::group)?.name ?: chat }, detail = { settings.notificationDetail.value })
 
     /** Meldet das Handy zum Wecken an. Nur die echte App setzt das, Tests nicht. */
     var startPush: () -> Unit = {}
@@ -66,7 +67,10 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
     init {
         scope.launch {
             // Schon gelesen ist zum Beispiel eine zurückgenommene Reaktion. Dafür soll es nicht noch einmal klingeln.
-            client.incoming.collect { if (it.chat != visibleChat) notifier.update(it.chat, unread(it.chat), silent = it.read) }
+            client.incoming.collect {
+                val muted = Group.idOf(it.chat)?.let(store::group)?.muted == true
+                if (it.chat != visibleChat && !muted) notifier.update(it.chat, unread(it.chat), silent = it.read)
+            }
         }
         scope.launch {
             client.connection.collect { if (it == ConnectionState.ONLINE) uploadPushToken() }
@@ -112,6 +116,11 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
     fun deleteChat(chat: String) {
         client.deleteChat(chat)
         notifier.update(chat, emptyList())
+    }
+
+    fun declineGroup(id: String) {
+        client.declineGroup(id)
+        notifier.update(Group(id, "", emptyList(), "", 1).chat, emptyList())
     }
 
     /** Scheitert der Server, bleibt alles, wie es war, und die App verbindet sich wieder. */

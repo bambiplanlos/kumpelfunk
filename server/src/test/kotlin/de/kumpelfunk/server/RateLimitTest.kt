@@ -31,10 +31,10 @@ class RateLimitTest {
     }
 
     @Test
-    fun einunddreissigsterSchluesselabrufWirdGebremst() = serverTest {
+    fun einundsechzigsterSchluesselabrufWirdGebremst() = serverTest {
         val anna = user("anna")
         val bob = user("bob")
-        repeat(30) { assertEquals(200, keys("bob", anna.token).status.value) }
+        repeat(60) { assertEquals(200, keys("bob", anna.token).status.value) }
         assertEquals(429, keys("bob", anna.token).status.value)
         assertEquals(200, keys("anna", bob.token).status.value)
     }

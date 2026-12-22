@@ -8,6 +8,9 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         val contacts: Map<String, Contact> = emptyMap(),
         val messages: List<StoredMessage> = emptyList(),
         val outbox: List<OutboxItem> = emptyList(),
+        val groups: Map<String, Group> = emptyMap(),
+        val deliveries: Map<String, Delivery> = emptyMap(),
+        val seen: Map<Pair<String, String>, Long> = emptyMap(),
     )
 
     private var state = State()
@@ -61,6 +64,7 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         state = state.copy(
             messages = state.messages.filter { it.chat != chat }, outbox = state.outbox.filter { it.chat != chat },
         )
+        dropDeliveries { it.chat == chat }
     }
     override fun deleteMessage(message: StoredMessage) {
         val gone = state.messages.filter {
@@ -68,11 +72,36 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         }
         val waiting = gone.filter { it.outgoing && it.content is Content.Reaction }.map { it.id }
         state = state.copy(messages = state.messages - gone.toSet(), outbox = state.outbox.filter { it.messageId !in waiting })
+        val own = gone.filter { it.outgoing }.map { it.id }
+        dropDeliveries { it.chat == message.chat && it.messageId in own }
+    }
+    private fun dropDeliveries(which: (Delivery) -> Boolean) {
+        val gone = state.deliveries.values.filter(which).map { it.envelopeId }.toSet()
+        state = state.copy(deliveries = state.deliveries - gone, outbox = state.outbox.filter { it.messageId !in gone })
+    }
+
+    override fun group(id: String) = state.groups[id]
+    override fun groups() = state.groups.values.toList()
+    override fun saveGroup(group: Group) { state = state.copy(groups = state.groups + (group.id to group)) }
+    override fun deleteGroup(id: String) { state = state.copy(groups = state.groups - id) }
+    override fun delivery(envelopeId: String) = state.deliveries[envelopeId]
+    override fun deliveries(chat: String, messageId: String) =
+        state.deliveries.values.filter { it.chat == chat && it.messageId == messageId }
+    override fun saveDelivery(delivery: Delivery) {
+        state = state.copy(deliveries = state.deliveries + (delivery.envelopeId to delivery))
+    }
+    override fun wasSeen(from: String, envelopeId: String) = (from to envelopeId) in state.seen
+    override fun markSeen(from: String, envelopeId: String, now: Long) {
+        state = state.copy(seen = state.seen + ((from to envelopeId) to now))
+    }
+    override fun forgetSeen(before: Long) {
+        state = state.copy(seen = state.seen.filterValues { it >= before })
     }
     override fun expired(now: Long) = state.messages.filter { it.expiresAt != null && it.expiresAt <= now }
     override fun wipe() { state = State() }
 
     override fun outbox() = state.outbox
+    override fun outbox(messageId: String) = state.outbox.firstOrNull { it.messageId == messageId }
     override fun putOutbox(item: OutboxItem) {
         val exists = state.outbox.any { it.messageId == item.messageId }
         state = state.copy(

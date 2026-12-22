@@ -8,6 +8,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -25,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -37,7 +40,7 @@ import de.kumpelfunk.core.crypto.ContactCode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddContactScreen(container: AppContainer, onBack: () -> Unit, onAdded: (String) -> Unit) {
+fun AddContactScreen(container: AppContainer, onBack: () -> Unit, onAdded: (String) -> Unit, onGroup: () -> Unit) {
     val task = viewModel<TaskViewModel>(key = "add")
     val state by task.state.collectAsStateWithLifecycle()
     var name by rememberSaveable { mutableStateOf("") }
@@ -69,6 +72,12 @@ fun AddContactScreen(container: AppContainer, onBack: () -> Unit, onAdded: (Stri
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
+            Group {
+                ActionRow(
+                    rememberVectorPainter(Icons.Default.Person), stringResource(R.string.group_new), stringResource(R.string.group_new_hint),
+                    onClick = onGroup,
+                )
+            }
             OutlinedTextField(
                 name, { name = it }, Modifier.fillMaxWidth().testTag("contact"),
                 label = { Text(stringResource(R.string.register_username)) }, singleLine = true,

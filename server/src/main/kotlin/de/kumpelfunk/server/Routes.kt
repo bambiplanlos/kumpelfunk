@@ -176,7 +176,7 @@ fun Application.kumpelfunkModule(
         }
         get("/v1/keys/{username}") {
             val session = services.session(call)
-            services.limit("keys:" + session.accountId, 30)
+            services.limit("keys:" + session.accountId, 60)
             val bundle = accounts.takeBundle(call.parameters["username"].orEmpty())
                 ?: throw ApiException(HttpStatusCode.NotFound, ErrorCodes.UNKNOWN_USER)
             services.delivery.wake(bundle.accountId)

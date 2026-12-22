@@ -22,7 +22,7 @@ import org.junit.runner.RunWith
 
 /**
  * Echte Verbindung statt Attrappe, vor allem für den mit R8 verkleinerten Prüf-Build.
- * Läuft nur mit Testserver auf dem PC: adb reverse tcp:8080 tcp:8080 und -e invite <Code für 2 Personen>.
+ * Läuft nur mit Testserver auf dem PC: adb reverse tcp:8080 tcp:8080 und -e invite <Code für 5 Personen>.
  */
 @RunWith(AndroidJUnit4::class)
 class LiveServerTest {
@@ -56,7 +56,7 @@ class LiveServerTest {
             b.client.sendText(anna, "Danke", replyTo = text)
             eventually { a.store.messages(bob).any { it.content?.replyTo == text } }
             b.client.react(anna, text, "👍")
-            eventually { currentReactions(a.store.reactions(bob))[text]?.other == "👍" }
+            eventually { currentReactions(a.store.reactions(bob))[text]?.others == mapOf(bob to "👍") }
 
             val image = Random.nextBytes(200_000)
             b.client.sendImage(anna, image, 10, 10)
@@ -75,6 +75,36 @@ class LiveServerTest {
         } finally {
             a.disconnect()
             b.disconnect()
+        }
+    }
+
+    /** Drei Personen, damit auch der Weg zwischen zwei Mitgliedern dabei ist, die sich nur aus der Gruppe kennen. */
+    @Test
+    fun gruppeTauschtTextUndBild(): Unit = runBlocking {
+        assumeTrue(invite != null)
+        val names = listOf("anna", "bob", "carl").map { it + "_" + Random.nextInt(100_000, 999_999) }
+        val all = names.map(::container)
+        try {
+            all.forEachIndexed { n, it -> it.client.register(invite!!, names[n]); it.connect() }
+            val (a, b, c) = all
+            for (n in 1..2) { a.client.addContact(names[n]); all[n].client.addContact(names[0]) }
+            val chat = a.client.createGroup("Wandern", names.drop(1))
+            eventually { b.store.groups().size == 1 && c.store.groups().size == 1 }
+            val id = a.client.sendText(chat, "Glück auf")
+            eventually { a.store.outgoing(id)?.state == MessageState.DELIVERED }
+            c.client.sendText(chat, "Bin dabei", replyTo = id)
+            eventually { b.store.messages(chat).any { it.sender == names[2] && it.content?.replyTo == id } }
+            for (container in listOf(b, c)) container.client.react(chat, id, "👍")
+            eventually { currentReactions(a.store.reactions(chat))[id]?.others?.size == 2 }
+            val image = Random.nextBytes(100_000)
+            b.client.sendImage(chat, image, 10, 10)
+            for (container in listOf(a, c)) {
+                eventually { container.store.messages(chat).any { it.content is Content.Image } }
+                assertContentEquals(image, container.client.loadAttachment(container.store.messages(chat).single { it.content is Content.Image }))
+            }
+            all.forEach { it.deleteAccount() }
+        } finally {
+            all.forEach { it.disconnect() }
         }
     }
 

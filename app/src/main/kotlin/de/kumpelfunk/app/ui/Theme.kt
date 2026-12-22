@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.data.Accent
 import de.kumpelfunk.app.data.Settings
@@ -90,6 +91,9 @@ val AVATAR_COLORS = listOf(
 
 /** Immer dieselbe Farbe für denselben Namen, auf jedem Handy. */
 fun avatarColor(name: String): Color = AVATAR_COLORS[Math.floorMod(name.hashCode(), AVATAR_COLORS.size)]
+
+/** Wie der Kreis mit dem Buchstaben, im Dunkeln aufgehellt, damit der Name lesbar bleibt. */
+fun senderColor(name: String, dark: Boolean): Color = avatarColor(name).let { if (dark) lerp(it, Color.White, .55f) else it }
 
 @Composable
 fun KumpelfunkTheme(settings: Settings? = null, content: @Composable () -> Unit) {

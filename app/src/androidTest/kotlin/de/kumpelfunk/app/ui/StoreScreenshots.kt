@@ -20,6 +20,8 @@ import de.kumpelfunk.app.data.ChatBackground
 import de.kumpelfunk.app.data.ThemeMode
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
+import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.GroupStatus
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
 import java.io.File
@@ -61,6 +63,57 @@ class StoreScreenshots {
             System.currentTimeMillis() - minutesAgo * 60_000L, read,
         ),
     )
+
+    @Test
+    fun gruppen() {
+        val people = listOf("kathrin", "opa_heinz", "lisa_m", "uwe_k")
+        for (name in people) container.store.saveContact(Contact(name, "acc", ByteArray(33), name == "kathrin"))
+        val group = Group("gruppe-0123456789", "Wanderfreunde", listOf("steiger_tom") + people, "steiger_tom", 1)
+        container.store.saveGroup(group)
+        fun say(id: String, sender: String?, content: Content, minutesAgo: Int) = container.store.saveMessage(
+            StoredMessage(
+                id, group.chat, sender == null, content, if (sender == null) MessageState.DELIVERED else MessageState.RECEIVED,
+                System.currentTimeMillis() - minutesAgo * 60_000L, true, sender = sender,
+            ),
+        )
+        say("0", null, Content.GroupNotice(Content.GroupChange.JOINED), 50)
+        say("1", null, Content.Text("Glück auf! Wer ist am Samstag dabei?"), 48)
+        say("2", "kathrin", Content.Text("Ich komme mit."), 40)
+        say("3", "kathrin", Content.Text("Und bringe Kuchen 😄"), 39)
+        say("4", "opa_heinz", Content.Text("Um neun am Schacht?", replyTo = "1"), 20)
+        say("5", null, Content.Text("Genau, um neun."), 12)
+        for ((n, name) in people.withIndex()) say("r$n", name, Content.Reaction("5", if (n < 3) "👍" else "❤️"), 5)
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        compose.await("Wanderfreunde")
+        save("g1_liste")
+        compose.onNodeWithText("Wanderfreunde").performClick()
+        compose.await("Genau, um neun.")
+        save("g2_gruppe")
+        container.settings.setThemeMode(ThemeMode.DARK)
+        save("g3_gruppe_dunkel")
+        container.settings.setThemeMode(ThemeMode.LIGHT)
+        compose.onNodeWithText("Wanderfreunde").performClick()
+        compose.await("Mitglieder")
+        save("g4_info")
+        compose.onNodeWithText("Leute hinzufügen").performClick()
+        compose.await("Keine Kontakte zum Hinzufügen")
+        save("g5_hinzufuegen")
+        container.store.saveGroup(group.copy(admin = "uwe_k", status = GroupStatus.INVITED))
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.await("Mitglieder")
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.await("Beitreten")
+        save("g6_einladung")
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.await("Neuer Chat")
+        compose.onNodeWithText("Neuer Chat").performClick()
+        compose.await("Neue Gruppe")
+        save("g7_neuer_chat")
+        compose.onNodeWithText("Neue Gruppe").performClick()
+        compose.await("uwe_k")
+        compose.onNodeWithText("uwe_k").performClick()
+        save("g8_neue_gruppe")
+    }
 
     @Test
     fun aufnehmen() {

@@ -122,7 +122,7 @@ fun Quote(message: StoredMessage?, ink: Color, modifier: Modifier = Modifier) {
         Box(Modifier.width(3.dp).fillMaxHeight().clip(CircleShape).background(ink))
         Column {
             if (message != null) Text(
-                if (message.outgoing) stringResource(R.string.you) else message.chat, color = ink, maxLines = 1,
+                if (message.outgoing) stringResource(R.string.you) else message.sender ?: message.chat, color = ink, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
             )
             Text(
@@ -148,13 +148,11 @@ fun ReplyBar(message: StoredMessage, onCancel: () -> Unit) =
 
 /** Unter der Sprechblase. Antippen öffnet dasselbe Menü wie langes Drücken. */
 @Composable
-fun ReactionChip(reactions: Reactions, chat: String, onOpen: () -> Unit) {
-    val own = reactions.own
-    val other = reactions.other
-    val parts = listOfNotNull(
-        own?.let { stringResource(R.string.reaction_own, it) }, other?.let { stringResource(R.string.reaction_other, chat, it) },
-    )
-    val text = if (own == other) "$own 2" else listOfNotNull(other, own).joinToString(" ")
+fun ReactionChip(reactions: Reactions, onOpen: () -> Unit) {
+    val parts = listOfNotNull(reactions.own?.let { stringResource(R.string.reaction_own, it) }) +
+        reactions.others.map { (name, emoji) -> stringResource(R.string.reaction_other, name, emoji) }
+    val text = (reactions.others.values + listOfNotNull(reactions.own)).groupingBy { it }.eachCount().entries
+        .sortedByDescending { it.value }.joinToString(" ") { (emoji, count) -> if (count > 1) "$emoji $count" else emoji }
     Text(
         text,
         Modifier.padding(top = 2.dp).clip(RoundedCornerShape(12.dp)).background(incomingBubble(MaterialTheme.colorScheme))

@@ -9,7 +9,8 @@ import java.net.InetAddress
 data class Limits(
     val waitingPerRecipient: Int = 1_000,
     val blobBytesPerAccount: Long = 200L * 1024 * 1024,
-    val messagesPerMinute: Int = 120,
+    /** Eine Nachricht an eine volle Gruppe sind 49 Umschläge. */
+    val messagesPerMinute: Int = 1_500,
 )
 
 private val LOOPBACK = setOf("127.0.0.1", "0:0:0:0:0:0:0:1", "::1", "localhost")
