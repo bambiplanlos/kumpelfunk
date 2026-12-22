@@ -64,6 +64,13 @@ class NotifierTest {
         assertFalse("bob" in public || "GEHEIM" in public, public)
     }
 
+    @Test
+    fun reaktionStehtInDerBenachrichtigung() {
+        notifier.update("bob", listOf(secret.copy(content = Content.Reaction("1", "👍"))))
+        val text = everything(shown().getValue("bob"))
+        assertTrue("bob: Reagiert mit 👍 auf deine Nachricht" in text, text)
+    }
+
     /** Viele Handys zeigen auf dem gesperrten Bildschirm alles. Dann darf der Text gar nicht erst drinstehen. */
     @Test
     fun gesperrtesHandyDasAllesZeigtBekommtNurDenHinweis() {

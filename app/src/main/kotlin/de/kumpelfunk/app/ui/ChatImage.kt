@@ -2,9 +2,11 @@ package de.kumpelfunk.app.ui
 
 import android.graphics.Bitmap
 import androidx.annotation.StringRes
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
@@ -49,9 +51,9 @@ import de.kumpelfunk.core.client.AttachmentUnavailableException
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.store.StoredMessage
+import java.io.IOException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.io.IOException
 
 private sealed interface Loaded {
     class Ready(val bitmap: Bitmap) : Loaded
@@ -72,7 +74,8 @@ private suspend fun load(container: AppContainer, message: StoredMessage, maxSid
 }
 
 @Composable
-fun ChatImage(container: AppContainer, message: StoredMessage, content: Content.Image) {
+@OptIn(ExperimentalFoundationApi::class)
+fun ChatImage(container: AppContainer, message: StoredMessage, content: Content.Image, onLongPress: () -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
     var open by rememberSaveable { mutableStateOf(false) }
     val loaded by produceState<Loaded?>(null, message.id, attempt) {
@@ -88,7 +91,7 @@ fun ChatImage(container: AppContainer, message: StoredMessage, content: Content.
             null -> CircularProgressIndicator()
             is Loaded.Ready -> Image(
                 state.bitmap.asImageBitmap(), stringResource(R.string.chats_photo),
-                Modifier.fillMaxSize().clickable { open = true }, contentScale = ContentScale.Crop,
+                Modifier.fillMaxSize().combinedClickable(onLongClickLabel = stringResource(R.string.message_actions), onLongClick = onLongPress) { open = true }, contentScale = ContentScale.Crop,
             )
             is Loaded.Failed -> Text(
                 stringResource(state.text), textAlign = TextAlign.Center,

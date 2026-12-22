@@ -46,7 +46,8 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         val version = query("PRAGMA user_version") { it.getInt(0) }.single()
         if (version < 1) for (sql in VERSION_1) db.execSQL(sql)
         if (version < 2) for (sql in VERSION_2) db.execSQL(sql)
-        if (version < 2) db.execSQL("PRAGMA user_version = 2")
+        if (version < 3) for (sql in VERSION_3) db.execSQL(sql)
+        if (version < 3) db.execSQL("PRAGMA user_version = 3")
     }
 
     override fun <T> transaction(block: () -> T): T {
@@ -131,9 +132,9 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         )
         if (changed == 0) {
             execute(
-                "INSERT INTO messages ($MESSAGE) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO messages ($MESSAGE, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 message.id, message.chat, message.outgoing, content, message.state.name, message.timestamp, message.read,
-                message.expiresAt,
+                message.expiresAt, (message.content as? Content.Reaction)?.target,
             )
         }
     }
@@ -146,7 +147,10 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         query("SELECT 1 FROM messages WHERE chat = ? AND outgoing = 0 AND id = ?", from, id) { true }.isNotEmpty()
 
     override fun messages(chat: String): List<StoredMessage> =
-        query("SELECT $MESSAGE FROM messages WHERE chat = ? ORDER BY seq", chat, read = ::readMessage)
+        query("SELECT $MESSAGE FROM messages WHERE chat = ? AND target IS NULL ORDER BY seq", chat, read = ::readMessage)
+
+    override fun reactions(chat: String): List<StoredMessage> =
+        query("SELECT $MESSAGE FROM messages WHERE chat = ? AND target IS NOT NULL ORDER BY seq", chat, read = ::readMessage)
 
     override fun outgoing(id: String): StoredMessage? =
         query("SELECT $MESSAGE FROM messages WHERE outgoing = 1 AND id = ?", id, read = ::readMessage).singleOrNull()
@@ -163,10 +167,16 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         Unit
     }
 
-    override fun deleteMessage(message: StoredMessage) {
+    override fun deleteMessage(message: StoredMessage) = transaction {
+        execute(
+            "DELETE FROM outbox WHERE message_id IN (SELECT id FROM messages WHERE chat = ? AND outgoing = 1 AND target = ?)",
+            message.chat, message.id,
+        )
+        execute("DELETE FROM messages WHERE chat = ? AND target = ?", message.chat, message.id)
         execute(
             "DELETE FROM messages WHERE chat = ? AND outgoing = ? AND id = ?", message.chat, message.outgoing, message.id,
         )
+        Unit
     }
 
     override fun expired(now: Long): List<StoredMessage> =
@@ -213,6 +223,9 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     fun observeMessages(chat: String): Flow<List<StoredMessage>> =
         changes.map { messages(chat) }.flowOn(Dispatchers.IO)
 
+    fun observeReactions(chat: String): Flow<List<StoredMessage>> =
+        changes.map { reactions(chat) }.flowOn(Dispatchers.IO)
+
     fun observeContact(username: String): Flow<Contact?> = changes.map { contact(username) }.flowOn(Dispatchers.IO)
 
     fun observeAccount(): Flow<String?> = changes.map { username() }.flowOn(Dispatchers.IO)
@@ -225,9 +238,9 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     private fun chats(): List<ChatPreview> {
         val last = query(
-            "SELECT $MESSAGE FROM messages WHERE seq IN (SELECT max(seq) FROM messages GROUP BY chat)", read = ::readMessage,
+            "SELECT $MESSAGE FROM messages WHERE seq IN (SELECT max(seq) FROM messages WHERE target IS NULL GROUP BY chat)", read = ::readMessage,
         ).associateBy { it.chat }
-        val unread = query("SELECT chat, count(*) FROM messages WHERE read = 0 GROUP BY chat") {
+        val unread = query("SELECT chat, count(*) FROM messages WHERE read = 0 AND target IS NULL GROUP BY chat") {
             it.getString(0) to it.getInt(1)
         }.toMap()
         return query("SELECT $CONTACT FROM contacts ORDER BY username", read = ::readContact)
@@ -254,6 +267,11 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
             "ALTER TABLE contacts ADD COLUMN timer INTEGER",
             "ALTER TABLE messages ADD COLUMN expires_at INTEGER",
             "CREATE INDEX messages_expiry ON messages (expires_at) WHERE expires_at IS NOT NULL",
+        )
+        /** Nur bei Reaktionen gesetzt. Solche Zeilen sind keine eigenen Nachrichten. */
+        val VERSION_3 = listOf(
+            "ALTER TABLE messages ADD COLUMN target TEXT",
+            "CREATE INDEX messages_target ON messages (chat, target) WHERE target IS NOT NULL",
         )
     }
 }

@@ -197,6 +197,17 @@
     <string name="message_send">Senden</string>
     <string name="message_too_long">Zu lang: %1$s von %2$s Zeichen</string>
     <string name="message_undecryptable">Diese Nachricht konnte nicht entschlüsselt werden.</string>
+    <string name="reply">Antworten</string>
+    <string name="reply_cancel">Antwort abbrechen</string>
+    <string name="copy">Kopieren</string>
+    <string name="copied">Kopiert</string>
+    <string name="you">Du</string>
+    <string name="quote_gone">Nachricht nicht mehr da</string>
+    <string name="message_actions">Reagieren oder antworten</string>
+    <string name="react_with">Mit %1$s reagieren</string>
+    <string name="reaction_own">Deine Reaktion: %1$s</string>
+    <string name="reaction_other">%1$s reagiert mit %2$s</string>
+    <string name="reacted">Reagiert mit %1$s auf deine Nachricht</string>
     <string name="message_unknown">Diese Nachricht braucht eine neuere Kumpelfunk-Version.</string>
     <string name="state_waiting">wartet</string>
     <string name="state_sent">gesendet</string>

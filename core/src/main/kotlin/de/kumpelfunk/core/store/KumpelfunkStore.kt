@@ -44,12 +44,17 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     /** Ändert den Zustand einer eigenen Nachricht. */
     abstract fun setState(id: String, state: MessageState)
     abstract fun hasIncoming(from: String, id: String): Boolean
+    /** Ohne Reaktionen. */
     abstract fun messages(chat: String): List<StoredMessage>
+
+    /** Alle Reaktionen eines Chats in Schreibreihenfolge, auch ersetzte. */
+    abstract fun reactions(chat: String): List<StoredMessage>
     abstract fun outgoing(id: String): StoredMessage?
 
     /** Löscht Nachrichten und Postausgang eines Chats, nicht den Kontakt. */
     abstract fun deleteMessages(chat: String)
 
+    /** Löscht auch die Reaktionen darauf, samt noch nicht gesendeter. */
     abstract fun deleteMessage(message: StoredMessage)
 
     /** Nachrichten, deren Zeit abgelaufen ist. */

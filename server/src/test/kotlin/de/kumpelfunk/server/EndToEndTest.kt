@@ -3,39 +3,29 @@ package de.kumpelfunk.server
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import de.kumpelfunk.core.client.AttachmentUnavailableException
 import de.kumpelfunk.core.client.ConnectionState
 import de.kumpelfunk.core.client.ContactException
 import de.kumpelfunk.core.client.ImageTooLargeException
-import de.kumpelfunk.core.client.AttachmentUnavailableException
 import de.kumpelfunk.core.client.KumpelfunkClient
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
-import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.net.ApiRejected
+import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.net.ServerApi
 import de.kumpelfunk.core.store.InMemoryImageFiles
 import de.kumpelfunk.core.store.InMemoryKumpelfunkStore
 import de.kumpelfunk.core.store.MessageState
+import de.kumpelfunk.core.store.OutboxItem
+import de.kumpelfunk.core.store.Reactions
 import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.store.currentReactions
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.KeyBundle
 import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.SignedKey
 import de.kumpelfunk.core.wire.SignedKeysUpload
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.cancelAndJoin
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
-import org.junit.jupiter.api.Test
-import org.slf4j.LoggerFactory
 import java.io.IOException
 import java.time.Duration
 import java.util.Base64
@@ -51,6 +41,19 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 
 class EndToEndTest {
     /** Echte Verbindung, in die sich Störungen einbauen lassen. */
@@ -863,6 +866,91 @@ class EndToEndTest {
         anna.client.sendText("bob", "dauerhaft")
         eventually("zugestellt") { anna.sent("bob").last().state == MessageState.DELIVERED }
         assertNull(anna.sent("bob").last().expiresAt)
+    }
+
+    private fun Device.reactions(chat: String) = currentReactions(store.reactions(chat))
+
+    @Test
+    fun reaktionenErsetzenUndZuruecknehmen() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        anna.client.addContact("bob")
+        val id = anna.client.sendText("bob", "Moin")
+        eventually("da") { bob.texts("anna").size == 1 }
+        bob.client.react("anna", id, "👍")
+        eventually("Reaktion da") { anna.reactions("bob") == mapOf(id to Reactions(other = "👍")) }
+        assertEquals(Reactions(own = "👍"), bob.reactions("anna")[id])
+        assertFalse(anna.store.reactions("bob").single().read, "meldet sich beim Verfasser")
+        assertEquals(1, anna.store.messages("bob").size, "steht nicht als Nachricht im Verlauf")
+
+        bob.client.react("anna", id, "❤️")
+        anna.client.react("bob", id, "😂")
+        eventually("ersetzt") { anna.reactions("bob")[id] == Reactions("😂", "❤️") }
+        assertEquals(1, anna.store.reactions("bob").count { !it.read && !it.outgoing })
+        eventually("bei bob") { bob.reactions("anna")[id] == Reactions("❤️", "😂") }
+        assertTrue(bob.store.reactions("anna").all { it.read }, "auf fremde Nachrichten meldet sich nichts")
+
+        bob.client.react("anna", id, "❤️")
+        eventually("zurückgenommen") { anna.reactions("bob")[id] == Reactions(own = "😂") }
+        assertTrue(anna.store.reactions("bob").all { it.read })
+        assertFailsWith<IllegalArgumentException> { bob.client.react("anna", id, "🍕") }
+    }
+
+    @Test
+    fun antwortVerweistAufDieNachricht() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        anna.client.addContact("bob")
+        val id = anna.client.sendText("bob", "Kommst du?")
+        eventually("da") { bob.texts("anna").size == 1 }
+        bob.client.sendText("anna", "Ja", id)
+        bob.client.sendImage("anna", byteArrayOf(1), 1, 1, id)
+        bob.client.sendVoice("anna", byteArrayOf(2), 900, id)
+        eventually("Antworten da") { anna.received("bob").size == 3 }
+        assertEquals(setOf<String?>(id), anna.received("bob").map { it.content?.replyTo }.toSet())
+        assertEquals(id, anna.store.outgoing(id)!!.id)
+    }
+
+    @Test
+    fun geloeschteNachrichtNimmtReaktionenMitUndHaeltNichtsAuf() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        anna.client.addContact("bob")
+        anna.client.setTimer("bob", 60)
+        val id = anna.client.sendText("bob", "vergeht")
+        eventually("da") { bob.texts("anna").contains("vergeht") }
+        eventually("zugestellt") { states(anna.sent("bob")) == setOf(MessageState.DELIVERED) }
+        anna.client.react("bob", id, "🙏")
+        eventually("Reaktion da") { bob.reactions("anna")[id]?.other == "🙏" }
+        bob.client.markRead("anna")
+        bob.stop()
+        bob.client.react("anna", id, "👍")
+        assertEquals(1, bob.store.outbox().size)
+        clock.advance(Duration.ofMinutes(2))
+        bob.client.deleteExpired()
+        anna.client.deleteExpired()
+        assertTrue(bob.store.reactions("anna").isEmpty() && anna.store.reactions("bob").isEmpty())
+        assertTrue(bob.store.outbox().isEmpty())
+        bob.client.sendText("anna", "geht weiter")
+        bob.start(scope)
+        eventually("nicht aufgehalten") { anna.texts("bob").contains("geht weiter") }
+    }
+
+    @Test
+    fun ungueltigeReaktionWirdVerworfen() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        anna.client.addContact("bob")
+        val id = anna.client.sendText("bob", "Moin")
+        eventually("da") { bob.texts("anna").size == 1 }
+        for ((key, reaction) in listOf("r1" to Content.Reaction(id, "Kauf jetzt!"), "r2" to Content.Reaction("gibt es nicht", "👍"))) {
+            bob.store.saveMessage(StoredMessage(key, "anna", true, reaction, MessageState.WAITING, 1, true))
+            bob.store.putOutbox(OutboxItem(key, "anna", null))
+        }
+        bob.client.sendText("anna", "danach")
+        eventually("danach") { anna.texts("bob") == listOf<String?>("danach") }
+        assertTrue(anna.reactions("bob").isEmpty())
+        assertTrue(anna.store.reactions("bob").all { it.read && it.content == Content.Reaction("", null) })
     }
 
     @Test

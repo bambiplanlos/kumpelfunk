@@ -1,10 +1,15 @@
 package de.kumpelfunk.app.ui
 
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,7 +28,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -54,12 +58,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -76,11 +84,14 @@ import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.app.images.ImagePreparer
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.MessageState
+import de.kumpelfunk.core.store.Reactions
 import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.store.currentReactions
 import java.text.NumberFormat
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -94,6 +105,14 @@ private fun listKey(message: StoredMessage) = "${message.outgoing}${message.id}"
 fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit) {
     val messages by remember(username) { container.store.observeMessages(username) }
         .collectAsStateWithLifecycle(emptyList())
+    val reactionRows by remember(username) { container.store.observeReactions(username) }
+        .collectAsStateWithLifecycle(emptyList())
+    val reactions = remember(reactionRows) { currentReactions(reactionRows) }
+    val byId = remember(messages) { messages.associateBy { it.id } }
+    var replyTo by rememberSaveable { mutableStateOf<String?>(null) }
+    /** Erst nach dem Senden, damit die Antwort nach einem Fehler nicht verloren ist. */
+    fun replied(id: String?) { if (replyTo == id) replyTo = null }
+    LaunchedEffect(messages) { if (messages.isNotEmpty() && replyTo !in byId) replyTo = null }
     val contact by remember(username) { container.store.observeContact(username) }.collectAsStateWithLifecycle(null)
     val scope = rememberCoroutineScope()
 
@@ -103,7 +122,8 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) imageTask.start {
             val image = ImagePreparer(resolver).prepare(uri)
-            container.client.sendImage(username, image.jpeg, image.width, image.height)
+            val target = replyTo
+            container.client.sendImage(username, image.jpeg, image.width, image.height, target).also { replied(target) }
         }
     }
 
@@ -126,13 +146,23 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
             player.pause()
         }
     }
-    LaunchedEffect(visible, messages) {
-        if (visible && messages.any { !it.read }) withContext(Dispatchers.IO) { container.markRead(username) }
+    LaunchedEffect(visible, messages, reactionRows) {
+        if (visible && (messages.any { !it.read } || reactionRows.any { !it.read })) withContext(Dispatchers.IO) { container.markRead(username) }
     }
 
     // Die Liste hält sonst die alte Nachricht fest, und neue blieben unsichtbar unter dem Rand.
     // Wer weiter oben liest, wird nur durch eigene Nachrichten nach unten geholt.
     val list = rememberLazyListState()
+    var highlighted by remember { mutableStateOf<String?>(null) }
+    fun jumpTo(id: String) {
+        val index = messages.asReversed().indexOfFirst { it.id == id }
+        if (index >= 0) scope.launch {
+            list.animateScrollToItem(index)
+            highlighted = id
+            delay(1_200)
+            if (highlighted == id) highlighted = null
+        }
+    }
     val newest = messages.lastOrNull()
     val shown = remember { arrayOfNulls<String>(1) }
     SideEffect {
@@ -189,7 +219,13 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                         }
                         val content = message.content
                         if (content is Content.Timer) TimerNotice(container, message, content)
-                        else MessageBubble(container, player, message, textSize)
+                        else {
+                            val answer = canAnswer(message) && contact?.blocked != true
+                            MessageBubble(
+                                container, player, message, textSize, reactions[message.id], content?.replyTo?.let { byId[it] },
+                                highlighted == message.id, onQuote = ::jumpTo, onReply = if (answer) ({ replyTo = message.id }) else null,
+                            )
+                        }
                     }
                 }
             }
@@ -203,17 +239,24 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
             (recording as? RecorderViewModel.State.Idle)?.error?.let {
                 Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
             }
+            replyTo?.let(byId::get)?.let { ReplyBar(it) { replyTo = null } }
             if (recording !is RecorderViewModel.State.Idle) {
                 RecordingBar(recorder, recording) {
-                    recorder.send { container.client.sendVoice(username, it.audio, it.durationMillis) }
+                    val target = replyTo
+                    recorder.send {
+                        container.client.sendVoice(username, it.audio, it.durationMillis, target)
+                        replied(target)
+                    }
                 }
                 return@Column
             }
             val pick = {
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
-            MessageInput(recorder, onPickImage = pick, imageBusy = imageState.busy, textSize, onSend = { text ->
-                scope.launch(Dispatchers.IO + NonCancellable) { container.client.sendText(username, text) }
+            MessageInput(recorder, onPickImage = pick, imageBusy = imageState.busy, textSize, replyTo, onSend = { text ->
+                val target = replyTo
+                replyTo = null
+                scope.launch(Dispatchers.IO + NonCancellable) { container.client.sendText(username, text, target) }
             })
         }
     }
@@ -233,8 +276,12 @@ private fun BlockedBar(container: AppContainer, username: String) {
 }
 
 @Composable
-private fun MessageInput(recorder: RecorderViewModel, onPickImage: () -> Unit, imageBusy: Boolean, textSize: TextSize, onSend: (String) -> Unit) {
+private fun MessageInput(
+    recorder: RecorderViewModel, onPickImage: () -> Unit, imageBusy: Boolean, textSize: TextSize, replyTo: String?, onSend: (String) -> Unit,
+) {
     var text by rememberSaveable { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(replyTo) { if (replyTo != null) focus.requestFocus() }
     val tooLong = text.length > MAX_TEXT
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
         if (tooLong) {
@@ -249,7 +296,7 @@ private fun MessageInput(recorder: RecorderViewModel, onPickImage: () -> Unit, i
                 Icon(Icons.Default.Add, stringResource(R.string.image_send))
             }
             TextField(
-                text, { text = it }, Modifier.weight(1f).testTag("message"),
+                text, { text = it }, Modifier.weight(1f).focusRequester(focus).testTag("message"),
                 textStyle = messageStyle(textSize), placeholder = { Text(stringResource(R.string.message_hint)) },
                 maxLines = 5, isError = tooLong, shape = RoundedCornerShape(24.dp),
                 colors = TextFieldDefaults.colors(
@@ -267,33 +314,75 @@ private fun MessageInput(recorder: RecorderViewModel, onPickImage: () -> Unit, i
     }
 }
 
+/** [onReply] ist null, wenn sich auf diese Nachricht nicht antworten lässt. */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun MessageBubble(container: AppContainer, player: VoicePlayer, message: StoredMessage, textSize: TextSize) {
+private fun MessageBubble(
+    container: AppContainer, player: VoicePlayer, message: StoredMessage, textSize: TextSize, reactions: Reactions?,
+    quoted: StoredMessage?, highlighted: Boolean, onQuote: (String) -> Unit, onReply: (() -> Unit)?,
+) {
+    var menu by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val text = (message.content as? Content.Text)?.text
+    val openMenu = { if (onReply != null || text != null) menu = true }
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val ink = if (message.outgoing) colors.onPrimaryContainer else colors.onSurface
     val corners = if (message.outgoing) RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp) else RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp)
-    Box(
-        Modifier.fillMaxWidth(),
-        contentAlignment = if (message.outgoing) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
+    val glow by animateColorAsState(if (highlighted) colors.primary.copy(alpha = .25f) else Color.Transparent, label = "glow")
+    SwipeToReply(onReply) {
         Column(
-            Modifier.widthIn(max = 300.dp).clip(corners)
-                .background(if (message.outgoing) colors.primaryContainer else incomingBubble(colors))
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+            Modifier.fillMaxWidth().clip(corners).background(glow),
+            horizontalAlignment = if (message.outgoing) Alignment.End else Alignment.Start,
         ) {
-            CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {
-                MessageContent(container, player, message)
-            }
-            Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
-                    color = if (message.outgoing) ink else colors.onSurfaceVariant,
+            Box {
+                Column(
+                    Modifier.widthIn(max = 300.dp).clip(corners)
+                        .background(if (message.outgoing) colors.primaryContainer else incomingBubble(colors))
+                        .combinedClickable(
+                            interactionSource = null, indication = null, onLongClickLabel = stringResource(R.string.message_actions),
+                            onLongClick = openMenu, onClick = {},
+                        )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    message.content?.replyTo?.let { id ->
+                        Quote(
+                            quoted, ink,
+                            Modifier.combinedClickable(
+                                onLongClickLabel = stringResource(R.string.message_actions), onLongClick = openMenu,
+                            ) { onQuote(id) }.padding(bottom = 6.dp),
+                        )
+                    }
+                    CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {
+                        MessageContent(container, player, message, openMenu)
+                    }
+                    Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
+                            color = if (message.outgoing) ink else colors.onSurfaceVariant,
+                        )
+                        StateSign(message.state, ink, onResend = {
+                            scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
+                        })
+                    }
+                }
+                MessageMenu(
+                    menu, { menu = false }, reactions?.own,
+                    onReact = if (onReply == null) null else ({ emoji ->
+                        scope.launch(Dispatchers.IO + NonCancellable) { container.client.react(message.chat, message.id, emoji) }
+                    }),
+                    onReply = onReply,
+                    onCopy = text?.let {
+                        {
+                            clipboard.setText(AnnotatedString(it))
+                            // Ab Android 13 bestätigt das System selbst.
+                            if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
+                        }
+                    },
                 )
-                StateSign(message.state, ink, onResend = {
-                    scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
-                })
             }
+            if (reactions != null) ReactionChip(reactions, message.chat, openMenu)
         }
     }
 }
@@ -325,13 +414,13 @@ private fun TimerNotice(container: AppContainer, message: StoredMessage, content
 }
 
 @Composable
-private fun MessageContent(container: AppContainer, player: VoicePlayer, message: StoredMessage) {
+private fun MessageContent(container: AppContainer, player: VoicePlayer, message: StoredMessage, onLongPress: () -> Unit) {
     when (val content = message.content) {
-        is Content.Text -> SelectionContainer { Text(content.text) }
-        is Content.Image -> ChatImage(container, message, content)
+        is Content.Text -> Text(content.text)
+        is Content.Image -> ChatImage(container, message, content, onLongPress)
         is Content.Voice -> VoiceMessage(container, player, message, content)
         // Steht als Hinweis ohne Sprechblase im Chat.
-        is Content.Timer -> Unit
+        is Content.Timer, is Content.Reaction -> Unit
         Content.Unknown -> Text(stringResource(R.string.message_unknown), fontStyle = FontStyle.Italic)
         null -> Text(stringResource(R.string.message_undecryptable), fontStyle = FontStyle.Italic)
     }

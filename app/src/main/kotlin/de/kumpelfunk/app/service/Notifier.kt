@@ -73,6 +73,7 @@ class Notifier(
         is Content.Image -> context.getString(R.string.chats_photo)
         is Content.Voice -> context.getString(R.string.chats_voice)
         is Content.Timer -> timerNotice(context, message.chat, message.outgoing, content.seconds)
+        is Content.Reaction -> context.getString(R.string.reacted, content.emoji.orEmpty())
         Content.Unknown -> context.getString(R.string.message_unknown)
         null -> context.getString(R.string.message_undecryptable)
     }

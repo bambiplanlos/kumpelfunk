@@ -13,9 +13,24 @@ sealed interface Content {
     /** Sekunden bis zum Löschen: beim Absender ab dem Senden, beim Empfänger ab dem Lesen. null heißt nie. */
     val expiresAfter: Int?
 
+    /**
+     * Kennung der Nachricht, auf die diese antwortet. Bewusst ohne deren Text, denn ein mitgeschicktes
+     * Zitat würde eine selbstlöschende Nachricht überleben.
+     */
+    val replyTo: String? get() = null
+
     @Serializable
     @SerialName("text")
-    data class Text(val text: String, override val expiresAfter: Int? = null) : Content
+    data class Text(
+        val text: String, override val expiresAfter: Int? = null, override val replyTo: String? = null,
+    ) : Content
+
+    /** Reaktion auf die Nachricht [target]. null nimmt sie zurück. Erscheint nie als eigene Nachricht. */
+    @Serializable
+    @SerialName("reaction")
+    data class Reaction(val target: String, val emoji: String?) : Content {
+        override val expiresAfter: Int? get() = null
+    }
 
     /** Stellt selbstlöschende Nachrichten für beide Seiten ein. null schaltet sie aus. */
     @Serializable
@@ -45,9 +60,10 @@ sealed interface Content {
         val width: Int,
         val height: Int,
         override val expiresAfter: Int? = null,
+        override val replyTo: String? = null,
     ) : Attachment {
         override fun withBlob(blobId: String, key: Bytes, sha256: Bytes) =
-            Image(blobId, key, sha256, size, width, height, expiresAfter)
+            Image(blobId, key, sha256, size, width, height, expiresAfter, replyTo)
     }
 
     @Serializable
@@ -59,9 +75,10 @@ sealed interface Content {
         override val size: Int,
         val durationMillis: Int,
         override val expiresAfter: Int? = null,
+        override val replyTo: String? = null,
     ) : Attachment {
         override fun withBlob(blobId: String, key: Bytes, sha256: Bytes) =
-            Voice(blobId, key, sha256, size, durationMillis, expiresAfter)
+            Voice(blobId, key, sha256, size, durationMillis, expiresAfter, replyTo)
     }
 
     /** Inhaltstyp aus einer neueren App-Version. */
@@ -74,6 +91,8 @@ sealed interface Content {
     fun encode(): ByteArray = json.encodeToString(serializer(), this).toByteArray()
 
     companion object {
+        val REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
+
         private val json = Json {
             classDiscriminator = "t"
             ignoreUnknownKeys = true

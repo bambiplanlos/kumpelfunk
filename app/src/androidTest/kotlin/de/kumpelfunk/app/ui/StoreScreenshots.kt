@@ -75,6 +75,11 @@ class StoreScreenshots {
         say("kathrin", "Unbedingt! Am besten den mit Streuseln 😄", false, 9)
         say("kathrin", "Wird gemacht. Um drei an der Halde?", true, 6)
         say("kathrin", "Passt. Glück auf!", false, 3, read = false)
+        val chat = container.store.messages("kathrin")
+        chat.last().let { container.store.saveMessage(it.copy(content = Content.Text("Passt. Glück auf!", replyTo = chat[3].id))) }
+        container.store.saveMessage(
+            StoredMessage("r", "kathrin", true, Content.Reaction(chat[2].id, "❤️"), MessageState.DELIVERED, System.currentTimeMillis(), true),
+        )
         screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
         compose.await("Passt. Glück auf!")
         Thread.sleep(800)

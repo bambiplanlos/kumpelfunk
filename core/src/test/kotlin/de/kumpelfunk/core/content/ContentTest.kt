@@ -40,6 +40,24 @@ class ContentTest {
     }
 
     @Test
+    fun antwortNenntNurDieKennung() {
+        val reply = Content.Text("Ja", replyTo = "abc")
+        assertEquals("""{"t":"text","text":"Ja","replyTo":"abc"}""", reply.encode().decodeToString())
+        assertEquals(reply, Content.decode(reply.encode()))
+        val voice = Content.Voice("b", ByteArray(1), ByteArray(1), 1, 1, replyTo = "abc")
+        assertEquals("abc", voice.withBlob("c", ByteArray(1), ByteArray(1)).replyTo)
+        val image = Content.Image("b", ByteArray(1), ByteArray(1), 1, 1, 1, replyTo = "abc")
+        assertEquals("abc", image.withBlob("c", ByteArray(1), ByteArray(1)).replyTo)
+    }
+
+    @Test
+    fun reaktionUeberstehtHinUndZurueck() {
+        for (emoji in Content.REACTIONS + null) {
+            assertEquals(Content.Reaction("abc", emoji), Content.decode(Content.Reaction("abc", emoji).encode()))
+        }
+    }
+
+    @Test
     fun unbekannterTypErgibtUnknown() {
         assertEquals(Content.Unknown, Content.decode("""{"t":"umfrage","frage":"?"}""".toByteArray()))
     }

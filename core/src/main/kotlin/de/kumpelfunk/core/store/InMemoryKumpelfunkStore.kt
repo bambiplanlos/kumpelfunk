@@ -1,5 +1,7 @@
 package de.kumpelfunk.core.store
 
+import de.kumpelfunk.core.content.Content
+
 open class InMemoryKumpelfunkStore : KumpelfunkStore() {
     private data class State(
         val values: Map<Pair<Kind, String>, ByteArray> = emptyMap(),
@@ -51,7 +53,8 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
     }
     override fun hasIncoming(from: String, id: String) =
         state.messages.any { !it.outgoing && it.chat == from && it.id == id }
-    override fun messages(chat: String) = state.messages.filter { it.chat == chat }
+    override fun messages(chat: String) = state.messages.filter { it.chat == chat && it.content !is Content.Reaction }
+    override fun reactions(chat: String) = state.messages.filter { it.chat == chat && it.content is Content.Reaction }
     override fun outgoing(id: String) = state.messages.firstOrNull { it.outgoing && it.id == id }
 
     override fun deleteMessages(chat: String) {
@@ -60,7 +63,11 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         )
     }
     override fun deleteMessage(message: StoredMessage) {
-        state = state.copy(messages = state.messages.filter { !same(it, message) })
+        val gone = state.messages.filter {
+            same(it, message) || it.chat == message.chat && (it.content as? Content.Reaction)?.target == message.id
+        }
+        val waiting = gone.filter { it.outgoing && it.content is Content.Reaction }.map { it.id }
+        state = state.copy(messages = state.messages - gone.toSet(), outbox = state.outbox.filter { it.messageId !in waiting })
     }
     override fun expired(now: Long) = state.messages.filter { it.expiresAt != null && it.expiresAt <= now }
     override fun wipe() { state = State() }

@@ -1,24 +1,26 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.BlobCipher
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
+import java.io.ByteArrayOutputStream
+import java.security.MessageDigest
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
-import androidx.compose.ui.test.ExperimentalTestApi
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
-import java.io.ByteArrayOutputStream
-import java.security.MessageDigest
 
 // Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -59,6 +61,10 @@ class ImageMessageTest {
     fun bildWirdGezeigtUndLaesstSichOeffnen() {
         receive(jpeg())
         awaitDescribed("Foto")
+        compose.onNodeWithContentDescription("Foto").performTouchInput { longClick() }
+        awaitDescribed("Mit 👍 reagieren")
+        compose.onNodeWithText("Antworten").performClick()
+        awaitDescribed("Antwort abbrechen")
         compose.onNodeWithContentDescription("Foto").performClick()
         awaitDescribed("Foto groß")
         compose.onNodeWithContentDescription("Schließen").performClick()

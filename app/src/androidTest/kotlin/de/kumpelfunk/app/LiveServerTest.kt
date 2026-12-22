@@ -9,15 +9,16 @@ import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.store.MessageState
+import de.kumpelfunk.core.store.currentReactions
+import kotlin.random.Random
+import kotlin.test.assertContentEquals
+import kotlin.test.assertFailsWith
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
-import kotlin.random.Random
-import kotlin.test.assertContentEquals
-import kotlin.test.assertFailsWith
 
 /**
  * Echte Verbindung statt Attrappe, vor allem für den mit R8 verkleinerten Prüf-Build.
@@ -51,6 +52,11 @@ class LiveServerTest {
             val text = a.client.sendText(bob, "Glück auf")
             eventually { b.store.messages(anna).any { (it.content as? Content.Text)?.text == "Glück auf" } }
             eventually { a.store.outgoing(text)?.state == MessageState.DELIVERED }
+
+            b.client.sendText(anna, "Danke", replyTo = text)
+            eventually { a.store.messages(bob).any { it.content?.replyTo == text } }
+            b.client.react(anna, text, "👍")
+            eventually { currentReactions(a.store.reactions(bob))[text]?.other == "👍" }
 
             val image = Random.nextBytes(200_000)
             b.client.sendImage(anna, image, 10, 10)

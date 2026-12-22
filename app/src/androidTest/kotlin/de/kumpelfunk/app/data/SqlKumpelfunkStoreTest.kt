@@ -9,16 +9,11 @@ import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.OutboxItem
+import de.kumpelfunk.core.store.Reactions
 import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.store.currentReactions
 import de.kumpelfunk.core.wire.KeyBundle
 import de.kumpelfunk.core.wire.KeyUpload
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import net.zetetic.database.sqlcipher.SQLiteDatabase
-import org.junit.After
-import org.junit.Before
-import org.junit.Test
-import org.junit.runner.RunWith
 import java.io.File
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -27,6 +22,13 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import org.junit.After
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class SqlKumpelfunkStoreTest {
@@ -126,6 +128,32 @@ class SqlKumpelfunkStoreTest {
             assertEquals(listOf("2"), store.expired(100).map { it.id })
             store.expired(100).forEach(store::deleteMessage)
             assertEquals(listOf("1"), store.messages("bob").map { it.id })
+        }
+    }
+
+    private fun reaction(id: String, emoji: String?, outgoing: Boolean) =
+        text(id, "", outgoing).copy(content = Content.Reaction("1", emoji))
+
+    @Test
+    fun reaktionenStehenNebenDemVerlauf() {
+        open().use { store ->
+            store.saveContact(Contact("bob"))
+            store.saveMessage(text("1", "Moin"))
+            store.saveMessage(reaction("r1", "👍", outgoing = true))
+            store.saveMessage(reaction("r2", "😂", outgoing = false).copy(read = false))
+            store.putOutbox(OutboxItem("r1", "bob", null))
+        }
+        open().use { store ->
+            assertEquals(listOf("1"), store.messages("bob").map { it.id })
+            assertEquals(mapOf("1" to Reactions("👍", "😂")), currentReactions(store.reactions("bob")))
+            val chat = runBlocking { store.observeChats().first() }.single()
+            assertEquals("1", chat.last?.id)
+            store.saveMessage(store.messages("bob").single().copy(read = true))
+            assertEquals(0, runBlocking { store.observeChats().first() }.single().unread)
+            assertTrue(store.hasIncoming("bob", "r2"))
+            store.deleteMessage(store.messages("bob").single())
+            assertTrue(store.reactions("bob").isEmpty())
+            assertTrue(store.outbox().isEmpty())
         }
     }
 

@@ -65,7 +65,8 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
 
     init {
         scope.launch {
-            client.incoming.collect { if (it.chat != visibleChat) notifier.update(it.chat, unread(it.chat)) }
+            // Schon gelesen ist zum Beispiel eine zurückgenommene Reaktion. Dafür soll es nicht noch einmal klingeln.
+            client.incoming.collect { if (it.chat != visibleChat) notifier.update(it.chat, unread(it.chat), silent = it.read) }
         }
         scope.launch {
             client.connection.collect { if (it == ConnectionState.ONLINE) uploadPushToken() }
@@ -98,7 +99,8 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
         )
     }
 
-    private fun unread(chat: String) = store.messages(chat).filter { !it.outgoing && !it.read }
+    private fun unread(chat: String) = (store.messages(chat) + store.reactions(chat))
+        .filter { !it.outgoing && !it.read }.sortedBy { it.timestamp }
 
     fun markRead(chat: String) {
         client.markRead(chat)

@@ -275,7 +275,8 @@ private fun previewText(message: StoredMessage?): String = when (val content = m
     is Content.Image -> own(message, stringResource(R.string.chats_photo))
     is Content.Voice -> own(message, stringResource(R.string.chats_voice))
     is Content.Timer -> timerNotice(LocalContext.current, message.chat, message.outgoing, content.seconds)
-    Content.Unknown -> stringResource(R.string.message_unknown)
+    // Reaktionen stehen nie als eigene Nachricht im Verlauf.
+    Content.Unknown, is Content.Reaction -> stringResource(R.string.message_unknown)
     null -> stringResource(if (message == null) R.string.chats_no_messages else R.string.message_undecryptable)
 }
 

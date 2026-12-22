@@ -1,6 +1,8 @@
 package de.kumpelfunk.app.ui
 
+import android.view.KeyEvent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -12,6 +14,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -21,12 +24,16 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.Density
-import android.view.KeyEvent
+import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import de.kumpelfunk.app.data.TextSize
+import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MessageState
+import de.kumpelfunk.core.store.currentReactions
 import kotlin.test.assertEquals
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -131,6 +138,95 @@ class ChatScreensTest {
         compose.waitUntil(WAIT) { container.store.messages("bob").size == 43 }
         compose.waitUntil(WAIT) { compose.count("stört nicht") == 1 }
         awaitDisplayed("eigene")
+    }
+
+    /** Oben links, denn in der Mitte kann der Knopf „Erneut senden“ liegen. */
+    private fun longPress(text: String) = compose.onNodeWithText(text).performTouchInput { longClick(Offset(20.dp.toPx(), 14.dp.toPx())) }
+    private fun reactions() = currentReactions(container.store.reactions("bob"))
+
+    @Test
+    fun langesDrueckenReagiertErsetztUndNimmtZurueck() {
+        // Ohne Konto gälte die Reaktion als nicht zugestellt und verschwände wieder.
+        api.addUser("bob")
+        container.store.saveMessage(message("1", "Moin", MessageState.RECEIVED))
+        openBob()
+        compose.await("Moin")
+        for ((emoji, expected) in listOf("👍" to "👍", "❤️" to "❤️", "❤️" to null)) {
+            longPress("Moin")
+            compose.waitUntil(WAIT) { described("Mit $emoji reagieren") == 1 }
+            compose.onNodeWithContentDescription("Mit $emoji reagieren").performClick()
+            compose.waitUntil(WAIT) { reactions()["1"]?.own == expected }
+            compose.waitUntil(WAIT) { described("Deine Reaktion: $emoji") == if (expected == null) 0 else 1 }
+        }
+        assertEquals(1, container.store.messages("bob").size)
+    }
+
+    @Test
+    fun fremdeReaktionErscheintUndGiltAlsGelesen() {
+        container.store.saveMessage(message("1", "Moin", MessageState.DELIVERED))
+        container.store.saveMessage(message("r", null, MessageState.RECEIVED).copy(content = Content.Reaction("1", "😂")))
+        openBob()
+        compose.waitUntil(WAIT) { described("bob reagiert mit 😂") == 1 }
+        compose.waitUntil(WAIT) { container.store.reactions("bob").all { it.read } }
+    }
+
+    @Test
+    fun antwortenUeberMenueUndWischen() {
+        container.store.saveMessage(message("1", "Kommst du?", MessageState.RECEIVED))
+        openBob()
+        compose.await("Kommst du?")
+        longPress("Kommst du?")
+        compose.await("Antworten")
+        compose.onNodeWithText("Antworten").performClick()
+        compose.waitUntil(WAIT) { described("Antwort abbrechen") == 1 }
+        compose.onNodeWithContentDescription("Antwort abbrechen").performClick()
+        compose.waitUntil(WAIT) { described("Antwort abbrechen") == 0 }
+
+        compose.onNodeWithText("Kommst du?").performTouchInput { swipeRight(left, left + 120.dp.toPx()) }
+        compose.waitUntil(WAIT) { described("Antwort abbrechen") == 1 }
+        compose.onNodeWithTag("message").performTextInput("Ja klar")
+        compose.onNodeWithContentDescription("Senden").performClick()
+        compose.waitUntil(WAIT) { container.store.messages("bob").size == 2 }
+        assertEquals("1", container.store.messages("bob").last().content?.replyTo)
+        compose.waitUntil(WAIT) { described("Antwort abbrechen") == 0 }
+        // Einmal als Nachricht, einmal als Zitat.
+        compose.waitUntil(WAIT) { compose.count("Kommst du?") == 2 }
+        container.store.deleteMessage(container.store.messages("bob").first())
+        compose.await("Nachricht nicht mehr da")
+        assertEquals(0, compose.count("Kommst du?"))
+    }
+
+    @Test
+    fun zitatSpringtZurNachricht() {
+        for (n in 1..40) container.store.saveMessage(message("$n", "alt $n", MessageState.RECEIVED))
+        container.store.saveMessage(message("41", null, MessageState.RECEIVED).copy(content = Content.Text("dazu", replyTo = "5")))
+        openBob()
+        compose.await("dazu")
+        longPress("alt 5")
+        compose.await("Kopieren")
+        compose.onNodeWithText("Kopieren").performClick()
+        compose.waitUntil(WAIT) { compose.count("Kopieren") == 0 }
+        compose.onNodeWithText("alt 5").performClick()
+        compose.waitUntil(WAIT) { compose.count("alt 6") == 1 && compose.count("dazu") == 0 }
+        awaitDisplayed("alt 5")
+    }
+
+    @Test
+    fun nichtZugestellteUndBlockierteLassenSichNurKopieren() {
+        container.store.saveMessage(message("1", "ging nicht", MessageState.NOT_DELIVERED))
+        openBob()
+        compose.await("ging nicht")
+        longPress("ging nicht")
+        compose.await("Kopieren")
+        assertEquals(0, compose.count("Antworten") + described("Mit 👍 reagieren"))
+        compose.onNodeWithText("Kopieren").performClick()
+        container.store.saveMessage(message("2", "von bob", MessageState.RECEIVED))
+        container.store.saveContact(Contact("bob", blocked = true))
+        compose.await("Du hast bob blockiert.")
+        compose.await("von bob")
+        longPress("von bob")
+        compose.await("Kopieren")
+        assertEquals(0, compose.count("Antworten") + described("Mit 👍 reagieren"))
     }
 
     @Test

@@ -12,10 +12,11 @@ import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.ServerApi
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.ImageFiles
+import de.kumpelfunk.core.store.KumpelfunkStore
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.OutboxItem
-import de.kumpelfunk.core.store.KumpelfunkStore
 import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.store.currentReactions
 import de.kumpelfunk.core.store.imageName
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.ErrorCodes
@@ -24,8 +25,16 @@ import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.Username
 import de.kumpelfunk.core.wire.WireJson
+import java.io.IOException
+import java.security.MessageDigest
+import java.time.Clock
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -38,18 +47,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.job
-import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import java.io.IOException
-import java.security.MessageDigest
-import java.time.Clock
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.time.Duration
 
 enum class ConnectionState { OFFLINE, CONNECTING, ONLINE, ACCOUNT_REVOKED }
 
@@ -233,7 +234,9 @@ class KumpelfunkClient(
 
     /** Ab jetzt läuft bei selbstlöschenden Nachrichten die Zeit. */
     fun markRead(chat: String) = store.transaction {
-        for (message in store.messages(chat)) if (!message.read) store.saveMessage(startExpiry(message.copy(read = true)))
+        for (message in store.messages(chat) + store.reactions(chat)) {
+            if (!message.read) store.saveMessage(startExpiry(message.copy(read = true)))
+        }
     }
 
     /** Gilt für neue Nachrichten in beide Richtungen. Das Gegenüber erfährt davon. */
@@ -283,21 +286,21 @@ class KumpelfunkClient(
 
     // --- Senden ---
 
-    suspend fun sendText(to: String, text: String): String {
+    suspend fun sendText(to: String, text: String, replyTo: String? = null): String {
         require(text.isNotBlank() && text.length <= MAX_TEXT) { "invalid text length" }
         requireNotBlocked(to)
-        return enqueue(to, Content.Text(text, timer(to)))
+        return enqueue(to, Content.Text(text, timer(to), replyTo))
     }
 
-    suspend fun sendImage(to: String, jpeg: ByteArray, width: Int, height: Int): String {
+    suspend fun sendImage(to: String, jpeg: ByteArray, width: Int, height: Int, replyTo: String? = null): String {
         if (jpeg.size > MAX_ATTACHMENT) throw ImageTooLargeException()
-        val image = Content.Image(NOT_UPLOADED, ByteArray(0), ByteArray(0), jpeg.size, width, height, timer(to))
+        val image = Content.Image(NOT_UPLOADED, ByteArray(0), ByteArray(0), jpeg.size, width, height, timer(to), replyTo)
         return sendAttachment(to, jpeg, image)
     }
 
-    suspend fun sendVoice(to: String, audio: ByteArray, durationMillis: Int): String {
+    suspend fun sendVoice(to: String, audio: ByteArray, durationMillis: Int, replyTo: String? = null): String {
         require(audio.isNotEmpty() && audio.size <= MAX_ATTACHMENT && durationMillis > 0) { "invalid recording" }
-        val voice = Content.Voice(NOT_UPLOADED, ByteArray(0), ByteArray(0), audio.size, durationMillis, timer(to))
+        val voice = Content.Voice(NOT_UPLOADED, ByteArray(0), ByteArray(0), audio.size, durationMillis, timer(to), replyTo)
         return sendAttachment(to, audio, voice)
     }
 
@@ -307,6 +310,17 @@ class KumpelfunkClient(
         val id = UUID.randomUUID().toString()
         images.write(imageName(to, true, id), data)
         return enqueue(to, content, id)
+    }
+
+    /** Setzt oder ersetzt die eigene Reaktion. Dieselbe noch einmal nimmt sie zurück. */
+    fun react(chat: String, target: String, emoji: String) {
+        require(emoji in Content.REACTIONS) { "unknown reaction" }
+        requireNotBlocked(chat)
+        store.transaction {
+            if (store.messages(chat).none { it.id == target }) return@transaction
+            val current = currentReactions(store.reactions(chat))[target]?.own
+            enqueue(chat, Content.Reaction(target, emoji.takeIf { it != current }))
+        }
     }
 
     private fun requireNotBlocked(username: String) =
@@ -751,7 +765,7 @@ class KumpelfunkClient(
                 if (content is Content.Timer) {
                     store.saveContact(store.contact(frame.from)!!.copy(timer = content.seconds?.takeIf { it > 0 }))
                 }
-                save(frame, content, MessageState.RECEIVED)
+                if (content is Content.Reaction) saveReaction(frame, content) else save(frame, content, MessageState.RECEIVED)
             }
         } catch (_: UndecryptableException) {
             store.transaction {
@@ -759,6 +773,22 @@ class KumpelfunkClient(
                 save(frame, null, MessageState.UNDECRYPTABLE)
             }
         }
+    }
+
+    private fun saveReaction(frame: ServerFrame.Deliver, reaction: Content.Reaction): StoredMessage {
+        val target = store.messages(frame.from).firstOrNull { it.id == reaction.target }
+        val valid = target != null && (reaction.emoji == null || reaction.emoji in Content.REACTIONS)
+        // Auch Ungültiges wird gemerkt, sonst hielte die App eine wiederholte Zustellung für unlesbar.
+        val content = if (valid) reaction else Content.Reaction("", null)
+        if (valid) for (old in store.reactions(frame.from)) {
+            // Von einer ersetzten Reaktion soll keine Benachrichtigung stehen bleiben.
+            if (!old.outgoing && !old.read && (old.content as Content.Reaction).target == reaction.target) {
+                store.saveMessage(old.copy(read = true))
+            }
+        }
+        val news = valid && target!!.outgoing && reaction.emoji != null
+        return StoredMessage(frame.id, frame.from, false, content, MessageState.RECEIVED, clock.millis(), read = !news)
+            .also(store::saveMessage)
     }
 
     private fun save(frame: ServerFrame.Deliver, content: Content?, state: MessageState) =
