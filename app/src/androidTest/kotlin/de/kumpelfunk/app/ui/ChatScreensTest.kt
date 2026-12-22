@@ -1,31 +1,38 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.ComposeTimeoutException
-import androidx.compose.ui.test.onAllNodesWithText
-import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
+import android.view.KeyEvent
+import androidx.test.platform.app.InstrumentationRegistry
+import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MessageState
+import kotlin.test.assertEquals
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
-import androidx.compose.ui.test.ExperimentalTestApi
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
-import kotlin.test.assertEquals
 
 // Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -127,6 +134,97 @@ class ChatScreensTest {
     }
 
     @Test
+    fun leisteWechseltSeitenUndFehltImChat() {
+        container.store.saveContact(Contact("bob", blocked = true))
+        show()
+        compose.await("bob")
+        compose.onNodeWithTag("tab/contacts").performClick()
+        compose.await("Blockiert")
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
+        compose.await("Neuer Chat")
+        compose.onNodeWithTag("tab/settings").performClick()
+        compose.await("Angemeldet als anna")
+        compose.onNodeWithTag("tab/contacts").performClick()
+        compose.await("Blockiert")
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Du hast bob blockiert.")
+        compose.onNodeWithTag("tab/chats").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.await("Neuer Chat")
+    }
+
+    @Test
+    fun filterZeigtNurPassendeUndErklaertLeere() {
+        for (name in listOf("bob", "carla")) container.store.saveContact(Contact(name))
+        container.store.saveMessage(message("1", "Moin", MessageState.RECEIVED))
+        show()
+        compose.await("carla")
+        compose.onNodeWithText("Ungelesen 1").performClick()
+        compose.waitUntil(WAIT) { compose.count("carla") == 0 }
+        compose.onNodeWithText("bob").assertIsDisplayed()
+        container.markRead("bob")
+        compose.await("Alles gelesen")
+        compose.onNodeWithText("Geprüft").performClick()
+        compose.await("Noch kein Kontakt geprüft")
+        compose.onNodeWithText("Alle").performClick()
+        compose.await("carla")
+    }
+
+    @Test
+    fun sucheFindetNamenUndNachrichten() {
+        for (name in listOf("bob", "carla")) container.store.saveContact(Contact(name))
+        container.store.saveMessage(message("1", "Treffen am See", MessageState.RECEIVED))
+        container.store.saveMessage(message("2", "zuletzt", MessageState.RECEIVED))
+        show()
+        compose.await("carla")
+        compose.onNodeWithContentDescription("Suchen").performClick()
+        compose.onNodeWithTag("search").performTextInput("SEE")
+        compose.await("Treffen am See")
+        assertEquals(0, compose.count("carla"))
+        compose.onNodeWithTag("search").performTextReplacement("car")
+        compose.await("carla")
+        compose.onNodeWithTag("search").performTextReplacement("%")
+        compose.await("Nichts gefunden")
+        compose.onNodeWithContentDescription("Suche schließen").performClick()
+        compose.await("zuletzt")
+    }
+
+    @Test
+    fun trennerZeigenDenTag() {
+        val now = System.currentTimeMillis()
+        val day = 24 * 60 * 60_000L
+        container.store.saveMessage(message("1", "vorgestern oder so", MessageState.RECEIVED, time = now - 40 * day))
+        container.store.saveMessage(message("2", "eins", MessageState.RECEIVED, time = now - 1))
+        container.store.saveMessage(message("3", "zwei", MessageState.RECEIVED, time = now))
+        openBob()
+        compose.await("zwei")
+        assertEquals(1, compose.count("Heute"))
+        assertEquals(0, compose.count("Gestern"))
+    }
+
+    @Test
+    fun sehrGrosseSchriftBleibtBedienbar() {
+        container.settings.setTextSize(TextSize.HUGE)
+        container.store.saveContact(Contact("ein_ziemlich_langer_name", verified = true, timer = 604_800))
+        screen.show {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
+                KumpelfunkTheme(container.settings) { KumpelfunkRoot(container) }
+            }
+        }
+        compose.await("ein_ziemlich_langer_name")
+        for (tab in listOf("contacts", "settings", "chats")) {
+            compose.onNodeWithTag("tab/$tab").assertIsDisplayed().performClick()
+            compose.onNodeWithTag("tab/$tab").assertIsSelected()
+        }
+        compose.onNodeWithText("Neuer Chat").assertIsDisplayed()
+        compose.onNodeWithText("ein_ziemlich_langer_name").performClick()
+        compose.onNodeWithTag("message").assertIsDisplayed().performTextInput("Hallo")
+        compose.onNodeWithContentDescription("Senden").assertIsDisplayed().performClick()
+        compose.waitUntil(WAIT) { container.store.messages("ein_ziemlich_langer_name").size == 1 }
+    }
+
+    @Test
     fun entwurfUeberlebtDrehen() {
         container.store.saveContact(Contact("bob"))
         val restoration = StateRestorationTester(compose)
@@ -143,7 +241,7 @@ class ChatScreensTest {
         api.addUser("bob")
         show()
         compose.await("Noch keine Chats")
-        compose.onNodeWithContentDescription("Kontakt hinzufügen").performClick()
+        compose.onNodeWithText("Neuer Chat").performClick()
         compose.onNodeWithTag("contact").performTextInput("niemand")
         compose.onNodeWithText("Hinzufügen").performClick()
         compose.await("Diesen Benutzer gibt es nicht.")

@@ -43,12 +43,12 @@ class MainActivity : FragmentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         enableEdgeToEdge()
         setContent {
-            KumpelfunkTheme {
+            val container by produceState<AppContainer?>(null) {
+                value = withContext(Dispatchers.IO) { (application as KumpelfunkApp).container }
+                value?.let { askForNotifications(it) }
+            }
+            KumpelfunkTheme(container?.settings) {
                 Surface(Modifier.fillMaxSize()) {
-                    val container by produceState<AppContainer?>(null) {
-                        value = withContext(Dispatchers.IO) { (application as KumpelfunkApp).container }
-                        value?.let { askForNotifications(it) }
-                    }
                     container?.let { AppGate(it, lock, deviceSecure, openChat, ::authenticate) }
                 }
             }

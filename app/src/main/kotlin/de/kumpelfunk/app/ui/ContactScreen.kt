@@ -5,16 +5,16 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -29,8 +29,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -61,35 +63,50 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
     val context = LocalContext.current
     val blocked = contact?.blocked == true
 
-    Scaffold(topBar = { TopAppBar({ Text(username) }, navigationIcon = { BackButton(onBack) }) }) { padding ->
+    Scaffold(topBar = { TopAppBar({ Text(stringResource(R.string.contact_title)) }, navigationIcon = { BackButton(onBack) }) }) { padding ->
         Column(
-            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(24.dp).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp).fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Avatar(username)
+            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+                Avatar(username, 88.dp)
+                Text(username, style = MaterialTheme.typography.titleLarge)
                 Text(
                     stringResource(if (contact?.verified == true) R.string.verify_done else R.string.verify_open, username),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Button(onVerify, Modifier.fillMaxWidth()) { Text(stringResource(R.string.contact_verify)) }
-            OutlinedButton({ asking = "timer" }, Modifier.fillMaxWidth(), enabled = !state.busy && !blocked) {
-                Text(stringResource(R.string.timer_button, timerLabel(context, contact?.timer)))
+            Group {
+                ActionRow(
+                    rememberVectorPainter(Icons.Default.CheckCircle), stringResource(R.string.contact_verify),
+                    stringResource(R.string.contact_verify_hint), onClick = onVerify,
+                )
+                GroupDivider()
+                ActionRow(
+                    painterResource(R.drawable.ic_timer), stringResource(R.string.timer_title), timerLabel(context, contact?.timer),
+                    enabled = !state.busy && !blocked,
+                ) { asking = "timer" }
             }
-            OutlinedButton({ asking = if (blocked) "unblock" else "block" }, Modifier.fillMaxWidth(), enabled = !state.busy) {
-                Text(stringResource(if (blocked) R.string.unblock else R.string.block))
-            }
-            OutlinedButton({
-                try {
-                    context.startActivity(Intent(Intent.ACTION_SENDTO, reportUri(username, own)))
-                } catch (_: ActivityNotFoundException) {
-                    noMail = true
+            Group {
+                ActionRow(
+                    painterResource(R.drawable.ic_block), stringResource(if (blocked) R.string.unblock else R.string.block),
+                    enabled = !state.busy,
+                ) { asking = if (blocked) "unblock" else "block" }
+                GroupDivider()
+                ActionRow(painterResource(R.drawable.ic_flag), stringResource(R.string.report)) {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_SENDTO, reportUri(username, own)))
+                    } catch (_: ActivityNotFoundException) {
+                        noMail = true
+                    }
                 }
-            }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.report)) }
-            if (noMail) Text(stringResource(R.string.report_no_mail, CONTACT_MAIL))
-            OutlinedButton({ asking = "delete" }, Modifier.fillMaxWidth(), enabled = !state.busy) {
-                Text(stringResource(R.string.delete_chat))
+                GroupDivider()
+                ActionRow(
+                    rememberVectorPainter(Icons.Default.Delete), stringResource(R.string.delete_chat),
+                    enabled = !state.busy, danger = true,
+                ) { asking = "delete" }
             }
+            if (noMail) Text(stringResource(R.string.report_no_mail, CONTACT_MAIL))
             state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         }
     }

@@ -18,9 +18,10 @@ import kotlinx.coroutines.withContext
 private const val WELCOME = "welcome"
 private const val REGISTER = "register"
 private const val CONTACT = "contact/"
-private const val CHATS = "chats"
+const val CHATS = "chats"
+const val CONTACTS = "contacts"
 private const val ADD = "add"
-private const val SETTINGS = "settings"
+const val SETTINGS = "settings"
 private const val CHAT = "chat/"
 private const val VERIFY = "verify/"
 
@@ -66,6 +67,7 @@ fun KumpelfunkRoot(
         }
     }
     BackHandler(enabled = current != CHATS && current != REGISTER && current != WELCOME, onBack = back)
+    val bottomBar = @Composable { BottomBar(current) { route = it } }
     states.SaveableStateProvider("$generation/$current") {
         when {
             current == WELCOME -> WelcomeScreen(onAccepted = {
@@ -74,9 +76,12 @@ fun KumpelfunkRoot(
             })
             current == REGISTER -> RegisterScreen(container, onDone = { route = CHATS })
             current == CHATS -> ChatListScreen(
-                container, onAdd = { route = ADD }, onSettings = { route = SETTINGS }, onOpen = { route = CHAT + it },
+                container, bottomBar, onAdd = { route = ADD }, onOpen = { route = CHAT + it },
             )
-            current == SETTINGS -> SettingsScreen(container, deviceSecure, onBack = back)
+            current == CONTACTS -> ContactsScreen(
+                container, bottomBar, onAdd = { route = ADD }, onOpen = { route = CHAT + it },
+            )
+            current == SETTINGS -> SettingsScreen(container, deviceSecure, bottomBar)
             current == ADD -> AddContactScreen(container, onBack = back, onAdded = { route = CHAT + it })
             current.startsWith(CHAT) -> ChatScreen(
                 container, current.removePrefix(CHAT), onBack = back,

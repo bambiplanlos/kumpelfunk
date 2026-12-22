@@ -4,10 +4,11 @@ import android.database.Cursor
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.Ciphertext
 import de.kumpelfunk.core.store.Contact
+import de.kumpelfunk.core.store.KumpelfunkStore
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.OutboxItem
-import de.kumpelfunk.core.store.KumpelfunkStore
 import de.kumpelfunk.core.store.StoredMessage
+import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +17,6 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import net.zetetic.database.sqlcipher.SQLiteDatabase
-import java.io.File
 
 data class ChatPreview(val username: String, val verified: Boolean, val last: StoredMessage?, val unread: Int)
 
@@ -200,6 +200,16 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     /** Neueste Unterhaltung zuerst, Kontakte ohne Nachrichten am Ende. */
     fun observeChats(): Flow<List<ChatPreview>> = changes.map { chats() }.flowOn(Dispatchers.IO)
 
+    fun observeContacts(): Flow<List<Contact>> = changes
+        .map { query("SELECT $CONTACT FROM contacts ORDER BY username", read = ::readContact) }.flowOn(Dispatchers.IO)
+
+    /** Textnachrichten mit [text], neueste zuerst. Sucht nur auf dem Handy und nimmt jedes Zeichen wörtlich. */
+    fun search(text: String): List<StoredMessage> =
+        if (text.isBlank()) emptyList()
+        else query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL ORDER BY seq DESC", read = ::readMessage)
+            .filter { (it.content as? Content.Text)?.text?.contains(text.trim(), ignoreCase = true) == true }
+            .take(SEARCH_LIMIT)
+
     fun observeMessages(chat: String): Flow<List<StoredMessage>> =
         changes.map { messages(chat) }.flowOn(Dispatchers.IO)
 
@@ -226,6 +236,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     }
 
     private companion object {
+        const val SEARCH_LIMIT = 100
         const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer"
         const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at"
         val VERSION_1 = listOf(

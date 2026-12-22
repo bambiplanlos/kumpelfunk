@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
@@ -52,30 +53,37 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(container: AppContainer, deviceSecure: Boolean, onBack: () -> Unit) {
+fun SettingsScreen(container: AppContainer, deviceSecure: Boolean, bottomBar: @Composable () -> Unit) {
     val settings = container.settings
     val lock by settings.lockEnabled.collectAsStateWithLifecycle()
     val screenshots by settings.allowScreenshots.collectAsStateWithLifecycle()
     val username by produceState("") { value = withContext(Dispatchers.IO) { container.store.username().orEmpty() } }
     Scaffold(topBar = {
-        TopAppBar({ Text(stringResource(R.string.settings_title)) }, navigationIcon = { BackButton(onBack) })
-    }) { padding ->
+        TopAppBar({ Text(stringResource(R.string.settings_title), fontWeight = FontWeight.Bold) })
+    }, bottomBar = bottomBar) { padding ->
         Column(
-            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),
+            Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
-            Text(stringResource(R.string.settings_account, username), style = MaterialTheme.typography.titleMedium)
-            SwitchRow(
-                R.string.settings_lock, if (deviceSecure) R.string.settings_lock_hint else R.string.settings_lock_missing,
-                "lock", lock && deviceSecure, deviceSecure, settings::setLockEnabled,
-            )
-            SwitchRow(
-                R.string.settings_screenshots, R.string.settings_screenshots_hint,
-                "screenshots", screenshots, true, settings::setAllowScreenshots,
-            )
-            NotificationSettings(container)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Avatar(username)
+                Text(stringResource(R.string.settings_account, username), style = MaterialTheme.typography.titleMedium)
+            }
+            AppearanceSettings(settings)
+            Group(stringResource(R.string.settings_security)) {
+                SwitchRow(
+                    R.string.settings_lock, if (deviceSecure) R.string.settings_lock_hint else R.string.settings_lock_missing,
+                    "lock", lock && deviceSecure, deviceSecure, settings::setLockEnabled,
+                )
+                GroupDivider()
+                SwitchRow(
+                    R.string.settings_screenshots, R.string.settings_screenshots_hint,
+                    "screenshots", screenshots, true, settings::setAllowScreenshots,
+                )
+            }
+            Group(stringResource(R.string.settings_notifications)) { NotificationSettings(container) }
             if (BuildConfig.DEBUG) ServerAddress(container)
-            LegalLinks()
+            Group(stringResource(R.string.settings_more)) { Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { LegalLinks() } }
             DeleteAccount(container, username)
             Text(
                 stringResource(R.string.settings_about, BuildConfig.VERSION_NAME),
@@ -111,8 +119,7 @@ private fun NotificationSettings(container: AppContainer) {
         allowed = NotificationManagerCompat.from(context).areNotificationsEnabled()
         onPauseOrDispose { }
     }
-    Column(Modifier.selectableGroup()) {
-        Text(stringResource(R.string.settings_notifications))
+    Column(Modifier.selectableGroup().padding(16.dp)) {
         Text(
             stringResource(R.string.settings_notifications_hint), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -169,7 +176,7 @@ private fun ServerAddress(container: AppContainer) {
 
 @Composable
 private fun SwitchRow(title: Int, hint: Int, tag: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) =
-    Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(title))
             Text(

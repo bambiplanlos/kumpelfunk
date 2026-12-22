@@ -1,6 +1,7 @@
 package de.kumpelfunk.app.ui
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -15,18 +16,17 @@ import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import de.kumpelfunk.core.crypto.ContactCode
 import de.kumpelfunk.core.store.MessageState
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import androidx.compose.ui.test.ExperimentalTestApi
-import org.junit.After
-import org.junit.Rule
-import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.After
+import org.junit.Rule
+import org.junit.Test
 
 // Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -94,7 +94,7 @@ class VerifyTest {
         scan = ScanResult.Code(ContactCode.encode("bob", bobKey))
         show()
         compose.await("Noch keine Chats")
-        compose.onNodeWithContentDescription("Kontakt hinzufügen").performClick()
+        compose.onNodeWithText("Neuer Chat").performClick()
         compose.onNodeWithText("Code scannen").performClick()
         compose.waitUntil(WAIT) { contact()?.verified == true }
     }
@@ -104,7 +104,7 @@ class VerifyTest {
         scan = ScanResult.Code(ContactCode.encode("bob", api.addUser("eve")))
         show()
         compose.await("Noch keine Chats")
-        compose.onNodeWithContentDescription("Kontakt hinzufügen").performClick()
+        compose.onNodeWithText("Neuer Chat").performClick()
         compose.onNodeWithText("Code scannen").performClick()
         compose.await("Achtung: Der Schlüssel passt nicht zu diesem Namen.")
         assertNull(contact())
@@ -115,7 +115,7 @@ class VerifyTest {
         scan = ScanResult.CameraDenied
         show()
         compose.await("Noch keine Chats")
-        compose.onNodeWithContentDescription("Kontakt hinzufügen").performClick()
+        compose.onNodeWithText("Neuer Chat").performClick()
         compose.onNodeWithText("Code scannen").performClick()
         compose.await("Kumpelfunk darf die Kamera nicht benutzen. Du kannst den Namen eintippen.")
         compose.onNodeWithTag("contact").performTextInput("bob")

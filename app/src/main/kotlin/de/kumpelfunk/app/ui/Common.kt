@@ -1,9 +1,10 @@
 package de.kumpelfunk.app.ui
 
-import android.text.format.DateUtils
 import androidx.annotation.StringRes
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -24,9 +25,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,12 +44,12 @@ import de.kumpelfunk.core.client.ContactException
 import de.kumpelfunk.core.client.ImageTooLargeException
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.wire.ErrorCodes
+import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
-import java.io.IOException
 
 @StringRes
 fun errorText(error: Exception): Int = when (error) {
@@ -95,14 +100,24 @@ fun BackButton(onClick: () -> Unit) = IconButton(onClick) {
 }
 
 @Composable
-fun Avatar(name: String) = Box(
-    Modifier.size(44.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primaryContainer),
+fun Avatar(name: String, size: Dp = 46.dp) = Box(
+    Modifier.size(size).clip(CircleShape).background(avatarColor(name)).clearAndSetSemantics { },
     contentAlignment = Alignment.Center,
 ) {
     Text(
-        name.take(1).uppercase(), color = MaterialTheme.colorScheme.onPrimaryContainer,
-        style = MaterialTheme.typography.titleMedium,
+        name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.SemiBold,
+        // Wächst mit dem Kreis, nicht mit der Android-Schrift, sonst liefe der Buchstabe über den Rand.
+        fontSize = with(LocalDensity.current) { (size * .42f).toSp() },
     )
+}
+
+/** Erklärt eine leere Liste. */
+@Composable
+fun Hint(title: String, text: String? = null) = Column(
+    Modifier.fillMaxWidth().padding(32.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally,
+) {
+    Text(title, style = MaterialTheme.typography.titleLarge, textAlign = TextAlign.Center)
+    if (text != null) Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
 }
 
 /** Nur sichtbar, wenn etwas nicht stimmt. */
@@ -135,12 +150,4 @@ fun ConnectionBanner(container: AppContainer) {
         style = MaterialTheme.typography.bodyMedium,
         textAlign = TextAlign.Center,
     )
-}
-
-/** Heute die Uhrzeit, sonst das Datum. */
-@Composable
-fun timeText(timestamp: Long): String {
-    val flags = if (DateUtils.isToday(timestamp)) DateUtils.FORMAT_SHOW_TIME
-    else DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_NUMERIC_DATE
-    return DateUtils.formatDateTime(LocalContext.current, timestamp, flags)
 }

@@ -53,6 +53,20 @@ class SqlKumpelfunkStoreTest {
     )
 
     @Test
+    fun sucheNimmtZeichenWoertlich() = open().use { store ->
+        for ((id, words) in listOf("1" to "100% sicher", "2" to "100 Meter", "3" to "Ärger im Schacht", "4" to "a_b", "5" to "axb")) {
+            store.saveMessage(text(id, words))
+        }
+        store.saveMessage(StoredMessage("6", "bob", false, null, MessageState.UNDECRYPTABLE, 3, false))
+        fun found(words: String) = store.search(words).map { it.id }
+        assertEquals(listOf("1"), found("100%"))
+        assertEquals(listOf("4"), found("A_B"))
+        assertEquals(listOf("3"), found("ÄRGER"))
+        assertEquals(listOf("2", "1"), found(" 100 "))
+        assertEquals(emptyList(), found("  "))
+    }
+
+    @Test
     fun allesUeberlebtSchliessenUndOeffnen() {
         val image = Content.Image("blob", byteArrayOf(1), byteArrayOf(2), 3, 4, 5)
         open().use { store ->

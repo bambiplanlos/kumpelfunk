@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -18,7 +19,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -30,16 +31,21 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -48,6 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -56,6 +63,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,18 +72,20 @@ import de.kumpelfunk.app.R
 import de.kumpelfunk.app.audio.RecorderViewModel
 import de.kumpelfunk.app.audio.VoicePlayer
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.app.images.ImagePreparer
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
+import java.text.NumberFormat
+import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.NumberFormat
-import java.util.Locale
 
 private const val MAX_TEXT = 10_000
+private const val FOLLOW_MILLIS = 5 * 60_000L
 
 private fun listKey(message: StoredMessage) = "${message.outgoing}${message.id}"
 
@@ -101,9 +111,13 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     val recording by recorder.state.collectAsStateWithLifecycle()
     val player = viewModel<VoicePlayer>()
 
+    val background by container.settings.chatBackground.collectAsStateWithLifecycle()
+    val textSize by container.settings.textSize.collectAsStateWithLifecycle()
+    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var visible by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         visible = true
+        now = System.currentTimeMillis()
         container.visibleChat = username
         onPauseOrDispose {
             visible = false
@@ -135,9 +149,16 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     Scaffold(topBar = {
         TopAppBar(
             title = {
-                Row(Modifier.clickable(onClick = onContact), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.clickable(onClick = onContact), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(username, 38.dp)
                     Column {
-                        Text(username)
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                username, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleMedium,
+                            )
+                            if (contact?.verified == true) VerifiedIcon()
+                        }
                         contact?.timer?.let {
                             Text(
                                 stringResource(R.string.timer_active, timerLabel(LocalContext.current, it)),
@@ -145,7 +166,6 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                             )
                         }
                     }
-                    if (contact?.verified == true) VerifiedIcon()
                 }
             },
             navigationIcon = { BackButton(onBack) },
@@ -155,14 +175,22 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
             ConnectionBanner(container)
             if (contact?.pendingIdentityKey != null) KeyChangeCard(container, username, onVerify)
             LazyColumn(
-                Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp).testTag("messages"),
+                Modifier.weight(1f).fillMaxWidth().chatBackdrop(background).testTag("messages"),
                 state = list,
                 reverseLayout = true,
-                verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             ) {
-                items(messages.asReversed(), key = ::listKey) {
-                    val content = it.content
-                    if (content is Content.Timer) TimerNotice(container, it, content) else MessageBubble(container, player, it)
+                itemsIndexed(messages.asReversed(), key = { _, message -> listKey(message) }) { index, message ->
+                    val before = messages.getOrNull(messages.lastIndex - index - 1)
+                    // Der Trenner gehört zur Nachricht. Als eigener Eintrag brächte er das Mitlaufen der Liste durcheinander.
+                    Column(Modifier.fillMaxWidth().padding(top = if (follows(before, message)) 2.dp else 8.dp)) {
+                        if (before == null || daysAgo(before.timestamp, message.timestamp) != 0L) {
+                            Pill(dayText(LocalContext.current, message.timestamp, maxOf(now, messages.last().timestamp)))
+                        }
+                        val content = message.content
+                        if (content is Content.Timer) TimerNotice(container, message, content)
+                        else MessageBubble(container, player, message, textSize)
+                    }
                 }
             }
             if (contact?.blocked == true) {
@@ -184,7 +212,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
             val pick = {
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
-            MessageInput(recorder, onPickImage = pick, imageBusy = imageState.busy, onSend = { text ->
+            MessageInput(recorder, onPickImage = pick, imageBusy = imageState.busy, textSize, onSend = { text ->
                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.sendText(username, text) }
             })
         }
@@ -205,7 +233,7 @@ private fun BlockedBar(container: AppContainer, username: String) {
 }
 
 @Composable
-private fun MessageInput(recorder: RecorderViewModel, onPickImage: () -> Unit, imageBusy: Boolean, onSend: (String) -> Unit) {
+private fun MessageInput(recorder: RecorderViewModel, onPickImage: () -> Unit, imageBusy: Boolean, textSize: TextSize, onSend: (String) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val tooLong = text.length > MAX_TEXT
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
@@ -220,10 +248,14 @@ private fun MessageInput(recorder: RecorderViewModel, onPickImage: () -> Unit, i
             IconButton(onPickImage, enabled = !imageBusy) {
                 Icon(Icons.Default.Add, stringResource(R.string.image_send))
             }
-            OutlinedTextField(
+            TextField(
                 text, { text = it }, Modifier.weight(1f).testTag("message"),
-                placeholder = { Text(stringResource(R.string.message_hint)) },
+                textStyle = messageStyle(textSize), placeholder = { Text(stringResource(R.string.message_hint)) },
                 maxLines = 5, isError = tooLong, shape = RoundedCornerShape(24.dp),
+                colors = TextFieldDefaults.colors(
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                    errorIndicatorColor = Color.Transparent,
+                ),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
             )
             Spacer(Modifier.width(8.dp))
@@ -236,22 +268,29 @@ private fun MessageInput(recorder: RecorderViewModel, onPickImage: () -> Unit, i
 }
 
 @Composable
-private fun MessageBubble(container: AppContainer, player: VoicePlayer, message: StoredMessage) {
+private fun MessageBubble(container: AppContainer, player: VoicePlayer, message: StoredMessage, textSize: TextSize) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
+    val ink = if (message.outgoing) colors.onPrimaryContainer else colors.onSurface
+    val corners = if (message.outgoing) RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp) else RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp)
     Box(
         Modifier.fillMaxWidth(),
         contentAlignment = if (message.outgoing) Alignment.CenterEnd else Alignment.CenterStart,
     ) {
         Column(
-            Modifier.widthIn(max = 300.dp).clip(RoundedCornerShape(16.dp))
-                .background(if (message.outgoing) colors.primaryContainer else colors.surfaceVariant)
+            Modifier.widthIn(max = 300.dp).clip(corners)
+                .background(if (message.outgoing) colors.primaryContainer else incomingBubble(colors))
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            MessageContent(container, player, message)
+            CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {
+                MessageContent(container, player, message)
+            }
             Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(timeText(message.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-                StateSign(message.state, onResend = {
+                Text(
+                    clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
+                    color = if (message.outgoing) ink else colors.onSurfaceVariant,
+                )
+                StateSign(message.state, ink, onResend = {
                     scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
                 })
             }
@@ -259,16 +298,27 @@ private fun MessageBubble(container: AppContainer, player: VoicePlayer, message:
     }
 }
 
+/** Schreibt dieselbe Person kurz danach weiter, rücken die Blasen zusammen. */
+private fun follows(before: StoredMessage?, message: StoredMessage) = before != null && before.outgoing == message.outgoing &&
+    before.content !is Content.Timer && message.timestamp - before.timestamp in 0..FOLLOW_MILLIS
+
+/** Hinweis mitten im Chat, auf jedem Hintergrund lesbar. */
+@Composable
+private fun Pill(text: String) = Box(Modifier.fillMaxWidth().padding(vertical = 4.dp), Alignment.Center) {
+    Text(
+        text,
+        Modifier.clip(RoundedCornerShape(12.dp)).background(incomingBubble(MaterialTheme.colorScheme))
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+}
+
 @Composable
 private fun TimerNotice(container: AppContainer, message: StoredMessage, content: Content.Timer) {
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(
-            timerNotice(LocalContext.current, message.chat, message.outgoing, content.seconds),
-            style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        StateSign(message.state, onResend = {
+        Pill(timerNotice(LocalContext.current, message.chat, message.outgoing, content.seconds))
+        StateSign(message.state, MaterialTheme.colorScheme.onSurfaceVariant, onResend = {
             scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
         })
     }
@@ -288,13 +338,13 @@ private fun MessageContent(container: AppContainer, player: VoicePlayer, message
 }
 
 @Composable
-private fun StateSign(state: MessageState, onResend: () -> Unit) {
+private fun StateSign(state: MessageState, ink: Color, onResend: () -> Unit) {
     val style = MaterialTheme.typography.labelSmall
     val error = MaterialTheme.colorScheme.error
     when (state) {
-        MessageState.WAITING -> Sign("🕓", stringResource(R.string.state_waiting))
-        MessageState.SENT -> Sign("✓", stringResource(R.string.state_sent))
-        MessageState.DELIVERED -> Sign("✓✓", stringResource(R.string.state_delivered))
+        MessageState.WAITING -> Sign("🕓", stringResource(R.string.state_waiting), ink)
+        MessageState.SENT -> Sign("✓", stringResource(R.string.state_sent), ink)
+        MessageState.DELIVERED -> Sign("✓✓", stringResource(R.string.state_delivered), ink)
         MessageState.NOT_DELIVERED -> Text(
             stringResource(R.string.state_not_delivered), Modifier.clickable(onClick = onResend), color = error, style = style,
         )
@@ -304,7 +354,7 @@ private fun StateSign(state: MessageState, onResend: () -> Unit) {
 }
 
 @Composable
-private fun Sign(sign: String, description: String) = Text(
+private fun Sign(sign: String, description: String, ink: Color) = Text(
     sign, Modifier.semantics { contentDescription = description }, style = MaterialTheme.typography.labelSmall,
-    color = MaterialTheme.colorScheme.primary,
+    color = ink,
 )

@@ -15,16 +15,16 @@ import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
-import org.junit.After
-import org.junit.Rule
-import org.junit.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.After
+import org.junit.Rule
+import org.junit.Test
 
 // Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -77,18 +77,20 @@ class ContactScreenTest {
     @Test
     fun selbstloeschendEinUndAusschalten() {
         openContact()
-        press("Selbstlöschende Nachrichten: Aus")
+        press("Selbstlöschende Nachrichten")
         compose.onNodeWithText("1 Woche").performClick()
-        compose.await("Selbstlöschende Nachrichten: 1 Woche")
+        compose.waitUntil(WAIT) { container.store.contact("bob")!!.timer != null }
+        compose.await("1 Woche")
         assertEquals(604_800, container.store.contact("bob")!!.timer)
         compose.onNodeWithContentDescription("Zurück").performClick()
         compose.await("Du hast selbstlöschende Nachrichten eingeschaltet: 1 Woche")
         compose.await("Selbstlöschend: 1 Woche")
         compose.onNodeWithText("bob").performClick()
-        compose.await("Selbstlöschende Nachrichten: 1 Woche")
-        press("Selbstlöschende Nachrichten: 1 Woche")
+        compose.await("1 Woche")
+        press("Selbstlöschende Nachrichten")
         compose.onNodeWithText("Aus").performClick()
-        compose.await("Selbstlöschende Nachrichten: Aus")
+        compose.waitUntil(WAIT) { container.store.contact("bob")!!.timer == null }
+        compose.await("Aus")
         assertNull(container.store.contact("bob")!!.timer)
     }
 
@@ -151,7 +153,7 @@ class ContactScreenTest {
         container.store.saveContact(Contact("bob"))
         screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
         compose.await("bob")
-        compose.onNodeWithContentDescription("Einstellungen").performClick()
+        compose.onNodeWithTag("tab/settings").performClick()
         press("Konto löschen")
         compose.onNodeWithTag("confirm").assertIsNotEnabled()
         compose.onNodeWithTag("confirmName").performTextInput("bob")

@@ -1,40 +1,64 @@
 package de.kumpelfunk.app.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -44,30 +68,133 @@ import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.ChatPreview
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.StoredMessage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+
+enum class ChatFilter { ALL, UNREAD, VERIFIED }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatListScreen(container: AppContainer, onAdd: () -> Unit, onSettings: () -> Unit, onOpen: (String) -> Unit) {
+fun ChatListScreen(container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onOpen: (String) -> Unit) {
     val chats by remember { container.store.observeChats() }.collectAsStateWithLifecycle(null)
-    Scaffold(topBar = {
-        TopAppBar(
-            { Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold) },
-            actions = {
-                IconButton(onAdd) { Icon(Icons.Default.Add, stringResource(R.string.add_title)) }
-                IconButton(onSettings) { Icon(Icons.Default.Settings, stringResource(R.string.settings_title)) }
-            },
-        )
-    }) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
+    var filter by rememberSaveable { mutableStateOf(ChatFilter.ALL) }
+    // Bewusst nicht gesichert: Der Suchtext kann vertraulich sein.
+    var search by remember { mutableStateOf<String?>(null) }
+    BackHandler(search != null) { search = null }
+    Scaffold(
+        topBar = {
+            val text = search
+            if (text != null) SearchBar(text, { search = it }) { search = null }
+            else TopAppBar(
+                { Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold) },
+                actions = { IconButton({ search = "" }) { Icon(Icons.Default.Search, stringResource(R.string.search)) } },
+            )
+        },
+        bottomBar = bottomBar,
+        floatingActionButton = {
+            if (search == null) ExtendedFloatingActionButton(
+                onAdd, containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
+                Icon(Icons.Default.Add, null)
+                Text(stringResource(R.string.chats_new), Modifier.padding(start = 8.dp))
+            }
+        },
+    ) { padding ->
+        Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()) {
             ConnectionBanner(container)
+            val list = chats ?: return@Column
+            val text = search
+            if (text != null) {
+                SearchResults(container, list, text, onOpen)
+                return@Column
+            }
             PushBlockedCard(container)
-            chats?.let { list ->
-                if (list.isEmpty()) {
-                    EmptyChats()
-                } else {
-                    LazyColumn { items(list, key = { it.username }) { ChatRow(it) { onOpen(it.username) } } }
+            if (list.isEmpty()) {
+                EmptyChats()
+                return@Column
+            }
+            FilterRow(filter, list.count { it.unread > 0 }) { filter = it }
+            val visible = list.filter {
+                when (filter) {
+                    ChatFilter.ALL -> true
+                    ChatFilter.UNREAD -> it.unread > 0
+                    ChatFilter.VERIFIED -> it.verified
                 }
             }
+            if (visible.isEmpty()) {
+                Hint(stringResource(if (filter == ChatFilter.UNREAD) R.string.filter_unread_empty else R.string.filter_verified_empty))
+            }
+            // Unten Platz, damit „Neuer Chat“ den letzten Eintrag nicht verdeckt.
+            LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
+                items(visible, key = { it.username }) { ChatRow(it) { onOpen(it.username) } }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilterRow(selected: ChatFilter, unread: Int, onSelect: (ChatFilter) -> Unit) = Row(
+    Modifier.horizontalScroll(rememberScrollState()).selectableGroup().padding(horizontal = 16.dp), Arrangement.spacedBy(8.dp),
+) {
+    for ((filter, label) in listOf(
+        ChatFilter.ALL to stringResource(R.string.filter_all),
+        ChatFilter.UNREAD to
+            if (unread > 0) stringResource(R.string.filter_unread_count, unread) else stringResource(R.string.filter_unread),
+        ChatFilter.VERIFIED to stringResource(R.string.filter_verified),
+    )) {
+        FilterChip(
+            filter == selected, { onSelect(filter) }, { Text(label) }, Modifier.testTag("filter/$filter"),
+            shape = RoundedCornerShape(16.dp),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SearchBar(text: String, onChange: (String) -> Unit, onClose: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    TopAppBar(
+        {
+            TextField(
+                text, onChange, Modifier.fillMaxWidth().focusRequester(focus).testTag("search"), singleLine = true,
+                placeholder = { Text(stringResource(R.string.search_hint)) },
+                // Die Tastatur soll sich nicht merken, wonach gesucht wurde.
+                keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
+                colors = TextFieldDefaults.colors(
+                    focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
+                    focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                ),
+            )
+        },
+        navigationIcon = {
+            IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.search_close)) }
+        },
+    )
+}
+
+@Composable
+private fun SearchResults(container: AppContainer, chats: List<ChatPreview>, text: String, onOpen: (String) -> Unit) {
+    val wanted = text.trim()
+    if (wanted.isEmpty()) return
+    val names = chats.filter { it.username.contains(wanted, ignoreCase = true) }
+    val hits by produceState<List<StoredMessage>?>(null, wanted, chats) {
+        delay(200)
+        value = withContext(Dispatchers.IO) { container.store.search(wanted) }
+    }
+    if (names.isEmpty() && hits?.isEmpty() == true) Hint(stringResource(R.string.search_empty))
+    LazyColumn {
+        items(names, key = { "chat/${it.username}" }) { ChatRow(it) { onOpen(it.username) } }
+        if (!hits.isNullOrEmpty()) item {
+            Text(
+                stringResource(R.string.search_messages), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge,
+            )
+        }
+        items(hits.orEmpty(), key = { "message/${it.chat}/${it.outgoing}/${it.id}" }) { hit ->
+            val verified = chats.any { it.username == hit.chat && it.verified }
+            ChatRow(ChatPreview(hit.chat, verified, hit, 0)) { onOpen(hit.chat) }
         }
     }
 }
@@ -107,16 +234,24 @@ private fun ChatRow(chat: ChatPreview, onClick: () -> Unit) = Row(
     Avatar(chat.username)
     Column(Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(chat.username, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(chat.username, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (chat.verified) VerifiedIcon()
         }
         Text(
-            previewText(chat.last), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            previewText(chat.last),
+            color = if (chat.unread > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (chat.unread > 0) FontWeight.SemiBold else null,
             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
         )
     }
     Column(horizontalAlignment = Alignment.End) {
-        chat.last?.let { Text(timeText(it.timestamp), style = MaterialTheme.typography.labelSmall) }
+        chat.last?.let {
+            Text(
+                listTimeText(LocalContext.current, it.timestamp, System.currentTimeMillis()),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (chat.unread > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
         if (chat.unread > 0) {
             Badge(containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary) {
                 Text("${chat.unread}")
@@ -136,10 +271,13 @@ fun VerifiedIcon() {
 
 @Composable
 private fun previewText(message: StoredMessage?): String = when (val content = message?.content) {
-    is Content.Text -> content.text
-    is Content.Image -> stringResource(R.string.chats_photo)
-    is Content.Voice -> stringResource(R.string.chats_voice)
+    is Content.Text -> own(message, content.text)
+    is Content.Image -> own(message, stringResource(R.string.chats_photo))
+    is Content.Voice -> own(message, stringResource(R.string.chats_voice))
     is Content.Timer -> timerNotice(LocalContext.current, message.chat, message.outgoing, content.seconds)
     Content.Unknown -> stringResource(R.string.message_unknown)
     null -> stringResource(if (message == null) R.string.chats_no_messages else R.string.message_undecryptable)
 }
+
+@Composable
+private fun own(message: StoredMessage, text: String) = if (message.outgoing) stringResource(R.string.chats_own, text) else text

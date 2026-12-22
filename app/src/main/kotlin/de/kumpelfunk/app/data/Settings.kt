@@ -37,6 +37,31 @@ class Settings(context: Context, name: String = "main") {
         detailState.value = value
     }
 
+    private val themeState = MutableStateFlow(stored("theme", ThemeMode.AUTO))
+    private val accentState = MutableStateFlow(stored("accent", Accent.COPPER))
+    private val backgroundState = MutableStateFlow(stored("chatBackground", ChatBackground.PLAIN))
+    private val textSizeState = MutableStateFlow(stored("textSize", TextSize.NORMAL))
+    val themeMode: StateFlow<ThemeMode> = themeState.asStateFlow()
+    val accent: StateFlow<Accent> = accentState.asStateFlow()
+    val chatBackground: StateFlow<ChatBackground> = backgroundState.asStateFlow()
+    val textSize: StateFlow<TextSize> = textSizeState.asStateFlow()
+
+    fun setThemeMode(value: ThemeMode) = store("theme", themeState, value)
+    fun setAccent(value: Accent) = store("accent", accentState, value)
+    fun setChatBackground(value: ChatBackground) = store("chatBackground", backgroundState, value)
+    fun setTextSize(value: TextSize) = store("textSize", textSizeState, value)
+
+    /** Ein Wert aus einer anderen App-Version, den es hier nicht gibt, wird zum Standard. */
+    private inline fun <reified T : Enum<T>> stored(key: String, default: T): T {
+        val name = preferences.getString(key, null)
+        return enumValues<T>().firstOrNull { it.name == name } ?: default
+    }
+
+    private fun <T : Enum<T>> store(key: String, state: MutableStateFlow<T>, value: T) {
+        preferences.edit { putString(key, value.name) }
+        state.value = value
+    }
+
     /** Nutzungsbedingungen und Datenschutz zugestimmt, mindestens 16. */
     var consented: Boolean
         get() = preferences.getBoolean("consented", false)
