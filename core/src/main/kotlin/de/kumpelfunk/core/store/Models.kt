@@ -19,6 +19,8 @@ data class Contact(
     val timer: Int? = null,
     /** false, wenn man sich nur aus einer Gruppe kennt. Dann fehlt der Name in Kontakten und Chats. */
     val listed: Boolean = true,
+    /** Der Kontakt hat das aktuelle eigene Profilbild oder bekommt es gerade. */
+    val hasPicture: Boolean = false,
 )
 
 data class StoredMessage(

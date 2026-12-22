@@ -956,6 +956,76 @@ class EndToEndTest {
         assertTrue(anna.store.reactions("bob").all { it.read && it.content == Content.Reaction("", null) })
     }
 
+    // --- Profilbild ---
+
+    @Test
+    fun profilbildErreichtNurLeuteDenenManSchreibt() = e2e { scope ->
+        val (anna, bob, carl, dora) = people(scope, "anna", "bob", "carl", "dora")
+        val first = ByteArray(40 * 1024) { it.toByte() }
+        anna.client.sendText("bob", "vorher")
+        dora.client.sendText("anna", "Ich schreibe nur")
+        eventually("vorher") { bob.texts("anna").size == 1 && anna.texts("dora").size == 1 }
+        anna.client.setPicture(first)
+        eventually("bob sieht es") { bob.store.picture("anna")?.contentEquals(first) == true }
+        anna.client.sendText("carl", "erste")
+        eventually("carl sieht es") { carl.store.picture("anna")?.contentEquals(first) == true }
+
+        val chat = anna.client.createGroup("Runde", listOf("bob", "carl", "dora"))
+        eventually("Gruppe") { dora.group(chat) != null }
+        anna.client.sendText(chat, "an alle")
+        eventually("in der Gruppe") { dora.groupTexts(chat).size == 1 }
+        assertNull(dora.store.picture("anna"))
+        // Niemand sieht davon etwas im Verlauf, auch nicht als ungelesen.
+        assertEquals(1, bob.store.messages("anna").size + bob.store.reactions("anna").size)
+        assertEquals(1, carl.store.messages("anna").size + carl.store.reactions("anna").size)
+
+        anna.client.sendText("bob", "nochmal")
+        eventually("nochmal") { bob.texts("anna").size == 2 }
+        val second = byteArrayOf(1, 2, 3)
+        carl.stop()
+        anna.client.setPicture(second)
+        eventually("bob hat das neue") { bob.store.picture("anna").contentEquals(second) }
+        anna.client.setPicture(null)
+        eventually("bob hat keins") { bob.store.picture("anna") == null }
+        carl.start(scope)
+        eventually("carl auch nicht") { carl.store.picture("anna") == null }
+        eventually("leer") { anna.store.outbox().isEmpty() }
+        assertTrue(anna.store.messages("!picture").isEmpty() && anna.store.reactions("!picture").isEmpty())
+        assertFailsWith<IllegalArgumentException> { anna.client.setPicture(ByteArray(40 * 1024 + 1)) }
+    }
+
+    @Test
+    fun profilbildVonFremdenUndFuerNeuesHandy() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        val eva = device("eva").start(scope)
+        eva.client.addContact("anna")
+        eva.store.saveMessage(
+            StoredMessage("p", "anna", true, Content.Reaction("", null, Content.Picture(byteArrayOf(9))), MessageState.WAITING, 1, true),
+        )
+        eva.store.putOutbox(OutboxItem("p", "anna", null))
+        eva.stop()
+        eva.start(scope)
+        eventually("angekommen") { eva.store.outbox().isEmpty() }
+        eventually("bekannt") { anna.store.contact("eva") != null }
+        assertNull(anna.store.picture("eva"))
+        assertFalse(anna.store.contact("eva")!!.listed)
+
+        anna.client.addContact("bob")
+        anna.client.setPicture(byteArrayOf(1, 2))
+        anna.client.sendText("bob", "eins")
+        eventually("bob hat es") { bob.store.picture("anna") != null }
+        bob.stop()
+        Accounts(db, clock).revoke("bob")
+        val newBob = device("bob").start(scope)
+        anna.client.sendText("bob", "zwei")
+        eventually("neuer Schlüssel") { anna.store.contact("bob")!!.pendingIdentityKey != null }
+        assertTrue(anna.client.confirmNewKey("bob"))
+        anna.client.sendText("bob", "drei")
+        eventually("neues Handy hat es") { newBob.store.picture("anna").contentEquals(byteArrayOf(1, 2)) }
+        assertEquals(listOf<String?>("zwei", "drei"), newBob.texts("anna"))
+    }
+
     // --- Gruppen ---
 
     private fun Device.group(chat: String) = store.group(chat.substring(1))

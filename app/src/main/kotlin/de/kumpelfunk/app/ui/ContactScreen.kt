@@ -53,7 +53,8 @@ fun reportUri(username: String, own: String): Uri = Uri.parse(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit) {
+fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onWallpaper: () -> Unit) {
+    val wallpapers by container.wallpapers.chosen.collectAsStateWithLifecycle()
     val contact by remember(username) { container.store.observeContact(username) }.collectAsStateWithLifecycle(null)
     val own by produceState("") { value = withContext(Dispatchers.IO) { container.store.username().orEmpty() } }
     val task = viewModel<TaskViewModel>(key = "contact/$username")
@@ -86,6 +87,12 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
                     painterResource(R.drawable.ic_timer), stringResource(R.string.timer_title), timerLabel(context, contact?.timer),
                     enabled = !state.busy && !blocked,
                 ) { asking = "timer" }
+                GroupDivider()
+                ActionRow(
+                    painterResource(R.drawable.ic_image), stringResource(R.string.chat_background),
+                    stringResource(if (username in wallpapers) wallpaperName(container.wallpapers.of(username, wallpapers).background) else R.string.background_common),
+                    onClick = onWallpaper,
+                )
             }
             Group {
                 ActionRow(

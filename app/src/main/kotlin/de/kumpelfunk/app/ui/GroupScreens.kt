@@ -168,8 +168,9 @@ fun PickMembersScreen(container: AppContainer, group: String?, onBack: () -> Uni
 @Composable
 fun GroupScreen(
     container: AppContainer, id: String, onBack: () -> Unit, onAdd: () -> Unit, onOpen: (String) -> Unit, onVerify: (String) -> Unit,
-    onGone: () -> Unit,
+    onGone: () -> Unit, onWallpaper: () -> Unit,
 ) {
+    val wallpapers by container.wallpapers.chosen.collectAsStateWithLifecycle()
     val group by remember(id) { container.store.observeGroup(id) }.collectAsStateWithLifecycle(null)
     val people by remember(id) { container.store.observeMembers(id) }.collectAsStateWithLifecycle(emptyList())
     val own by produceState("") { value = withContext(Dispatchers.IO) { container.store.username().orEmpty() } }
@@ -193,7 +194,7 @@ fun GroupScreen(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp).fillMaxWidth(), Arrangement.spacedBy(16.dp),
         ) {
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
-                Avatar(current.name, 88.dp)
+                Avatar(current.name, 88.dp, user = null)
                 Text(current.name, style = MaterialTheme.typography.titleLarge)
                 Text(
                     pluralStringResource(R.plurals.group_people, current.members.size, current.members.size),
@@ -218,6 +219,12 @@ fun GroupScreen(
                     painterResource(R.drawable.ic_timer), stringResource(R.string.timer_title), timerLabel(context, current.timer),
                     enabled = admin && !state.busy,
                 ) { asking = "timer" }
+                GroupDivider()
+                ActionRow(
+                    painterResource(R.drawable.ic_image), stringResource(R.string.chat_background),
+                    stringResource(if (current.chat in wallpapers) wallpaperName(container.wallpapers.of(current.chat, wallpapers).background) else R.string.background_common),
+                    onClick = onWallpaper,
+                )
                 if (admin) {
                     GroupDivider()
                     ActionRow(rememberVectorPainter(Icons.Default.Edit), stringResource(R.string.group_rename), enabled = !state.busy) { asking = "rename" }

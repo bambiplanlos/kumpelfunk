@@ -11,6 +11,7 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         val groups: Map<String, Group> = emptyMap(),
         val deliveries: Map<String, Delivery> = emptyMap(),
         val seen: Map<Pair<String, String>, Long> = emptyMap(),
+        val pictures: Map<String, ByteArray> = emptyMap(),
     )
 
     private var state = State()
@@ -78,6 +79,12 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
     private fun dropDeliveries(which: (Delivery) -> Boolean) {
         val gone = state.deliveries.values.filter(which).map { it.envelopeId }.toSet()
         state = state.copy(deliveries = state.deliveries - gone, outbox = state.outbox.filter { it.messageId !in gone })
+    }
+
+    override fun contacts() = state.contacts.values.toList()
+    override fun picture(username: String) = state.pictures[username]
+    override fun savePicture(username: String, jpeg: ByteArray?) {
+        state = state.copy(pictures = if (jpeg == null) state.pictures - username else state.pictures + (username to jpeg))
     }
 
     override fun group(id: String) = state.groups[id]

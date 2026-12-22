@@ -24,6 +24,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -34,8 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.Accent
-import de.kumpelfunk.app.data.ChatBackground
-import de.kumpelfunk.app.data.Settings
+import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.app.data.ThemeMode
 
@@ -46,10 +46,12 @@ fun messageStyle(size: TextSize): TextStyle = LocalTextStyle.current.let {
 }
 
 @Composable
-fun AppearanceSettings(settings: Settings) = Group(stringResource(R.string.appearance)) {
+fun AppearanceSettings(container: AppContainer, onWallpaper: () -> Unit) = Group(stringResource(R.string.appearance)) {
+    val settings = container.settings
     val mode by settings.themeMode.collectAsStateWithLifecycle()
     val accent by settings.accent.collectAsStateWithLifecycle()
-    val background by settings.chatBackground.collectAsStateWithLifecycle()
+    val wallpapers by container.wallpapers.chosen.collectAsStateWithLifecycle()
+    val wallpaper = container.wallpapers.of(null, wallpapers)
     val size by settings.textSize.collectAsStateWithLifecycle()
     Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
         Choices(null, mode, settings::setThemeMode, listOf(
@@ -57,27 +59,27 @@ fun AppearanceSettings(settings: Settings) = Group(stringResource(R.string.appea
         ))
         Text(stringResource(R.string.accent))
         AccentRow(accent, settings::setAccent)
-        Choices(R.string.chat_background, background, settings::setChatBackground, listOf(
-            ChatBackground.PLAIN to R.string.background_plain, ChatBackground.TINT to R.string.background_tint,
-            ChatBackground.DOTS to R.string.background_dots, ChatBackground.LINES to R.string.background_lines,
-        ))
         Choices(R.string.text_size, size, settings::setTextSize, listOf(
             TextSize.SMALL to R.string.size_small, TextSize.NORMAL to R.string.size_normal,
             TextSize.LARGE to R.string.size_large, TextSize.HUGE to R.string.size_huge,
         ))
         val colors = MaterialTheme.colorScheme
         val frame = RoundedCornerShape(12.dp)
-        Box(
-            Modifier.fillMaxWidth().clip(frame).chatBackdrop(background).border(1.dp, colors.outlineVariant, frame).padding(12.dp),
-        ) {
+        Box(Modifier.fillMaxWidth().clip(frame).border(1.dp, colors.outlineVariant, frame)) {
+            ChatBackdrop(wallpaper, wallpaperPhoto(container, wallpaper), Modifier.matchParentSize())
             Text(
                 stringResource(R.string.appearance_preview),
-                Modifier.align(Alignment.CenterEnd).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp))
+                Modifier.padding(12.dp).align(Alignment.CenterEnd).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp))
                     .background(colors.primaryContainer).padding(horizontal = 12.dp, vertical = 8.dp),
                 color = colors.onPrimaryContainer, style = messageStyle(size),
             )
         }
     }
+    GroupDivider()
+    ActionRow(
+        painterResource(R.drawable.ic_image), stringResource(R.string.chat_background),
+        stringResource(wallpaperName(wallpaper.background)), onClick = onWallpaper,
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)

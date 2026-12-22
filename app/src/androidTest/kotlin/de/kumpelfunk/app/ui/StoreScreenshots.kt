@@ -18,6 +18,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import de.kumpelfunk.app.data.Accent
 import de.kumpelfunk.app.data.ChatBackground
 import de.kumpelfunk.app.data.ThemeMode
+import de.kumpelfunk.app.data.Wallpaper
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Group
@@ -49,8 +50,13 @@ class StoreScreenshots {
 
     private fun save(name: String) {
         // Eine geänderte Einstellung kommt erst einen Moment später an.
-        Thread.sleep(300)
-        compose.waitForIdle()
+        repeat(3) {
+            Thread.sleep(150)
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+        }
+        // Das Bild kommt aus dem Fenster und zeigt sonst noch den vorigen Stand.
+        Thread.sleep(200)
         val dir = File(ApplicationProvider.getApplicationContext<android.content.Context>().getExternalFilesDir(null), "store").apply { mkdirs() }
         val image = compose.onRoot().captureToImage().asAndroidBitmap()
         File(dir, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
@@ -158,9 +164,52 @@ class StoreScreenshots {
         compose.await("Passt. Glück auf!")
         save("7_chats_dunkel")
         container.settings.setAccent(Accent.BLUE)
-        container.settings.setChatBackground(ChatBackground.DOTS)
+        container.wallpapers.set(null, Wallpaper(ChatBackground.DOTS))
         compose.onNodeWithText("kathrin").performClick()
         compose.await("Wird gemacht. Um drei an der Halde?")
         save("8_chat_dunkel_blau")
+    }
+
+    @Test
+    fun hintergruende() {
+        for (name in listOf("kathrin", "opa_heinz")) container.store.saveContact(Contact(name, "acc", ByteArray(33), true))
+        say("opa_heinz", "Bis später!", false, 30)
+        say("kathrin", "Moin! Kommst du am Samstag mit?", false, 14)
+        say("kathrin", "Klar, bin dabei. Soll ich Kuchen mitbringen?", true, 12)
+        say("kathrin", "Passt. Glück auf!", false, 3)
+        val photo = Bitmap.createBitmap(300, 500, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 500) for (x in 0 until 300) photo.setPixel(x, y, android.graphics.Color.rgb(x * 255 / 300, y / 2, 180))
+        val jpeg = java.io.ByteArrayOutputStream().also { photo.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+        container.store.savePicture("kathrin", de.kumpelfunk.app.images.profilePicture(jpeg))
+        container.client.setPicture(de.kumpelfunk.app.images.profilePicture(jpeg))
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        compose.await("Passt. Glück auf!")
+        save("h1_liste")
+        compose.onNodeWithTag("tab/settings").performClick()
+        compose.await("Bild entfernen")
+        save("h2_einstellungen")
+        compose.onNodeWithText("Chat-Hintergrund").press()
+        compose.await("Übernehmen")
+        save("h3_auswahl")
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.await("Aussehen")
+        compose.onNodeWithTag("tab/chats").performClick()
+        compose.onNodeWithText("kathrin").performClick()
+        compose.await("Moin! Kommst du am Samstag mit?")
+        for (dark in listOf(false, true)) {
+            container.settings.setThemeMode(if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
+            for (background in listOf(ChatBackground.MINE, ChatBackground.FOREST, ChatBackground.LAKE, ChatBackground.MOUNTAINS, ChatBackground.STARS, ChatBackground.WAVES)) {
+                container.wallpapers.set(null, Wallpaper(background))
+                save("h4_" + background.name.lowercase() + if (dark) "_dunkel" else "_hell")
+            }
+        }
+        container.wallpapers.set("kathrin", Wallpaper(ChatBackground.PHOTO, dim = 20), jpeg)
+        save("h5_foto")
+        compose.onNodeWithText("kathrin").performClick()
+        compose.await("Chat-Hintergrund")
+        save("h6_kontakt")
+        compose.onNodeWithText("Chat-Hintergrund").press()
+        compose.await("Abdunkeln")
+        save("h7_auswahl_foto")
     }
 }

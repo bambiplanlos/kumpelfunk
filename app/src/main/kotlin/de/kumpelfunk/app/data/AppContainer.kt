@@ -42,6 +42,7 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
     private val vault = KeyVault(File(dir, "keys"))
 
     val settings = Settings(context, name)
+    val wallpapers = Wallpapers(EncryptedImageFiles(File(dir, "wallpapers"), vault.key("images"))) { settings.chatBackground.value }
     val store = SqlKumpelfunkStore(File(dir, "kumpelfunk.db"), vault.key("database"))
     val client = KumpelfunkClient(
         store,
@@ -115,6 +116,7 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
 
     fun deleteChat(chat: String) {
         client.deleteChat(chat)
+        Group.idOf(chat)?.let { if (store.group(it) == null) wallpapers.set(chat, null) }
         notifier.update(chat, emptyList())
     }
 
@@ -143,6 +145,7 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
     }
 
     private fun forget() {
+        wallpapers.clear()
         stopPush()
         FetchWorker.stopPolling(appContext)
         settings.pushToken = ""

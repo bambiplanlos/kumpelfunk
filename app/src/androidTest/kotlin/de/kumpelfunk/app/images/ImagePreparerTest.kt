@@ -86,6 +86,27 @@ class ImagePreparerTest {
     }
 
     @Test
+    fun profilbildIstQuadratischUndKleinGenug() {
+        val noise = Bitmap.createBitmap(900, 600, Bitmap.Config.ARGB_8888)
+        val random = java.util.Random(1)
+        noise.setPixels(IntArray(900 * 600) { random.nextInt() or (255 shl 24) }, 0, 900, 0, 0, 900, 600)
+        val jpeg = java.io.ByteArrayOutputStream().also { noise.compress(Bitmap.CompressFormat.JPEG, 95, it) }.toByteArray()
+        val result = profilePicture(jpeg)
+        assertTrue(result.size <= 40 * 1024)
+        val bitmap = BitmapFactory.decodeByteArray(result, 0, result.size)
+        assertEquals(bitmap.width, bitmap.height)
+
+        // Aus der Mitte: links rot, rechts blau, gleich viel von beidem.
+        val half = profilePicture(preparer.prepare(writeImage(1000, 400)).jpeg)
+        val middle = BitmapFactory.decodeByteArray(half, 0, half.size)
+        assertEquals(320 to 320, middle.width to middle.height)
+        assertTrue(Color.red(middle.getPixel(140, 160)) > 200 && Color.blue(middle.getPixel(180, 160)) > 200)
+        val tiny = profilePicture(preparer.prepare(writeImage(50, 20)).jpeg)
+        assertEquals(20, BitmapFactory.decodeByteArray(tiny, 0, tiny.size).width)
+        assertFailsWith<InvalidImageException> { profilePicture(byteArrayOf(1, 2)) }
+    }
+
+    @Test
     fun keinBildErgibtFehler() {
         file.writeText("das ist kein Bild")
         assertFailsWith<InvalidImageException> { preparer.prepare(Uri.fromFile(file)) }

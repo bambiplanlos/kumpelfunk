@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Matrix
 import android.net.Uri
 import androidx.exifinterface.media.ExifInterface
+import de.kumpelfunk.core.client.KumpelfunkClient
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
@@ -72,6 +73,23 @@ class ImagePreparer(private val resolver: ContentResolver) {
     private companion object {
         const val MAX_SIDE = 2048
         const val QUALITY = 85
+    }
+}
+
+/** Mittiges Quadrat, klein genug für einen Umschlag. */
+fun profilePicture(jpeg: ByteArray): ByteArray {
+    val source = decodeForDisplay(jpeg, 640) ?: throw InvalidImageException()
+    val side = minOf(source.width, source.height)
+    val square = Bitmap.createBitmap(source, (source.width - side) / 2, (source.height - side) / 2, side, side)
+    var size = minOf(side, 320)
+    while (true) {
+        val small = Bitmap.createScaledBitmap(square, size, size, true)
+        for (quality in listOf(85, 70, 50)) {
+            val output = ByteArrayOutputStream()
+            small.compress(Bitmap.CompressFormat.JPEG, quality, output)
+            if (output.size() <= KumpelfunkClient.MAX_PICTURE) return output.toByteArray()
+        }
+        size = size * 3 / 4
     }
 }
 

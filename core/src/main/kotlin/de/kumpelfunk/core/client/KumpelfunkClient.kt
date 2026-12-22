@@ -199,6 +199,8 @@ class KumpelfunkClient(
             when {
                 bundle.identityKey.contentEquals(pending) -> {
                     crypto.acceptIdentity(username, pending)
+                    // Ein neues Handy hat das Profilbild nicht mehr. Es geht mit der nächsten Nachricht mit.
+                    store.saveContact(store.contact(username)!!.copy(hasPicture = false))
                     if (!crypto.hasSession(username)) crypto.startSession(username, bundle)
                     store.saveContact(store.contact(username)!!.copy(accountId = bundle.accountId))
                 }
@@ -423,6 +425,7 @@ class KumpelfunkClient(
     private fun payload(item: OutboxItem): Content {
         val content = outgoing(item).content!!
         val delivery = store.delivery(item.messageId) ?: return content
+        if (delivery.chat == PICTURE) return content
         return Content.InGroup(delivery.chat.substring(1), delivery.messageId, content)
     }
 
@@ -451,9 +454,41 @@ class KumpelfunkClient(
             store.contact(to)?.takeIf { !it.listed }?.let { store.saveContact(it.copy(listed = true)) }
             store.saveMessage(StoredMessage(id, to, true, content, MessageState.WAITING, clock.millis(), read = true))
             store.putOutbox(OutboxItem(id, to, null))
+            if (store.contact(to)?.hasPicture == false) store.picture(store.username()!!)?.let { sendPicture(it, listOf(to)) }
         }
         outboxWake.trySend(Unit)
         return id
+    }
+
+    // --- Profilbild ---
+
+    /**
+     * null entfernt es. Es bekommen nur Kontakte, denen man schon einmal geschrieben hat. Wer einem nur
+     * selbst schreibt oder in derselben Gruppe ist, bekommt es nicht.
+     */
+    fun setPicture(jpeg: ByteArray?) {
+        require(jpeg == null || jpeg.size in 1..MAX_PICTURE) { "invalid picture" }
+        store.transaction {
+            store.savePicture(store.username()!!, jpeg)
+            // Was noch vom alten Bild unterwegs ist, braucht niemand mehr.
+            store.deleteMessages(PICTURE)
+            val to = store.contacts().filter { contact ->
+                contact.listed && !contact.blocked && if (jpeg == null) contact.hasPicture else
+                    contact.hasPicture || (store.messages(contact.username) + store.reactions(contact.username)).any { it.outgoing }
+            }
+            if (to.isNotEmpty()) sendPicture(jpeg, to.map { it.username })
+        }
+        outboxWake.trySend(Unit)
+    }
+
+    private fun sendPicture(jpeg: ByteArray?, to: List<String>) {
+        enqueueGroup(PICTURE, to, Content.Reaction("", null, Content.Picture(jpeg)))
+        for (name in to) store.saveContact(store.contact(name)!!.copy(hasPicture = jpeg != null))
+    }
+
+    private fun receivePicture(from: String, picture: Content.Picture, known: Boolean) {
+        val jpeg = picture.jpeg
+        if (known && (jpeg == null || jpeg.size in 1..MAX_PICTURE)) store.savePicture(from, jpeg)
     }
 
     private fun others(group: Group) = group.members - store.username()!!
@@ -868,6 +903,12 @@ class KumpelfunkClient(
                     if (!known) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
                     return@transaction receiveInGroup(frame.from, content, known)
                 }
+                if (content is Content.Reaction && content.picture != null) {
+                    store.markSeen(frame.from, frame.id, clock.millis())
+                    if (!known) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
+                    receivePicture(frame.from, content.picture, known)
+                    return@transaction null
+                }
                 if (!known) store.saveContact(store.contact(frame.from)!!.copy(listed = true))
                 if (content is Content.Timer) {
                     store.saveContact(store.contact(frame.from)!!.copy(timer = content.seconds?.takeIf { it > 0 }))
@@ -1116,24 +1157,28 @@ class KumpelfunkClient(
         return notice(group.chat, Content.GroupNotice(Content.GroupChange.LEFT), from)
     }
 
-    private companion object {
+    companion object {
         /** Vorsilben für unsichtbare Chats: eigene Verwaltungsnachrichten und solche, die noch auf ihre Gruppe warten. */
-        const val CONTROL = "!"
-        const val HELD = "?"
-        const val MAX_HELD = 100
-        const val MAX_ID = 64
-        val GROUP_ID = Regex("[A-Za-z0-9_-]{16,64}")
-        val PRESENT = setOf(GroupStatus.ACTIVE, GroupStatus.INVITED)
+        private const val CONTROL = "!"
+        private const val PICTURE = CONTROL + "picture"
+
+        /** Muss mit Verschlüsselung und Kodierung in einen Umschlag von 64 KB passen. */
+        const val MAX_PICTURE = 40 * 1024
+        private const val HELD = "?"
+        private const val MAX_HELD = 100
+        private const val MAX_ID = 64
+        private val GROUP_ID = Regex("[A-Za-z0-9_-]{16,64}")
+        private val PRESENT = setOf(GroupStatus.ACTIVE, GroupStatus.INVITED)
 
         /** Der Server stellt höchstens 30 Tage lang zu. */
-        const val KEEP_SEEN_MILLIS = 45L * 24 * 60 * 60 * 1000
-        const val MAX_TEXT = 10_000
-        const val MAX_ATTACHMENT = 10 * 1024 * 1024
-        const val NOT_UPLOADED = ""
-        val BLOB_ID = Regex("[A-Za-z0-9_-]{43}")
-        const val ONE_TIME_KEYS = 100
-        const val MAX_WAIT_SECONDS = 60L
-        const val STABLE_MILLIS = 10_000L
-        const val MAX_LOGIN_FAILURES = 3
+        private const val KEEP_SEEN_MILLIS = 45L * 24 * 60 * 60 * 1000
+        private const val MAX_TEXT = 10_000
+        private const val MAX_ATTACHMENT = 10 * 1024 * 1024
+        private const val NOT_UPLOADED = ""
+        private val BLOB_ID = Regex("[A-Za-z0-9_-]{43}")
+        private const val ONE_TIME_KEYS = 100
+        private const val MAX_WAIT_SECONDS = 60L
+        private const val STABLE_MILLIS = 10_000L
+        private const val MAX_LOGIN_FAILURES = 3
     }
 }

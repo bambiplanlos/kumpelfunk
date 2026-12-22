@@ -144,7 +144,9 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     val recording by recorder.state.collectAsStateWithLifecycle()
     val player = viewModel<VoicePlayer>()
 
-    val background by container.settings.chatBackground.collectAsStateWithLifecycle()
+    val wallpapers by container.wallpapers.chosen.collectAsStateWithLifecycle()
+    val wallpaper = container.wallpapers.of(username, wallpapers)
+    val photo = wallpaperPhoto(container, wallpaper)
     val textSize by container.settings.textSize.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var visible by remember { mutableStateOf(false) }
@@ -193,7 +195,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
         TopAppBar(
             title = {
                 Row(Modifier.clickable(onClick = onContact), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(title, 38.dp)
+                    Avatar(title, 38.dp, user = username.takeIf { groupId == null })
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -231,28 +233,31 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                     color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium,
                 )
             }
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth().chatBackdrop(background).testTag("messages"),
-                state = list,
-                reverseLayout = true,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            ) {
-                itemsIndexed(messages.asReversed(), key = { _, message -> listKey(message) }) { index, message ->
-                    val before = messages.getOrNull(messages.lastIndex - index - 1)
-                    // Der Trenner gehört zur Nachricht. Als eigener Eintrag brächte er das Mitlaufen der Liste durcheinander.
-                    Column(Modifier.fillMaxWidth().padding(top = if (follows(before, message)) 2.dp else 8.dp)) {
-                        if (before == null || daysAgo(before.timestamp, message.timestamp) != 0L) {
-                            Pill(dayText(LocalContext.current, message.timestamp, maxOf(now, messages.last().timestamp)))
-                        }
-                        val content = message.content
-                        if (content is Content.Timer) TimerNotice(container, message, content)
-                        else if (content is Content.GroupNotice) Pill(groupNotice(LocalContext.current, message, content))
-                        else {
-                            val answer = canAnswer(message) && contact?.blocked != true && (groupId == null || group?.status == GroupStatus.ACTIVE)
-                            MessageBubble(
-                                container, player, message, textSize, reactions[message.id], content?.replyTo?.let { byId[it] },
-                                highlighted == message.id, showSender = message.sender != null && !follows(before, message), onQuote = ::jumpTo, onReply = if (answer) ({ replyTo = message.id }) else null,
-                            )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                ChatBackdrop(wallpaper, photo, Modifier.matchParentSize(), steady = true)
+                LazyColumn(
+                    Modifier.fillMaxSize().testTag("messages"),
+                    state = list,
+                    reverseLayout = true,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    itemsIndexed(messages.asReversed(), key = { _, message -> listKey(message) }) { index, message ->
+                        val before = messages.getOrNull(messages.lastIndex - index - 1)
+                        // Der Trenner gehört zur Nachricht. Als eigener Eintrag brächte er das Mitlaufen der Liste durcheinander.
+                        Column(Modifier.fillMaxWidth().padding(top = if (follows(before, message)) 2.dp else 8.dp)) {
+                            if (before == null || daysAgo(before.timestamp, message.timestamp) != 0L) {
+                                Pill(dayText(LocalContext.current, message.timestamp, maxOf(now, messages.last().timestamp)))
+                            }
+                            val content = message.content
+                            if (content is Content.Timer) TimerNotice(container, message, content)
+                            else if (content is Content.GroupNotice) Pill(groupNotice(LocalContext.current, message, content))
+                            else {
+                                val answer = canAnswer(message) && contact?.blocked != true && (groupId == null || group?.status == GroupStatus.ACTIVE)
+                                MessageBubble(
+                                    container, player, message, textSize, reactions[message.id], content?.replyTo?.let { byId[it] },
+                                    highlighted == message.id, showSender = message.sender != null && !follows(before, message), onQuote = ::jumpTo, onReply = if (answer) ({ replyTo = message.id }) else null,
+                                )
+                            }
                         }
                     }
                 }

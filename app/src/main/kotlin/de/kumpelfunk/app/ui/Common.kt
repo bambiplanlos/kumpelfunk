@@ -1,6 +1,7 @@
 package de.kumpelfunk.app.ui
 
 import androidx.annotation.StringRes
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,9 +27,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -99,11 +103,16 @@ fun BackButton(onClick: () -> Unit) = IconButton(onClick) {
     Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
 }
 
+/** [user] ist der Benutzername, dessen Bild erscheint. null bei Gruppen, denn die können heißen wie ein Kontakt. */
 @Composable
-fun Avatar(name: String, size: Dp = 46.dp) = Box(
-    Modifier.size(size).clip(CircleShape).background(avatarColor(name)).clearAndSetSemantics { },
+fun Avatar(name: String, size: Dp = 46.dp, user: String? = name) = Box(
+    Modifier.size(size).clip(CircleShape).background(avatarColor(name)).clearAndSetSemantics { testTag = "avatar/$name" },
     contentAlignment = Alignment.Center,
 ) {
+    user?.let { profilePictureOf(it) }?.let {
+        Image(it.asImageBitmap(), null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+        return@Box
+    }
     Text(
         name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.SemiBold,
         // Wächst mit dem Kreis, nicht mit der Android-Schrift, sonst liefe der Buchstabe über den Rand.

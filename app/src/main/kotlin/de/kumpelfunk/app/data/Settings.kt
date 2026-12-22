@@ -43,6 +43,7 @@ class Settings(context: Context, name: String = "main") {
     private val textSizeState = MutableStateFlow(stored("textSize", TextSize.NORMAL))
     val themeMode: StateFlow<ThemeMode> = themeState.asStateFlow()
     val accent: StateFlow<Accent> = accentState.asStateFlow()
+    /** Nur noch die Auswahl aus Versionen vor 1.6, seitdem gilt [Wallpapers]. */
     val chatBackground: StateFlow<ChatBackground> = backgroundState.asStateFlow()
     val textSize: StateFlow<TextSize> = textSizeState.asStateFlow()
 

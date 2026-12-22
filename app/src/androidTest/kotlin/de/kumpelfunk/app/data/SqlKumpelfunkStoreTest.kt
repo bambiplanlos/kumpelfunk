@@ -294,6 +294,29 @@ class SqlKumpelfunkStoreTest {
     }
 
     @Test
+    fun profilbilderBleibenUndMeldenAenderungen() {
+        open().use { store ->
+            store.saveContact(Contact("bob", hasPicture = true))
+            store.savePicture("bob", byteArrayOf(1))
+            store.savePicture("anna", byteArrayOf(2))
+        }
+        open().use { store ->
+            assertTrue(store.contact("bob")!!.hasPicture)
+            assertEquals(listOf("bob"), store.contacts().map { it.username })
+            assertContentEquals(byteArrayOf(1), store.picture("bob"))
+            val before = runBlocking { store.observePictures().first() }
+            store.savePicture("bob", byteArrayOf(3))
+            val after = runBlocking { store.observePictures().first() }
+            assertTrue(after.getValue("bob") > before.getValue("bob"))
+            assertEquals(before["anna"], after["anna"])
+            store.savePicture("bob", null)
+            assertNull(store.picture("bob"))
+            store.wipe()
+            assertNull(store.picture("anna"))
+        }
+    }
+
+    @Test
     fun dateiIstVerschluesselt() {
         open().use { it.saveMessage(text("1", "KLARTEXT-PROBE-7431")) }
         for (file in dir.listFiles()!!) {

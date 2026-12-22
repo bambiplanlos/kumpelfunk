@@ -53,7 +53,7 @@ import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(container: AppContainer, deviceSecure: Boolean, bottomBar: @Composable () -> Unit) {
+fun SettingsScreen(container: AppContainer, deviceSecure: Boolean, bottomBar: @Composable () -> Unit, onWallpaper: () -> Unit) {
     val settings = container.settings
     val lock by settings.lockEnabled.collectAsStateWithLifecycle()
     val screenshots by settings.allowScreenshots.collectAsStateWithLifecycle()
@@ -66,10 +66,11 @@ fun SettingsScreen(container: AppContainer, deviceSecure: Boolean, bottomBar: @C
             verticalArrangement = Arrangement.spacedBy(20.dp),
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(username)
+                Avatar(username, 64.dp)
                 Text(stringResource(R.string.settings_account, username), style = MaterialTheme.typography.titleMedium)
             }
-            AppearanceSettings(settings)
+            ProfilePictureSettings(container, username)
+            AppearanceSettings(container, onWallpaper)
             Group(stringResource(R.string.settings_security)) {
                 SwitchRow(
                     R.string.settings_lock, if (deviceSecure) R.string.settings_lock_hint else R.string.settings_lock_missing,

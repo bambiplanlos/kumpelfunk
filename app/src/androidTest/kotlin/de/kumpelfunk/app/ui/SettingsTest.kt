@@ -109,15 +109,14 @@ class SettingsTest {
         compose.onNodeWithTag("tab/settings").performClick()
         compose.onNodeWithText("Dunkel").performClick()
         compose.onNodeWithContentDescription("Blau").performClick().assertIsSelected()
-        compose.onNodeWithText("Punkte").press()
         compose.onNodeWithText("Sehr groß").press()
         compose.waitForIdle()
         val context = ApplicationProvider.getApplicationContext<Context>()
         val stored = context.getSharedPreferences("settings-aussehen", Context.MODE_PRIVATE)
         val own = container.settings
         assertEquals(
-            listOf(ThemeMode.DARK, Accent.BLUE, ChatBackground.DOTS, TextSize.HUGE),
-            listOf(own.themeMode.value, own.accent.value, own.chatBackground.value, own.textSize.value),
+            listOf(ThemeMode.DARK, Accent.BLUE, TextSize.HUGE),
+            listOf(own.themeMode.value, own.accent.value, own.textSize.value),
         )
 
         stored.edit().clear().commit()

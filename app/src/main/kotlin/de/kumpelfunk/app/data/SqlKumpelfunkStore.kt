@@ -56,7 +56,8 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         if (version < 2) for (sql in VERSION_2) db.execSQL(sql)
         if (version < 3) for (sql in VERSION_3) db.execSQL(sql)
         if (version < 4) for (sql in VERSION_4) db.execSQL(sql)
-        if (version < 4) db.execSQL("PRAGMA user_version = 4")
+        if (version < 5) for (sql in VERSION_5) db.execSQL(sql)
+        if (version < 5) db.execSQL("PRAGMA user_version = 5")
     }
 
     override fun <T> transaction(block: () -> T): T {
@@ -118,15 +119,15 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     override fun saveContact(contact: Contact) {
         execute(
-            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             contact.username, contact.accountId, contact.identityKey, contact.verified, contact.pendingIdentityKey,
-            contact.blocked, contact.timer, contact.listed,
+            contact.blocked, contact.timer, contact.listed, contact.hasPicture,
         )
     }
 
     private fun readContact(row: Cursor) = Contact(
         row.getString(0), row.getString(1), row.getBlob(2), row.getInt(3) == 1, row.getBlob(4), row.getInt(5) == 1,
-        if (row.isNull(6)) null else row.getInt(6), row.getInt(7) == 1,
+        if (row.isNull(6)) null else row.getInt(6), row.getInt(7) == 1, row.getInt(8) == 1,
     )
 
     // --- Nachrichten ---
@@ -200,8 +201,28 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         query("SELECT $MESSAGE FROM messages WHERE expires_at <= CAST(? AS INTEGER)", now.toString(), read = ::readMessage)
 
     override fun wipe() = transaction {
-        for (table in listOf("outbox", "messages", "contacts", "key_values", "chat_groups", "deliveries", "seen")) execute("DELETE FROM $table")
+        for (table in listOf("outbox", "messages", "contacts", "key_values", "chat_groups", "deliveries", "seen", "pictures")) execute("DELETE FROM $table")
     }
+
+    // --- Profilbilder ---
+
+    override fun contacts(): List<Contact> = query("SELECT $CONTACT FROM contacts ORDER BY username", read = ::readContact)
+
+    override fun picture(username: String): ByteArray? =
+        query("SELECT jpeg FROM pictures WHERE username = ?", username) { it.getBlob(0) }.singleOrNull()
+
+    override fun savePicture(username: String, jpeg: ByteArray?) {
+        if (jpeg == null) execute("DELETE FROM pictures WHERE username = ?", username)
+        // Die neue Nummer zeigt der Oberfläche, dass es ein anderes Bild ist.
+        else transaction {
+            val next = query("SELECT COALESCE(MAX(version), 0) + 1 FROM pictures") { it.getLong(0) }.single()
+            execute("INSERT OR REPLACE INTO pictures (username, jpeg, version) VALUES (?, ?, ?)", username, jpeg, maxOf(next, System.currentTimeMillis()))
+        }
+    }
+
+    fun observePictures(): Flow<Map<String, Long>> = changes
+        .map { query("SELECT username, version FROM pictures") { it.getString(0) to it.getLong(1) }.toMap() }
+        .distinctUntilChanged().flowOn(Dispatchers.IO)
 
     // --- Gruppen ---
 
@@ -326,7 +347,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     private companion object {
         const val SEARCH_LIMIT = 100
-        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed"
+        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture"
         const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at, sender"
         const val GROUP = "id, name, members, admin, revision, timer, status, muted"
         const val DELIVERY = "envelope_id, chat, message_id, member, state"
@@ -355,6 +376,10 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
                 member TEXT NOT NULL, state TEXT NOT NULL)""",
             "CREATE INDEX deliveries_message ON deliveries (chat, message_id)",
             "CREATE TABLE seen (sender TEXT NOT NULL, id TEXT NOT NULL, time INTEGER NOT NULL, PRIMARY KEY (sender, id))",
+        )
+        val VERSION_5 = listOf(
+            "ALTER TABLE contacts ADD COLUMN has_picture INTEGER NOT NULL DEFAULT 0",
+            "CREATE TABLE pictures (username TEXT PRIMARY KEY, jpeg BLOB NOT NULL, version INTEGER NOT NULL)",
         )
         /** Nur bei Reaktionen gesetzt. Solche Zeilen sind keine eigenen Nachrichten. */
         val VERSION_3 = listOf(

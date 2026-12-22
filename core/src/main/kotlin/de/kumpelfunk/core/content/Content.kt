@@ -25,12 +25,20 @@ sealed interface Content {
         val text: String, override val expiresAfter: Int? = null, override val replyTo: String? = null,
     ) : Content
 
-    /** Reaktion auf die Nachricht [target]. null nimmt sie zurück. Erscheint nie als eigene Nachricht. */
+    /**
+     * Reaktion auf die Nachricht [target]. null nimmt sie zurück. Erscheint nie als eigene Nachricht.
+     * [picture] macht daraus das Profilbild des Absenders. Versionen ohne Profilbild übergehen so eine
+     * Reaktion ohne Ziel still, einen eigenen Inhaltstyp würden sie als unlesbare Nachricht anzeigen.
+     */
     @Serializable
     @SerialName("reaction")
-    data class Reaction(val target: String, val emoji: String?) : Content {
+    data class Reaction(val target: String, val emoji: String?, val picture: Picture? = null) : Content {
         override val expiresAfter: Int? get() = null
     }
+
+    /** Ohne [jpeg] hat der Absender sein Bild entfernt. */
+    @Serializable
+    class Picture(val jpeg: Bytes? = null)
 
     /** Stellt selbstlöschende Nachrichten für beide Seiten ein. null schaltet sie aus. */
     @Serializable

@@ -71,6 +71,14 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     abstract fun putOutbox(item: OutboxItem)
     abstract fun removeOutbox(messageId: String)
 
+    // --- Profilbilder ---
+
+    /** Auch das eigene, unter dem eigenen Namen. */
+    abstract fun picture(username: String): ByteArray?
+    /** null entfernt es. */
+    abstract fun savePicture(username: String, jpeg: ByteArray?)
+    abstract fun contacts(): List<Contact>
+
     // --- Gruppen ---
 
     abstract fun group(id: String): Group?
