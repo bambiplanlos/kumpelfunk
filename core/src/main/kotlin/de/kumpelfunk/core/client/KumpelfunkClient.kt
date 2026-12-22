@@ -65,8 +65,8 @@ private class Reconnect : Exception()
 
 private class InFlight(val account: String, val chat: String)
 
-/** Das Bild ist auf dem Server abgelaufen oder beschädigt. */
-class ImageUnavailableException : Exception("image unavailable")
+/** Bild oder Sprachnachricht ist auf dem Server abgelaufen oder beschädigt. */
+class AttachmentUnavailableException : Exception("attachment unavailable")
 
 /**
  * Sendet und empfängt zuverlässig: Alles wird zuerst gespeichert, dann verschickt, und erst nach
@@ -231,6 +231,36 @@ class KumpelfunkClient(
         for (message in messages) images.delete(imageName(message.chat, message.outgoing, message.id))
     }
 
+    /** Ab jetzt läuft bei selbstlöschenden Nachrichten die Zeit. */
+    fun markRead(chat: String) = store.transaction {
+        for (message in store.messages(chat)) if (!message.read) store.saveMessage(startExpiry(message.copy(read = true)))
+    }
+
+    /** Gilt für neue Nachrichten in beide Richtungen. Das Gegenüber erfährt davon. */
+    fun setTimer(username: String, seconds: Int?) {
+        require(seconds == null || seconds > 0) { "invalid timer" }
+        requireNotBlocked(username)
+        store.transaction {
+            val contact = store.contact(username) ?: Contact(username)
+            if (contact.timer == seconds) return@transaction
+            store.saveContact(contact.copy(timer = seconds))
+            enqueue(username, Content.Timer(seconds))
+        }
+    }
+
+    fun deleteExpired() {
+        val messages = store.transaction { store.expired(clock.millis()).onEach(store::deleteMessage) }
+        for (message in messages) images.delete(imageName(message.chat, message.outgoing, message.id))
+    }
+
+    private fun startExpiry(message: StoredMessage): StoredMessage {
+        // Die Angabe kommt vom Absender und kann Unsinn sein.
+        val seconds = message.content?.expiresAfter?.takeIf { it > 0 } ?: return message
+        return if (message.expiresAt != null) message else message.copy(expiresAt = clock.millis() + seconds * 1000L)
+    }
+
+    private fun timer(username: String) = store.contact(username)?.timer
+
     // --- Konto ---
 
     /** Erst der Server, dann das Handy: Scheitert der Server, bleibt alles, wie es war. */
@@ -256,16 +286,27 @@ class KumpelfunkClient(
     suspend fun sendText(to: String, text: String): String {
         require(text.isNotBlank() && text.length <= MAX_TEXT) { "invalid text length" }
         requireNotBlocked(to)
-        return enqueue(to, Content.Text(text))
+        return enqueue(to, Content.Text(text, timer(to)))
     }
 
     suspend fun sendImage(to: String, jpeg: ByteArray, width: Int, height: Int): String {
-        if (jpeg.size > MAX_IMAGE) throw ImageTooLargeException()
+        if (jpeg.size > MAX_ATTACHMENT) throw ImageTooLargeException()
+        val image = Content.Image(NOT_UPLOADED, ByteArray(0), ByteArray(0), jpeg.size, width, height, timer(to))
+        return sendAttachment(to, jpeg, image)
+    }
+
+    suspend fun sendVoice(to: String, audio: ByteArray, durationMillis: Int): String {
+        require(audio.isNotEmpty() && audio.size <= MAX_ATTACHMENT && durationMillis > 0) { "invalid recording" }
+        val voice = Content.Voice(NOT_UPLOADED, ByteArray(0), ByteArray(0), audio.size, durationMillis, timer(to))
+        return sendAttachment(to, audio, voice)
+    }
+
+    /** Hochgeladen wird erst beim Senden, deshalb fehlt in [content] die Kennung noch. */
+    private fun sendAttachment(to: String, data: ByteArray, content: Content.Attachment): String {
         requireNotBlocked(to)
         val id = UUID.randomUUID().toString()
-        images.write(imageName(to, true, id), jpeg)
-        // Hochgeladen wird erst beim Senden, deshalb fehlt die Kennung noch.
-        return enqueue(to, Content.Image(NOT_UPLOADED, ByteArray(0), ByteArray(0), jpeg.size, width, height), id)
+        images.write(imageName(to, true, id), data)
+        return enqueue(to, content, id)
     }
 
     private fun requireNotBlocked(username: String) =
@@ -276,56 +317,55 @@ class KumpelfunkClient(
         store.transaction {
             val message = store.outgoing(messageId) ?: return@transaction
             if (message.state != MessageState.NOT_DELIVERED) return@transaction
-            store.saveMessage(message.copy(content = message.content?.let(::withoutUpload), state = MessageState.WAITING))
+            store.saveMessage(
+                message.copy(content = message.content?.let(::withoutUpload), state = MessageState.WAITING, expiresAt = null),
+            )
             store.putOutbox(OutboxItem(message.id, message.chat, null))
         }
         outboxWake.trySend(Unit)
     }
 
-    /** Ein früher hochgeladenes Bild kann abgelaufen sein, also wird es beim Senden neu hochgeladen. */
+    /** Eine früher hochgeladene Datei kann abgelaufen sein, also wird sie beim Senden neu hochgeladen. */
     private fun withoutUpload(content: Content): Content =
-        if (content is Content.Image) {
-            Content.Image(NOT_UPLOADED, ByteArray(0), ByteArray(0), content.size, content.width, content.height)
-        } else content
+        if (content is Content.Attachment) content.withBlob(NOT_UPLOADED, ByteArray(0), ByteArray(0)) else content
 
-    /** Lädt das Bild einmalig vom Server und danach nur noch vom Gerät. */
-    suspend fun loadImage(message: StoredMessage): ByteArray {
+    /** Lädt Bild oder Sprachnachricht einmalig vom Server und danach nur noch vom Gerät. */
+    suspend fun loadAttachment(message: StoredMessage): ByteArray {
         val name = imageName(message.chat, message.outgoing, message.id)
         images.read(name)?.let { return it }
-        // Nur ein Abruf zur Zeit: Der erste löscht das Bild vom Server, der zweite fände nichts mehr.
+        // Nur ein Abruf zur Zeit: Der erste löscht die Datei vom Server, der zweite fände nichts mehr.
         return imageLoading.withLock { images.read(name) ?: download(message, name) }
     }
 
     private suspend fun download(message: StoredMessage, name: String): ByteArray {
-        val content = message.content as? Content.Image
-        if (message.outgoing || content == null || !BLOB_ID.matches(content.blobId)) throw ImageUnavailableException()
+        val content = message.content as? Content.Attachment
+        if (message.outgoing || content == null || !BLOB_ID.matches(content.blobId)) throw AttachmentUnavailableException()
         val data = try {
             authorized { api.downloadBlob(content.blobId) }
         } catch (e: ApiRejected) {
-            if (e.status == 404) throw ImageUnavailableException() else throw e
+            if (e.status == 404) throw AttachmentUnavailableException() else throw e
         }
-        if (!sha256(data).contentEquals(content.sha256)) throw ImageUnavailableException()
-        val jpeg = try {
+        if (!sha256(data).contentEquals(content.sha256)) throw AttachmentUnavailableException()
+        val plain = try {
             BlobCipher.decrypt(content.key, data)
         } catch (_: UndecryptableException) {
-            throw ImageUnavailableException()
+            throw AttachmentUnavailableException()
         }
-        images.write(name, jpeg)
+        images.write(name, plain)
         try {
             api.deleteBlob(content.blobId)
         } catch (_: ApiRejected) {
         } catch (_: IOException) {
             // Der Server löscht es spätestens nach 30 Tagen selbst.
         }
-        return jpeg
+        return plain
     }
 
-    private suspend fun upload(message: StoredMessage, image: Content.Image) {
-        val jpeg = images.read(imageName(message.chat, true, message.id)) ?: throw ImageUnavailableException()
-        val (key, data) = BlobCipher.encrypt(jpeg)
+    private suspend fun upload(message: StoredMessage, content: Content.Attachment) {
+        val plain = images.read(imageName(message.chat, true, message.id)) ?: throw AttachmentUnavailableException()
+        val (key, data) = BlobCipher.encrypt(plain)
         val blobId = authorized { api.uploadBlob(data) }
-        val uploaded = Content.Image(blobId, key, sha256(data), image.size, image.width, image.height)
-        store.saveMessage(message.copy(content = uploaded))
+        store.saveMessage(message.copy(content = content.withBlob(blobId, key, sha256(data))))
     }
 
     private fun sha256(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data)
@@ -365,7 +405,7 @@ class KumpelfunkClient(
             if (store.contact(item.chat)?.pendingIdentityKey != null) throw IdentityChangedException(item.chat)
             ensureSession(item.chat)
             val message = outgoing(item)
-            if (message.content is Content.Image && message.content.blobId == NOT_UPLOADED) upload(message, message.content)
+            if (message.content is Content.Attachment && message.content.blobId == NOT_UPLOADED) upload(message, message.content)
             return store.transaction {
                 val ciphertext = item.ciphertext ?: run {
                     crypto.encrypt(item.chat, outgoing(item).content!!.encode())
@@ -376,7 +416,7 @@ class KumpelfunkClient(
             }
         } catch (_: IdentityChangedException) {
             block(item.chat)
-        } catch (_: ImageUnavailableException) {
+        } catch (_: AttachmentUnavailableException) {
             fail(item.messageId)
         } catch (_: InvalidBundleException) {
             // Das Konto des Empfängers ist defekt. Das darf andere Chats nicht aufhalten.
@@ -428,6 +468,7 @@ class KumpelfunkClient(
 
     private fun finish(id: String, state: MessageState) = store.transaction {
         store.setState(id, state)
+        if (state != MessageState.NOT_DELIVERED) store.outgoing(id)?.let { store.saveMessage(startExpiry(it)) }
         store.removeOutbox(id)
     }
 
@@ -623,11 +664,11 @@ class KumpelfunkClient(
             } else {
                 val message = receive(frame)
                 api.send(ClientFrame.Ack(frame.from, frame.id))
-                if (message?.content is Content.Image) {
+                if (message?.content is Content.Attachment) {
                     launch {
                         try {
-                            work { loadImage(message) }
-                        } catch (_: ImageUnavailableException) {
+                            work { loadAttachment(message) }
+                        } catch (_: AttachmentUnavailableException) {
                         } catch (_: ApiRejected) {
                         } catch (_: IOException) {
                             // Wird beim Ansehen erneut versucht.
@@ -707,6 +748,9 @@ class KumpelfunkClient(
                 if (contact.accountId == null && contact.pendingIdentityKey == null) {
                     store.saveContact(contact.copy(accountId = frame.fromAccountId))
                 }
+                if (content is Content.Timer) {
+                    store.saveContact(store.contact(frame.from)!!.copy(timer = content.seconds?.takeIf { it > 0 }))
+                }
                 save(frame, content, MessageState.RECEIVED)
             }
         } catch (_: UndecryptableException) {
@@ -723,7 +767,7 @@ class KumpelfunkClient(
 
     private companion object {
         const val MAX_TEXT = 10_000
-        const val MAX_IMAGE = 10 * 1024 * 1024
+        const val MAX_ATTACHMENT = 10 * 1024 * 1024
         const val NOT_UPLOADED = ""
         val BLOB_ID = Regex("[A-Za-z0-9_-]{43}")
         const val ONE_TIME_KEYS = 100

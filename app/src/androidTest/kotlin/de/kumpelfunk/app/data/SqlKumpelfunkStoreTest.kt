@@ -14,6 +14,7 @@ import de.kumpelfunk.core.wire.KeyBundle
 import de.kumpelfunk.core.wire.KeyUpload
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import org.junit.After
 import org.junit.Before
 import org.junit.Test
@@ -76,6 +77,41 @@ class SqlKumpelfunkStoreTest {
             assertEquals(listOf("2", "4"), store.outbox().map { it.messageId })
             assertContentEquals(byteArrayOf(9), store.outbox()[0].ciphertext!!.body)
             assertNull(store.outbox()[1].ciphertext)
+        }
+    }
+
+    @Test
+    fun datenbankAusVersion11BehaeltAllesUndKannLoeschen() {
+        System.loadLibrary("sqlcipher")
+        val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
+        SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
+            for (sql in listOf(
+                "CREATE TABLE key_values (kind TEXT, name TEXT, value BLOB NOT NULL, PRIMARY KEY (kind, name))",
+                """CREATE TABLE contacts (username TEXT PRIMARY KEY, account_id TEXT, identity_key BLOB,
+                    verified INTEGER NOT NULL, pending_identity_key BLOB, blocked INTEGER NOT NULL)""",
+                """CREATE TABLE messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL,
+                    chat TEXT NOT NULL, outgoing INTEGER NOT NULL, content BLOB, state TEXT NOT NULL,
+                    time INTEGER NOT NULL, read INTEGER NOT NULL, UNIQUE (chat, outgoing, id))""",
+                """CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE,
+                    chat TEXT NOT NULL, type INTEGER, body BLOB)""",
+                "INSERT INTO contacts VALUES ('bob', 'acc', x'01', 1, NULL, 0)",
+                "INSERT INTO messages VALUES (1, '1', 'bob', 0, CAST('{\"t\":\"text\",\"text\":\"alt\"}' AS BLOB), 'RECEIVED', 5, 1)",
+                "PRAGMA user_version = 1",
+            )) db.execSQL(sql)
+        }
+        repeat(2) {
+            open().use { store ->
+                assertTrue(store.contact("bob")!!.verified)
+                assertNull(store.contact("bob")!!.timer)
+                assertEquals(Content.Text("alt"), store.messages("bob").first().content)
+                store.saveMessage(text("2", "neu").copy(expiresAt = 100))
+            }
+        }
+        open().use { store ->
+            assertTrue(store.expired(99).isEmpty())
+            assertEquals(listOf("2"), store.expired(100).map { it.id })
+            store.expired(100).forEach(store::deleteMessage)
+            assertEquals(listOf("1"), store.messages("bob").map { it.id })
         }
     }
 
@@ -180,7 +216,7 @@ class SqlKumpelfunkStoreTest {
         assertTrue(chats[1].verified)
         assertNull(chats[2].last)
 
-        store.markRead("bob")
+        for (message in store.messages("bob")) store.saveMessage(message.copy(read = true))
         chats = store.observeChats().first { it[1].unread == 0 }
         assertNotNull(chats)
         assertEquals(2, store.observeMessages("bob").first().size)

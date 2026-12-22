@@ -22,6 +22,24 @@ class ContentTest {
     }
 
     @Test
+    fun sprachnachrichtUeberstehtHinUndZurueck() {
+        val voice = Content.Voice("blob", ByteArray(32) { 1 }, ByteArray(32) { 2 }, 1000, 4_200)
+        val back = Content.decode(voice.encode()) as Content.Voice
+        assertContentEquals(voice.key, back.key)
+        assertContentEquals(voice.sha256, back.sha256)
+        assertEquals(listOf<Any>("blob", 1000, 4_200), listOf(back.blobId, back.size, back.durationMillis))
+    }
+
+    @Test
+    fun ablaufzeitUeberstehtHinUndZurueckUndFehltSonst() {
+        assertEquals(60, Content.decode(Content.Text("a", 60).encode()).expiresAfter)
+        assertEquals("""{"t":"text","text":"a"}""", Content.Text("a").encode().decodeToString())
+        for (timer in listOf(Content.Timer(60), Content.Timer(null))) assertEquals(timer, Content.decode(timer.encode()))
+        val image = Content.Image("b", ByteArray(1), ByteArray(1), 1, 1, 1, 60)
+        assertEquals(60, image.withBlob("c", ByteArray(1), ByteArray(1)).expiresAfter)
+    }
+
+    @Test
     fun unbekannterTypErgibtUnknown() {
         assertEquals(Content.Unknown, Content.decode("""{"t":"umfrage","frage":"?"}""".toByteArray()))
     }

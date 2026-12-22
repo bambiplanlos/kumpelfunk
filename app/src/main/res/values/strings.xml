@@ -26,6 +26,7 @@
     <string name="chats_empty_text">Tippe oben auf +, um jemanden hinzuzufügen.</string>
     <string name="chats_no_messages">Noch keine Nachrichten</string>
     <string name="chats_photo">Foto</string>
+    <string name="chats_voice">Sprachnachricht</string>
     <string name="push_blocked_title">Dieses Handy lässt sich nicht wecken</string>
     <string name="push_blocked_text">Ist die App geschlossen, sieht sie nur etwa alle 15 Minuten nach neuen Nachrichten. Meist sperrt ein Werbefilter wie NextDNS, AdGuard oder Pi-hole den Weckdienst. Erlaube dort diese Adresse: firebaseinstallations.googleapis.com</string>
     <string name="push_blocked_retry">Erneut versuchen</string>
@@ -99,9 +100,22 @@
     <string name="blocked_info">Du hast %1$s blockiert.</string>
     <string name="report">Kontakt melden</string>
     <string name="report_no_mail">Auf diesem Handy gibt es keine E-Mail-App. Schreib bitte an %1$s.</string>
+    <string name="timer_title">Selbstlöschende Nachrichten</string>
+    <string name="timer_button">Selbstlöschende Nachrichten: %1$s</string>
+    <string name="timer_explain">Gilt für neue Nachrichten von euch beiden. Bei dir läuft die Zeit ab dem Senden, beim Empfänger ab dem Lesen. Screenshots und Kopien verhindert das nicht. Beide brauchen mindestens Version 1.2.</string>
+    <string name="timer_off">Aus</string>
+    <string name="timer_day">1 Tag</string>
+    <string name="timer_week">1 Woche</string>
+    <string name="timer_weeks">%1$d Wochen</string>
+    <string name="timer_days">%1$d Tage</string>
+    <string name="timer_active">Selbstlöschend: %1$s</string>
+    <string name="timer_notice_own">Du hast selbstlöschende Nachrichten eingeschaltet: %1$s</string>
+    <string name="timer_notice_own_off">Du hast selbstlöschende Nachrichten ausgeschaltet.</string>
+    <string name="timer_notice">%1$s hat selbstlöschende Nachrichten eingeschaltet: %2$s</string>
+    <string name="timer_notice_off">%1$s hat selbstlöschende Nachrichten ausgeschaltet.</string>
     <string name="delete_chat">Chat löschen</string>
     <string name="delete_chat_question">Chat mit %1$s löschen?</string>
-    <string name="delete_chat_explain">Alle Nachrichten und Bilder dieses Chats verschwinden von deinem Handy. Bei deinem Gegenüber bleiben sie.</string>
+    <string name="delete_chat_explain">Alle Nachrichten, Bilder und Sprachnachrichten dieses Chats verschwinden von deinem Handy. Bei deinem Gegenüber bleiben sie.</string>
     <string name="delete_account">Konto löschen</string>
     <string name="delete_account_question">Konto wirklich löschen?</string>
     <string name="delete_account_explain">Dein Konto, alle Chats, Bilder und Kontakte werden endgültig gelöscht. Schon zugestellte Nachrichten bleiben bei deinen Kontakten. Tippe zur Bestätigung deinen Namen ein: %1$s</string>
@@ -118,6 +132,20 @@
     <string name="error_invalid_image">Dieses Bild kann nicht gelesen werden.</string>
     <string name="error_image_too_large">Dieses Bild ist zu groß (höchstens 10 MB).</string>
     <string name="close">Schließen</string>
+
+    <string name="voice_record">Sprachnachricht aufnehmen</string>
+    <string name="voice_recording">Aufnahme läuft %1$s</string>
+    <string name="voice_ready">Aufnahme %1$s</string>
+    <string name="voice_stop">Aufnahme anhalten</string>
+    <string name="voice_discard">Aufnahme verwerfen</string>
+    <string name="voice_play">Abspielen</string>
+    <string name="voice_pause">Anhalten</string>
+    <string name="voice_permission">Kumpelfunk darf das Mikrofon nicht benutzen. Du kannst es in den Android-Einstellungen erlauben.</string>
+    <string name="voice_no_microphone">Das Mikrofon ist gerade nicht verfügbar.</string>
+    <string name="voice_too_short">Die Aufnahme war zu kurz.</string>
+    <string name="voice_unavailable">Diese Sprachnachricht ist nicht mehr verfügbar.</string>
+    <string name="voice_broken">Diese Sprachnachricht kann nicht abgespielt werden.</string>
+    <string name="voice_retry">Nicht geladen. Zum Wiederholen noch einmal abspielen.</string>
 
     <string name="message_hint">Nachricht</string>
     <string name="message_send">Senden</string>

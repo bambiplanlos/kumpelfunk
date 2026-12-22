@@ -11,8 +11,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MessageState
+import de.kumpelfunk.core.store.StoredMessage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
@@ -70,6 +72,38 @@ class ContactScreenTest {
         compose.onNodeWithText("Blockierung aufheben").performClick()
         compose.waitUntil(WAIT) { !blocked() }
         compose.await("Nachricht")
+    }
+
+    @Test
+    fun selbstloeschendEinUndAusschalten() {
+        openContact()
+        press("Selbstlöschende Nachrichten: Aus")
+        compose.onNodeWithText("1 Woche").performClick()
+        compose.await("Selbstlöschende Nachrichten: 1 Woche")
+        assertEquals(604_800, container.store.contact("bob")!!.timer)
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.await("Du hast selbstlöschende Nachrichten eingeschaltet: 1 Woche")
+        compose.await("Selbstlöschend: 1 Woche")
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Selbstlöschende Nachrichten: 1 Woche")
+        press("Selbstlöschende Nachrichten: 1 Woche")
+        compose.onNodeWithText("Aus").performClick()
+        compose.await("Selbstlöschende Nachrichten: Aus")
+        assertNull(container.store.contact("bob")!!.timer)
+    }
+
+    @Test
+    fun geleseneNachrichtVerschwindetVonSelbst() {
+        container.store.saveContact(Contact("bob", timer = 2))
+        container.store.saveMessage(
+            StoredMessage("1", "bob", false, Content.Text("gleich weg", 2), MessageState.RECEIVED, 1, false),
+        )
+        screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
+        compose.await("bob")
+        compose.onNodeWithText("bob").performClick()
+        compose.await("gleich weg")
+        compose.waitUntil(10_000) { compose.count("gleich weg") == 0 }
+        assertTrue(container.store.messages("bob").isEmpty())
     }
 
     @Test

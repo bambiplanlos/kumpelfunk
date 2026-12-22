@@ -32,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -137,6 +138,8 @@ fun VerifiedIcon() {
 private fun previewText(message: StoredMessage?): String = when (val content = message?.content) {
     is Content.Text -> content.text
     is Content.Image -> stringResource(R.string.chats_photo)
+    is Content.Voice -> stringResource(R.string.chats_voice)
+    is Content.Timer -> timerNotice(LocalContext.current, message.chat, message.outgoing, content.seconds)
     Content.Unknown -> stringResource(R.string.message_unknown)
     null -> stringResource(if (message == null) R.string.chats_no_messages else R.string.message_undecryptable)
 }

@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.ui.MainActivity
+import de.kumpelfunk.app.ui.timerNotice
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.StoredMessage
 
@@ -70,6 +71,8 @@ class Notifier(
     private fun text(message: StoredMessage): String = when (val content = message.content) {
         is Content.Text -> content.text.take(MAX_TEXT)
         is Content.Image -> context.getString(R.string.chats_photo)
+        is Content.Voice -> context.getString(R.string.chats_voice)
+        is Content.Timer -> timerNotice(context, message.chat, message.outgoing, content.seconds)
         Content.Unknown -> context.getString(R.string.message_unknown)
         null -> context.getString(R.string.message_undecryptable)
     }

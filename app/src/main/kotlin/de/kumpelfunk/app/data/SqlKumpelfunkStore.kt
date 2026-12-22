@@ -11,6 +11,7 @@ import de.kumpelfunk.core.store.StoredMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -31,7 +32,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         db = SQLiteDatabase.openOrCreateDatabase(file, raw.toByteArray(), null, null, null)
         try {
             db.rawQuery("PRAGMA secure_delete = ON").use { it.moveToFirst() }
-            for (sql in SCHEMA) db.execSQL(sql)
+            transaction { migrate() }
         } catch (e: Exception) {
             db.close()
             throw e
@@ -39,6 +40,14 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     }
 
     override fun close() = db.close()
+
+    /** Jede Version baut auf der vorigen auf, auch bei einer neuen Datenbank. */
+    private fun migrate() {
+        val version = query("PRAGMA user_version") { it.getInt(0) }.single()
+        if (version < 1) for (sql in VERSION_1) db.execSQL(sql)
+        if (version < 2) for (sql in VERSION_2) db.execSQL(sql)
+        if (version < 2) db.execSQL("PRAGMA user_version = 2")
+    }
 
     override fun <T> transaction(block: () -> T): T {
         db.beginTransaction()
@@ -99,27 +108,32 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     override fun saveContact(contact: Contact) {
         execute(
-            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?)",
             contact.username, contact.accountId, contact.identityKey, contact.verified, contact.pendingIdentityKey,
-            contact.blocked,
+            contact.blocked, contact.timer,
         )
     }
 
-    private fun readContact(row: Cursor) =
-        Contact(row.getString(0), row.getString(1), row.getBlob(2), row.getInt(3) == 1, row.getBlob(4), row.getInt(5) == 1)
+    private fun readContact(row: Cursor) = Contact(
+        row.getString(0), row.getString(1), row.getBlob(2), row.getInt(3) == 1, row.getBlob(4), row.getInt(5) == 1,
+        if (row.isNull(6)) null else row.getInt(6),
+    )
 
     // --- Nachrichten ---
 
     override fun saveMessage(message: StoredMessage) = transaction {
         val content = message.content?.encode()
         val changed = execute(
-            "UPDATE messages SET content = ?, state = ?, time = ?, read = ? WHERE chat = ? AND outgoing = ? AND id = ?",
-            content, message.state.name, message.timestamp, message.read, message.chat, message.outgoing, message.id,
+            """UPDATE messages SET content = ?, state = ?, time = ?, read = ?, expires_at = ?
+                WHERE chat = ? AND outgoing = ? AND id = ?""",
+            content, message.state.name, message.timestamp, message.read, message.expiresAt,
+            message.chat, message.outgoing, message.id,
         )
         if (changed == 0) {
             execute(
-                "INSERT INTO messages ($MESSAGE) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO messages ($MESSAGE) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 message.id, message.chat, message.outgoing, content, message.state.name, message.timestamp, message.read,
+                message.expiresAt,
             )
         }
     }
@@ -137,13 +151,10 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     override fun outgoing(id: String): StoredMessage? =
         query("SELECT $MESSAGE FROM messages WHERE outgoing = 1 AND id = ?", id, read = ::readMessage).singleOrNull()
 
-    fun markRead(chat: String) {
-        execute("UPDATE messages SET read = 1 WHERE chat = ? AND read = 0", chat)
-    }
-
     private fun readMessage(row: Cursor) = StoredMessage(
         row.getString(0), row.getString(1), row.getInt(2) == 1, row.getBlob(3)?.let(Content::decode),
         MessageState.valueOf(row.getString(4)), row.getLong(5), row.getInt(6) == 1,
+        if (row.isNull(7)) null else row.getLong(7),
     )
 
     override fun deleteMessages(chat: String) = transaction {
@@ -151,6 +162,15 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         execute("DELETE FROM messages WHERE chat = ?", chat)
         Unit
     }
+
+    override fun deleteMessage(message: StoredMessage) {
+        execute(
+            "DELETE FROM messages WHERE chat = ? AND outgoing = ? AND id = ?", message.chat, message.outgoing, message.id,
+        )
+    }
+
+    override fun expired(now: Long): List<StoredMessage> =
+        query("SELECT $MESSAGE FROM messages WHERE expires_at <= CAST(? AS INTEGER)", now.toString(), read = ::readMessage)
 
     override fun wipe() = transaction {
         for (table in listOf("outbox", "messages", "contacts", "key_values")) execute("DELETE FROM $table")
@@ -187,6 +207,12 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     fun observeAccount(): Flow<String?> = changes.map { username() }.flowOn(Dispatchers.IO)
 
+    /** Wann als Nächstes eine Nachricht zu löschen ist. */
+    fun observeNextExpiry(): Flow<Long?> = changes.map { nextExpiry() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    private fun nextExpiry(): Long? =
+        query("SELECT min(expires_at) FROM messages") { if (it.isNull(0)) null else it.getLong(0) }.single()
+
     private fun chats(): List<ChatPreview> {
         val last = query(
             "SELECT $MESSAGE FROM messages WHERE seq IN (SELECT max(seq) FROM messages GROUP BY chat)", read = ::readMessage,
@@ -200,9 +226,9 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     }
 
     private companion object {
-        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked"
-        const val MESSAGE = "id, chat, outgoing, content, state, time, read"
-        val SCHEMA = listOf(
+        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer"
+        const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at"
+        val VERSION_1 = listOf(
             "CREATE TABLE IF NOT EXISTS key_values (kind TEXT, name TEXT, value BLOB NOT NULL, PRIMARY KEY (kind, name))",
             """CREATE TABLE IF NOT EXISTS contacts (username TEXT PRIMARY KEY, account_id TEXT, identity_key BLOB,
                 verified INTEGER NOT NULL, pending_identity_key BLOB, blocked INTEGER NOT NULL)""",
@@ -212,7 +238,11 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
             "CREATE INDEX IF NOT EXISTS messages_outgoing ON messages (id) WHERE outgoing = 1",
             """CREATE TABLE IF NOT EXISTS outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, message_id TEXT NOT NULL UNIQUE,
                 chat TEXT NOT NULL, type INTEGER, body BLOB)""",
-            "PRAGMA user_version = 1",
+        )
+        val VERSION_2 = listOf(
+            "ALTER TABLE contacts ADD COLUMN timer INTEGER",
+            "ALTER TABLE messages ADD COLUMN expires_at INTEGER",
+            "CREATE INDEX messages_expiry ON messages (expires_at) WHERE expires_at IS NOT NULL",
         )
     }
 }

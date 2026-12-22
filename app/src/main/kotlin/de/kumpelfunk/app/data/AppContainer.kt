@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import androidx.core.content.ContextCompat
+import de.kumpelfunk.app.service.ExpiryWorker
 import de.kumpelfunk.app.service.FetchWorker
 import de.kumpelfunk.app.service.Notifier
 import de.kumpelfunk.core.client.ConnectionState
@@ -23,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -77,6 +79,17 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
                 }
             }
         }
+        scope.launch {
+            store.observeNextExpiry().collectLatest { next ->
+                if (next == null) return@collectLatest
+                ExpiryWorker.schedule(appContext, next - System.currentTimeMillis())
+                // In kurzen Schritten, denn im Tiefschlaf des Handys bleibt delay() stehen.
+                while (next > System.currentTimeMillis()) {
+                    delay((next - System.currentTimeMillis()).coerceIn(1, 60_000))
+                }
+                client.deleteExpired()
+            }
+        }
         val unlocked = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) { scope.launch { notifier.refresh(::unread) } }
         }
@@ -88,7 +101,7 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
     private fun unread(chat: String) = store.messages(chat).filter { !it.outgoing && !it.read }
 
     fun markRead(chat: String) {
-        store.markRead(chat)
+        client.markRead(chat)
         notifier.update(chat, emptyList())
     }
 
@@ -172,6 +185,7 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
         leaving?.cancel()
         leaving = scope.launch {
             if (visible) {
+                client.deleteExpired()
                 watchNetwork(true)
                 return@launch connect()
             }

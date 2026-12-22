@@ -53,11 +53,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.kumpelfunk.app.R
+import de.kumpelfunk.app.audio.RecorderViewModel
+import de.kumpelfunk.app.audio.VoicePlayer
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.images.ImagePreparer
 import de.kumpelfunk.core.content.Content
@@ -90,6 +93,10 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
         }
     }
 
+    val recorder = recorderFor(username)
+    val recording by recorder.state.collectAsStateWithLifecycle()
+    val player = viewModel<VoicePlayer>()
+
     var visible by remember { mutableStateOf(false) }
     LifecycleResumeEffect(Unit) {
         visible = true
@@ -97,6 +104,8 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
         onPauseOrDispose {
             visible = false
             container.visibleChat = null
+            recorder.stop()
+            player.pause()
         }
     }
     LaunchedEffect(visible, messages) {
@@ -107,7 +116,15 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
         TopAppBar(
             title = {
                 Row(Modifier.clickable(onClick = onContact), verticalAlignment = Alignment.CenterVertically) {
-                    Text(username)
+                    Column {
+                        Text(username)
+                        contact?.timer?.let {
+                            Text(
+                                stringResource(R.string.timer_active, timerLabel(LocalContext.current, it)),
+                                style = MaterialTheme.typography.labelSmall,
+                            )
+                        }
+                    }
                     if (contact?.verified == true) VerifiedIcon()
                 }
             },
@@ -122,7 +139,10 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                 reverseLayout = true,
                 verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.Bottom),
             ) {
-                items(messages.asReversed(), key = { "${it.outgoing}${it.id}" }) { MessageBubble(container, it) }
+                items(messages.asReversed(), key = { "${it.outgoing}${it.id}" }) {
+                    val content = it.content
+                    if (content is Content.Timer) TimerNotice(container, it, content) else MessageBubble(container, player, it)
+                }
             }
             if (contact?.blocked == true) {
                 BlockedBar(container, username)
@@ -131,10 +151,19 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
             imageState.error?.let {
                 Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
             }
+            (recording as? RecorderViewModel.State.Idle)?.error?.let {
+                Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
+            }
+            if (recording !is RecorderViewModel.State.Idle) {
+                RecordingBar(recorder, recording) {
+                    recorder.send { container.client.sendVoice(username, it.audio, it.durationMillis) }
+                }
+                return@Column
+            }
             val pick = {
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
-            MessageInput(onPickImage = pick, imageBusy = imageState.busy, onSend = { text ->
+            MessageInput(recorder, onPickImage = pick, imageBusy = imageState.busy, onSend = { text ->
                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.sendText(username, text) }
             })
         }
@@ -155,7 +184,7 @@ private fun BlockedBar(container: AppContainer, username: String) {
 }
 
 @Composable
-private fun MessageInput(onPickImage: () -> Unit, imageBusy: Boolean, onSend: (String) -> Unit) {
+private fun MessageInput(recorder: RecorderViewModel, onPickImage: () -> Unit, imageBusy: Boolean, onSend: (String) -> Unit) {
     var text by rememberSaveable { mutableStateOf("") }
     val tooLong = text.length > MAX_TEXT
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
@@ -177,7 +206,8 @@ private fun MessageInput(onPickImage: () -> Unit, imageBusy: Boolean, onSend: (S
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
             )
             Spacer(Modifier.width(8.dp))
-            FilledIconButton({ onSend(text); text = "" }, enabled = text.isNotBlank() && !tooLong) {
+            if (text.isEmpty()) MicrophoneButton(recorder)
+            else FilledIconButton({ onSend(text); text = "" }, enabled = text.isNotBlank() && !tooLong) {
                 Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.message_send))
             }
         }
@@ -185,7 +215,7 @@ private fun MessageInput(onPickImage: () -> Unit, imageBusy: Boolean, onSend: (S
 }
 
 @Composable
-private fun MessageBubble(container: AppContainer, message: StoredMessage) {
+private fun MessageBubble(container: AppContainer, player: VoicePlayer, message: StoredMessage) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     Box(
@@ -197,7 +227,7 @@ private fun MessageBubble(container: AppContainer, message: StoredMessage) {
                 .background(if (message.outgoing) colors.primaryContainer else colors.surfaceVariant)
                 .padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
-            MessageContent(container, message)
+            MessageContent(container, player, message)
             Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(timeText(message.timestamp), style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
                 StateSign(message.state, onResend = {
@@ -209,10 +239,28 @@ private fun MessageBubble(container: AppContainer, message: StoredMessage) {
 }
 
 @Composable
-private fun MessageContent(container: AppContainer, message: StoredMessage) {
+private fun TimerNotice(container: AppContainer, message: StoredMessage, content: Content.Timer) {
+    val scope = rememberCoroutineScope()
+    Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            timerNotice(LocalContext.current, message.chat, message.outgoing, content.seconds),
+            style = MaterialTheme.typography.bodySmall, textAlign = TextAlign.Center,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        StateSign(message.state, onResend = {
+            scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
+        })
+    }
+}
+
+@Composable
+private fun MessageContent(container: AppContainer, player: VoicePlayer, message: StoredMessage) {
     when (val content = message.content) {
         is Content.Text -> SelectionContainer { Text(content.text) }
         is Content.Image -> ChatImage(container, message, content)
+        is Content.Voice -> VoiceMessage(container, player, message, content)
+        // Steht als Hinweis ohne Sprechblase im Chat.
+        is Content.Timer -> Unit
         Content.Unknown -> Text(stringResource(R.string.message_unknown), fontStyle = FontStyle.Italic)
         null -> Text(stringResource(R.string.message_undecryptable), fontStyle = FontStyle.Italic)
     }

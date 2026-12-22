@@ -26,7 +26,11 @@ val firebase: Map<String, String> = File(local.getProperty("kumpelfunk.firebase"
 }.orEmpty()
 val signing = properties(File(local.getProperty("kumpelfunk.signing", "fehlt")))
 
+// -Pr8Tests: Gerätetests gegen den verkleinerten Prüf-Build statt gegen die Entwicklungsversion.
+val r8Tests = providers.gradleProperty("r8Tests").isPresent
+
 android {
+    if (r8Tests) testBuildType = "r8"
     namespace = "de.kumpelfunk.app"
     compileSdk = 36
     // Nur zum Verkleinern der mitgelieferten Bibliotheken (llvm-strip).
@@ -35,8 +39,8 @@ android {
         applicationId = "de.kumpelfunk.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 10
-        versionName = "1.1"
+        versionCode = 11
+        versionName = "1.2"
         for (name in listOf("FIREBASE_PROJECT", "FIREBASE_SENDER", "FIREBASE_APP", "FIREBASE_KEY")) {
             buildConfigField("String", name, "\"${firebase[name].orEmpty()}\"")
         }
@@ -57,6 +61,19 @@ android {
             // x86_64 brauchen Chromebooks und die Prüfgeräte von Google.
             ndk { abiFilters += setOf("arm64-v8a", "armeabi-v7a", "x86_64") }
             signingConfig = signingConfigs.findByName("release")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+        // Wie die Store-Version, aber neben ihr installierbar und mit einem Testserver auf dem PC (adb reverse).
+        create("r8") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            applicationIdSuffix = ".r8"
+            signingConfig = signingConfigs.getByName("debug")
+            ndk { abiFilters.clear(); abiFilters += "arm64-v8a" }
+            buildConfigField("String", "DEFAULT_SERVER", "\"http://127.0.0.1:8080\"")
+            if (r8Tests) proguardFile("r8-test-rules.pro")
         }
     }
     buildFeatures {
@@ -96,6 +113,7 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
+    if (r8Tests) "r8Implementation"("androidx.compose.ui:ui-test-manifest")
     androidTestImplementation(platform("androidx.compose:compose-bom:2024.12.01"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     testImplementation(kotlin("test"))

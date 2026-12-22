@@ -73,6 +73,9 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
                 )
             }
             Button(onVerify, Modifier.fillMaxWidth()) { Text(stringResource(R.string.contact_verify)) }
+            OutlinedButton({ asking = "timer" }, Modifier.fillMaxWidth(), enabled = !state.busy && !blocked) {
+                Text(stringResource(R.string.timer_button, timerLabel(context, contact?.timer)))
+            }
             OutlinedButton({ asking = if (blocked) "unblock" else "block" }, Modifier.fillMaxWidth(), enabled = !state.busy) {
                 Text(stringResource(if (blocked) R.string.unblock else R.string.block))
             }
@@ -91,6 +94,9 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
         }
     }
     when (asking) {
+        "timer" -> TimerDialog(contact?.timer, { asking = null }) { seconds ->
+            task.start { container.client.setTimer(username, seconds); "" }
+        }
         "block" -> ConfirmDialog(stringResource(R.string.block_question, username), stringResource(R.string.block_explain), R.string.block_confirm, { asking = null }) {
             task.start { container.client.setBlocked(username, true); "" }
         }

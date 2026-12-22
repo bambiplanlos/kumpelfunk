@@ -45,7 +45,7 @@ import androidx.compose.ui.window.DialogProperties
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.images.decodeForDisplay
-import de.kumpelfunk.core.client.ImageUnavailableException
+import de.kumpelfunk.core.client.AttachmentUnavailableException
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.store.StoredMessage
@@ -60,9 +60,9 @@ private sealed interface Loaded {
 
 private suspend fun load(container: AppContainer, message: StoredMessage, maxSide: Int): Loaded = withContext(Dispatchers.IO) {
     try {
-        decodeForDisplay(container.client.loadImage(message), maxSide)?.let { Loaded.Ready(it) }
+        decodeForDisplay(container.client.loadAttachment(message), maxSide)?.let { Loaded.Ready(it) }
             ?: Loaded.Failed(R.string.image_broken)
-    } catch (_: ImageUnavailableException) {
+    } catch (_: AttachmentUnavailableException) {
         Loaded.Failed(R.string.image_unavailable)
     } catch (_: IOException) {
         Loaded.Failed(R.string.image_retry, retry = true)

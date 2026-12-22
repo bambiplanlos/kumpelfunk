@@ -6,7 +6,7 @@ import ch.qos.logback.core.read.ListAppender
 import de.kumpelfunk.core.client.ConnectionState
 import de.kumpelfunk.core.client.ContactException
 import de.kumpelfunk.core.client.ImageTooLargeException
-import de.kumpelfunk.core.client.ImageUnavailableException
+import de.kumpelfunk.core.client.AttachmentUnavailableException
 import de.kumpelfunk.core.client.KumpelfunkClient
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
@@ -449,7 +449,7 @@ class EndToEndTest {
         assertNull(anna.store.username())
         assertNull(anna.store.contact("bob"))
         assertTrue(anna.store.messages("bob").isEmpty())
-        assertFailsWith<ImageUnavailableException> { anna.client.loadImage(message) }
+        assertFailsWith<AttachmentUnavailableException> { anna.client.loadAttachment(message) }
         anna.client.register(invite(), "anna")
         assertEquals("anna", anna.store.username())
     }
@@ -484,7 +484,7 @@ class EndToEndTest {
         for (message in anna.sent("bob")) { anna.client.resend(message.id); anna.client.resend(message.id) }
         eventually("zugestellt") { states(anna.sent("bob")) == setOf(MessageState.DELIVERED) }
         assertEquals(2, bob.received("anna").size)
-        assertContentEquals(byteArrayOf(5), bob.client.loadImage(bob.received("anna")[1]))
+        assertContentEquals(byteArrayOf(5), bob.client.loadAttachment(bob.received("anna")[1]))
     }
 
     @Test
@@ -497,7 +497,7 @@ class EndToEndTest {
         val message = anna.sent("bob").single()
         anna.client.deleteChat("bob")
         assertTrue(anna.store.messages("bob").isEmpty())
-        assertFailsWith<ImageUnavailableException> { anna.client.loadImage(message) }
+        assertFailsWith<AttachmentUnavailableException> { anna.client.loadAttachment(message) }
         anna.client.sendText("bob", "geht weiter")
         eventually("geht weiter") { bob.texts("anna").last() == "geht weiter" }
     }
@@ -536,7 +536,7 @@ class EndToEndTest {
         assertTrue(bob.client.fetchOnce(10.seconds, idleMillis = 500))
         assertEquals(listOf("eins", null), bob.texts("anna"))
         bob.api.offline = true
-        assertEquals(300_000, bob.client.loadImage(bob.received("anna")[1]).size)
+        assertEquals(300_000, bob.client.loadAttachment(bob.received("anna")[1]).size)
         assertEquals(ConnectionState.OFFLINE, bob.client.connection.value)
         eventually("auch gesendet") { anna.texts("bob") == listOf<String?>("wartete im Postausgang") }
     }
@@ -755,8 +755,114 @@ class EndToEndTest {
         val message = bob.received("anna").single()
         val image = message.content as Content.Image
         assertEquals(listOf(500_000, 2048, 1536), listOf(image.size, image.width, image.height))
-        assertContentEquals(jpeg, bob.client.loadImage(message))
-        assertContentEquals(jpeg, anna.client.loadImage(anna.sent("bob").single()))
+        assertContentEquals(jpeg, bob.client.loadAttachment(message))
+        assertContentEquals(jpeg, anna.client.loadAttachment(anna.sent("bob").single()))
+    }
+
+    @Test
+    fun spracheKommtBytegleichAnUndVerschwindetVomServer() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob")
+        anna.client.addContact("bob")
+        val audio = Random(8).nextBytes(60_000)
+        anna.client.sendVoice("bob", audio, 12_300)
+        eventually("gesendet") { states(anna.sent("bob")) == setOf(MessageState.SENT) }
+        val stored = dir.resolve("blobs").toFile().listFiles()!!.single().readBytes()
+        assertFalse(String(audio.copyOf(64), Charsets.ISO_8859_1) in String(stored, Charsets.ISO_8859_1))
+
+        bob.start(scope)
+        eventually("vom Server gelöscht") { blobs(this) == 0 }
+        val message = bob.received("anna").single()
+        assertEquals(12_300, (message.content as Content.Voice).durationMillis)
+        assertContentEquals(audio, bob.client.loadAttachment(message))
+        assertContentEquals(audio, anna.client.loadAttachment(anna.sent("bob").single()))
+    }
+
+    @Test
+    fun abgelaufeneSpracheLaesstSichErneutSenden() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob")
+        anna.client.addContact("bob")
+        anna.client.sendVoice("bob", byteArrayOf(5, 6), 900)
+        eventually("gesendet") { states(anna.sent("bob")) == setOf(MessageState.SENT) }
+        anna.stop()
+        clock.advance(Duration.ofDays(30))
+        cleanup(db, clock.instant())
+        dir.resolve("blobs").toFile().listFiles()!!.forEach { it.delete() }
+        anna.start(scope)
+        eventually("abgelaufen") { states(anna.sent("bob")) == setOf(MessageState.NOT_DELIVERED) }
+        bob.start(scope)
+        anna.client.resend(anna.sent("bob").single().id)
+        eventually("zugestellt") { states(anna.sent("bob")) == setOf(MessageState.DELIVERED) }
+        assertEquals(900, (bob.received("anna").single().content as Content.Voice).durationMillis)
+        assertContentEquals(byteArrayOf(5, 6), bob.client.loadAttachment(bob.received("anna").single()))
+    }
+
+    @Test
+    fun leereAufnahmeWirdAbgelehnt() = e2e { _ ->
+        val anna = device("anna")
+        assertFailsWith<IllegalArgumentException> { anna.client.sendVoice("bob", ByteArray(0), 500) }
+        assertTrue(anna.sent("bob").isEmpty())
+    }
+
+    @Test
+    fun selbstloeschendeNachrichtenVerschwindenBeiBeiden() = e2e { scope ->
+        val day = 86_400
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        anna.client.addContact("bob")
+        anna.client.sendText("bob", "bleibt")
+        anna.client.setTimer("bob", day)
+        anna.client.setTimer("bob", day)
+        anna.client.sendText("bob", "vergeht")
+        anna.client.sendImage("bob", byteArrayOf(5), 1, 1)
+        anna.client.sendVoice("bob", byteArrayOf(6), 900)
+        eventually("alles da") { bob.received("anna").size == 5 }
+        eventually("zugestellt") { states(anna.sent("bob")) == setOf(MessageState.DELIVERED) }
+        eventually("Dateien geladen") { blobs(this) == 0 }
+        assertEquals(day, bob.store.contact("anna")!!.timer)
+        val files = anna.sent("bob").takeLast(2) to bob.received("anna").takeLast(2)
+        anna.stop()
+        bob.stop()
+
+        clock.advance(Duration.ofDays(1).minusSeconds(1))
+        anna.client.deleteExpired()
+        assertEquals(5, anna.sent("bob").size)
+        clock.advance(Duration.ofSeconds(1))
+        anna.client.deleteExpired()
+        bob.client.deleteExpired()
+        assertEquals(listOf(Content.Text("bleibt"), Content.Timer(day)), anna.sent("bob").map { it.content })
+        assertEquals(5, bob.received("anna").size, "ungelesen darf nichts verschwinden")
+        for (file in files.first) assertFailsWith<AttachmentUnavailableException> { anna.client.loadAttachment(file) }
+
+        bob.client.markRead("anna")
+        clock.advance(Duration.ofHours(12))
+        bob.client.markRead("anna")
+        clock.advance(Duration.ofHours(12))
+        bob.client.deleteExpired()
+        assertEquals(listOf(Content.Text("bleibt"), Content.Timer(day)), bob.received("anna").map { it.content })
+        for (file in files.second) assertFailsWith<AttachmentUnavailableException> { bob.client.loadAttachment(file) }
+    }
+
+    @Test
+    fun ausschaltenGiltFuerBeideUndUngesendetesBleibt() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        anna.client.addContact("bob")
+        anna.client.setTimer("bob", 60)
+        eventually("an") { bob.store.contact("anna")?.timer == 60 }
+        anna.stop()
+        anna.client.sendText("bob", "wartet noch")
+        clock.advance(Duration.ofMinutes(2))
+        anna.client.deleteExpired()
+        assertEquals(2, anna.sent("bob").size)
+        bob.client.setTimer("anna", null)
+        anna.start(scope)
+        eventually("aus") { anna.store.contact("bob")!!.timer == null }
+        eventually("angekommen") { bob.texts("anna").last() == "wartet noch" }
+        anna.client.sendText("bob", "dauerhaft")
+        eventually("zugestellt") { anna.sent("bob").last().state == MessageState.DELIVERED }
+        assertNull(anna.sent("bob").last().expiresAt)
     }
 
     @Test
@@ -770,7 +876,7 @@ class EndToEndTest {
         eventually("Nachricht da") { bob.received("anna").size == 1 }
         val message = bob.received("anna").single()
         val results = List(4) { n ->
-            scope.async(Dispatchers.Default) { delay(n * 100L); bob.client.loadImage(message) }
+            scope.async(Dispatchers.Default) { delay(n * 100L); bob.client.loadAttachment(message) }
         }.awaitAll()
         for (result in results) assertContentEquals(byteArrayOf(1, 2), result)
     }
@@ -794,7 +900,7 @@ class EndToEndTest {
         anna.start(scope)
         eventually("alles da") { bob.received("anna").size == 3 }
         assertEquals(listOf("vorher", null, "nachher"), bob.texts("anna"))
-        assertContentEquals(byteArrayOf(1, 2, 3), bob.client.loadImage(bob.received("anna")[1]))
+        assertContentEquals(byteArrayOf(1, 2, 3), bob.client.loadAttachment(bob.received("anna")[1]))
     }
 
     @Test
@@ -807,7 +913,7 @@ class EndToEndTest {
         dir.resolve("blobs").toFile().listFiles()!!.forEach { it.delete() }
         bob.start(scope)
         eventually("Nachricht da") { bob.received("anna").size == 1 }
-        assertFailsWith<ImageUnavailableException> { bob.client.loadImage(bob.received("anna").single()) }
+        assertFailsWith<AttachmentUnavailableException> { bob.client.loadAttachment(bob.received("anna").single()) }
     }
 
     @Test
@@ -815,7 +921,7 @@ class EndToEndTest {
         val bob = device("bob").start(scope)
         val evil = Content.Image("../keys/bob", ByteArray(32), ByteArray(32), 1, 1, 1)
         val message = StoredMessage("x", "anna", false, evil, MessageState.RECEIVED, 0, true)
-        assertFailsWith<ImageUnavailableException> { bob.client.loadImage(message) }
+        assertFailsWith<AttachmentUnavailableException> { bob.client.loadAttachment(message) }
         assertEquals(100, count("one_time_keys"))
     }
 
@@ -831,7 +937,7 @@ class EndToEndTest {
         dir.resolve("blobs").toFile().listFiles()!!.forEach { it.delete() }
         anna.client.confirmNewKey("bob")
         eventually("da") { newBob.received("anna").size == 1 }
-        assertContentEquals(byteArrayOf(4, 5), newBob.client.loadImage(newBob.received("anna").single()))
+        assertContentEquals(byteArrayOf(4, 5), newBob.client.loadAttachment(newBob.received("anna").single()))
     }
 
     @Test

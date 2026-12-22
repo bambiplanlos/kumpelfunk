@@ -12,12 +12,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
+import de.kumpelfunk.app.BuildConfig
 import de.kumpelfunk.app.security.AppLock
 import de.kumpelfunk.core.store.Contact
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import androidx.compose.ui.test.ExperimentalTestApi
 import org.junit.After
+import org.junit.Assume.assumeTrue
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
@@ -64,6 +66,7 @@ class SettingsTest {
 
     @Test
     fun serveradresseLaesstSichAendernUndVerbindetNeu() {
+        assumeTrue("Das Feld gibt es nur in der Entwicklungsversion", BuildConfig.DEBUG)
         show(deviceSecure = false)
         compose.await("bob")
         compose.waitUntil(WAIT) { api.logins == 1 }

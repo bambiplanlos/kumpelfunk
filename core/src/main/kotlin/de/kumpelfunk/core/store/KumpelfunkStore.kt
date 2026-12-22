@@ -50,6 +50,11 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     /** Löscht Nachrichten und Postausgang eines Chats, nicht den Kontakt. */
     abstract fun deleteMessages(chat: String)
 
+    abstract fun deleteMessage(message: StoredMessage)
+
+    /** Nachrichten, deren Zeit abgelaufen ist. */
+    abstract fun expired(now: Long): List<StoredMessage>
+
     /** Löscht alles: Konto, Schlüssel, Kontakte, Nachrichten. */
     abstract fun wipe()
 

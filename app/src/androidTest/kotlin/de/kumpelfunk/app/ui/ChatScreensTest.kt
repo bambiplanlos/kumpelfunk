@@ -44,7 +44,7 @@ class ChatScreensTest {
         show()
         compose.await("bob")
         compose.onNodeWithText("bob").performClick()
-        compose.waitUntil(WAIT) { described("Senden") == 1 }
+        compose.waitUntil(WAIT) { described("Sprachnachricht aufnehmen") == 1 }
     }
 
     @Test
@@ -81,7 +81,7 @@ class ChatScreensTest {
     fun leereUndZuLangeNachrichtenLassenSichNichtSenden() {
         openBob()
         val send = compose.onNodeWithContentDescription("Senden")
-        send.assertIsNotEnabled()
+        assertEquals(0, described("Senden"))
         compose.onNodeWithTag("message").performTextInput("   ")
         send.assertIsNotEnabled()
         compose.onNodeWithTag("message").performTextReplacement("x".repeat(10_001))
@@ -119,7 +119,7 @@ class ChatScreensTest {
         compose.await("Das bist du selbst.")
         compose.onNodeWithTag("contact").performTextReplacement("Bob")
         compose.onNodeWithText("Hinzufügen").performClick()
-        compose.waitUntil(WAIT) { described("Senden") == 1 }
+        compose.waitUntil(WAIT) { described("Sprachnachricht aufnehmen") == 1 }
         compose.onNodeWithText("bob").assertIsDisplayed()
     }
 

@@ -59,6 +59,10 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
             messages = state.messages.filter { it.chat != chat }, outbox = state.outbox.filter { it.chat != chat },
         )
     }
+    override fun deleteMessage(message: StoredMessage) {
+        state = state.copy(messages = state.messages.filter { !same(it, message) })
+    }
+    override fun expired(now: Long) = state.messages.filter { it.expiresAt != null && it.expiresAt <= now }
     override fun wipe() { state = State() }
 
     override fun outbox() = state.outbox

@@ -10,25 +10,66 @@ import kotlinx.serialization.modules.polymorphic
 /** Der Teil einer Nachricht, den nur Absender und Empfänger lesen können. */
 @Serializable
 sealed interface Content {
+    /** Sekunden bis zum Löschen: beim Absender ab dem Senden, beim Empfänger ab dem Lesen. null heißt nie. */
+    val expiresAfter: Int?
+
     @Serializable
     @SerialName("text")
-    data class Text(val text: String) : Content
+    data class Text(val text: String, override val expiresAfter: Int? = null) : Content
+
+    /** Stellt selbstlöschende Nachrichten für beide Seiten ein. null schaltet sie aus. */
+    @Serializable
+    @SerialName("timer")
+    data class Timer(val seconds: Int?) : Content {
+        override val expiresAfter: Int? get() = null
+    }
+
+    /** Inhalt, dessen Datei verschlüsselt auf dem Server liegt, bis der Empfänger sie abholt. */
+    @Serializable
+    sealed interface Attachment : Content {
+        val blobId: String
+        val key: Bytes
+        val sha256: Bytes
+        val size: Int
+
+        fun withBlob(blobId: String, key: Bytes, sha256: Bytes): Attachment
+    }
 
     @Serializable
     @SerialName("image")
     class Image(
-        val blobId: String,
-        val key: Bytes,
-        val sha256: Bytes,
-        val size: Int,
+        override val blobId: String,
+        override val key: Bytes,
+        override val sha256: Bytes,
+        override val size: Int,
         val width: Int,
         val height: Int,
-    ) : Content
+        override val expiresAfter: Int? = null,
+    ) : Attachment {
+        override fun withBlob(blobId: String, key: Bytes, sha256: Bytes) =
+            Image(blobId, key, sha256, size, width, height, expiresAfter)
+    }
+
+    @Serializable
+    @SerialName("voice")
+    class Voice(
+        override val blobId: String,
+        override val key: Bytes,
+        override val sha256: Bytes,
+        override val size: Int,
+        val durationMillis: Int,
+        override val expiresAfter: Int? = null,
+    ) : Attachment {
+        override fun withBlob(blobId: String, key: Bytes, sha256: Bytes) =
+            Voice(blobId, key, sha256, size, durationMillis, expiresAfter)
+    }
 
     /** Inhaltstyp aus einer neueren App-Version. */
     @Serializable
     @SerialName("unknown")
-    data object Unknown : Content
+    data object Unknown : Content {
+        override val expiresAfter: Int? get() = null
+    }
 
     fun encode(): ByteArray = json.encodeToString(serializer(), this).toByteArray()
 

@@ -51,7 +51,8 @@ fun RegisterScreen(container: AppContainer, onDone: () -> Unit) {
         }
     }
 
-    val ready = invite.isNotBlank() && Username.normalize(username) != null && server.trim().startsWith("https://")
+    val ready = invite.isNotBlank() && Username.normalize(username) != null &&
+        (server == BuildConfig.DEFAULT_SERVER || server.trim().startsWith("https://"))
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
