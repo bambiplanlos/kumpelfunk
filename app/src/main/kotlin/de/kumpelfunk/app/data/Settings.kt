@@ -63,6 +63,31 @@ class Settings(context: Context, name: String = "main") {
         state.value = value
     }
 
+    private val lastBackupState = MutableStateFlow(preferences.getLong("lastBackup", 0))
+    private val backupReminderState = MutableStateFlow(preferences.getBoolean("backupReminder", false))
+    private val backupSnoozeState = MutableStateFlow(preferences.getLong("backupSnooze", 0))
+
+    /** Zeitpunkt der letzten Sicherung, 0 ohne. */
+    val lastBackup: StateFlow<Long> = lastBackupState.asStateFlow()
+    val backupReminder: StateFlow<Boolean> = backupReminderState.asStateFlow()
+    val backupSnooze: StateFlow<Long> = backupSnoozeState.asStateFlow()
+
+    fun setLastBackup(value: Long) {
+        preferences.edit { putLong("lastBackup", value) }
+        lastBackupState.value = value
+    }
+
+    fun setBackupReminder(value: Boolean) {
+        preferences.edit { putBoolean("backupReminder", value) }
+        backupReminderState.value = value
+    }
+
+    /** Bis dahin nicht mehr erinnern. */
+    fun setBackupSnooze(until: Long) {
+        preferences.edit { putLong("backupSnooze", until) }
+        backupSnoozeState.value = until
+    }
+
     /** Nutzungsbedingungen und Datenschutz zugestimmt, mindestens 16. */
     var consented: Boolean
         get() = preferences.getBoolean("consented", false)

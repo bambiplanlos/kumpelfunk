@@ -38,6 +38,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
+import de.kumpelfunk.app.data.Wallpapers
 
 fun plainJpeg(color: Int, width: Int = 60, height: Int = 90): ByteArray = ByteArrayOutputStream().also {
     Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }.compress(Bitmap.CompressFormat.JPEG, 90, it)
@@ -65,7 +66,7 @@ class WallpaperTest {
 
     private fun choose(name: String) {
         // performScrollToNode() blättert in dieser Leiste endlos hin und her.
-        val back = name == "Wie alle Chats"
+        val back = name == "Wie alle Chats" || name == "Schlicht"
         var swipes = 0
         while (compose.onAllNodesWithText(name).fetchSemanticsNodes().isEmpty() || !compose.onNodeWithText(name).isDisplayed()) {
             assertTrue(swipes++ < 15, "$name nicht gefunden")
@@ -119,6 +120,48 @@ class WallpaperTest {
         apply()
         compose.await("Kontakt blockieren")
         assertEquals(ChatBackground.FOREST, walls.of("bob").background)
+    }
+
+    @Test
+    fun appHintergrundNurAufDenHauptseiten() {
+        walls.set(Wallpapers.APP, Wallpaper(ChatBackground.PHOTO, dim = 40), plainJpeg(Color.GREEN))
+        val photo = walls.of(Wallpapers.APP).photo!!
+        show()
+        fun green() = compose.onNodeWithTag("backdrop").captureToImage().asAndroidBitmap()
+            .let { it.getPixel(it.width / 2, it.height * 6 / 10) }.let { Color.green(it) > Color.red(it) + 80 }
+        compose.waitUntil(WAIT) { green() }
+        for (tab in listOf("contacts", "settings")) {
+            compose.onNodeWithTag("tab/$tab").performClick()
+            compose.onNodeWithTag("backdrop").assertExists()
+        }
+        compose.onNodeWithText("App-Hintergrund").press()
+        awaitPreview(ChatBackground.PHOTO)
+        compose.onNodeWithTag("backdrop").assertDoesNotExist()
+        assertEquals(0, compose.count("Wie alle Chats"))
+        choose("Sterne")
+        apply()
+        compose.await("Aussehen")
+        assertEquals(Wallpaper(ChatBackground.STARS), walls.of(Wallpapers.APP))
+        assertTrue(photo !in walls.export())
+        assertEquals(ChatBackground.PLAIN, walls.of("bob").background)
+        assertEquals(ChatBackground.PLAIN, walls.of(null).background)
+
+        compose.onNodeWithText("App-Hintergrund").press()
+        awaitPreview(ChatBackground.STARS)
+        choose("Schlicht")
+        apply()
+        compose.await("Aussehen")
+        compose.onNodeWithTag("backdrop").assertDoesNotExist()
+        assertTrue(walls.chosen.value.isEmpty())
+    }
+
+    @Test
+    fun appHintergrundKommtMitInDieSicherung() {
+        walls.set(Wallpapers.APP, Wallpaper(ChatBackground.PHOTO, dim = 70), plainJpeg(Color.GREEN))
+        val other = testContainer(FakeServerApi()).wallpapers
+        other.import(walls.export())
+        assertEquals(walls.of(Wallpapers.APP), other.of(Wallpapers.APP))
+        assertTrue(other.load(other.of(Wallpapers.APP).photo!!) != null)
     }
 
     @Test

@@ -22,6 +22,7 @@ import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.KeyBundle
+import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.RegisterResponse
@@ -78,6 +79,18 @@ class FakeServerApi : ServerApi {
         registerError?.let { throw it }
         registered += request.username
         return RegisterResponse("acc-own")
+    }
+    /** Das Konto aus der Sicherung gibt es nicht mehr. */
+    var accountGone = false
+    val restored = mutableListOf<String>()
+
+    override suspend fun restoreAccount(
+        username: String, authKey: ByteArray, keys: KeyUpload, sign: (ByteArray) -> ByteArray,
+    ): RegisterResponse {
+        checkOnline()
+        if (accountGone) throw ApiRejected(401, "")
+        restored += username
+        return RegisterResponse("acc-new")
     }
     override suspend fun login(username: String, sign: (ByteArray) -> ByteArray) {
         logins++

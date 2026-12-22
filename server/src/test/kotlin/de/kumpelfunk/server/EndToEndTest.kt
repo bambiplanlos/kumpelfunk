@@ -3,6 +3,9 @@ package de.kumpelfunk.server
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
+import de.kumpelfunk.core.backup.BackupCode
+import de.kumpelfunk.core.backup.BackupUnreadableException
+import de.kumpelfunk.core.backup.Backups
 import de.kumpelfunk.core.client.AttachmentUnavailableException
 import de.kumpelfunk.core.client.ConnectionState
 import de.kumpelfunk.core.client.ContactException
@@ -24,11 +27,16 @@ import de.kumpelfunk.core.store.Reactions
 import de.kumpelfunk.core.store.StoredMessage
 import de.kumpelfunk.core.store.currentReactions
 import de.kumpelfunk.core.wire.ClientFrame
+import de.kumpelfunk.core.wire.ErrorCodes
 import de.kumpelfunk.core.wire.KeyBundle
+import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.RegisterRequest
+import de.kumpelfunk.core.wire.RestoreRequest
 import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.SignedKey
 import de.kumpelfunk.core.wire.SignedKeysUpload
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.time.Duration
 import java.util.Base64
@@ -83,6 +91,9 @@ class EndToEndTest {
         var onBundle: (KeyBundle) -> KeyBundle = { it }
 
         override suspend fun register(request: RegisterRequest) = real.register(request).also { afterRegister() }
+        var afterRestore: () -> Unit = {}
+        override suspend fun restoreAccount(username: String, authKey: ByteArray, keys: KeyUpload, sign: (ByteArray) -> ByteArray) =
+            real.restoreAccount(username, authKey, keys, sign).also { afterRestore() }
         override suspend fun keyBundle(username: String) = onBundle(real.keyBundle(username))
 
         override suspend fun downloadBlob(id: String): ByteArray {
@@ -102,7 +113,9 @@ class EndToEndTest {
         }
         val images = InMemoryImageFiles()
         val api = FaultyApi(HttpServerApi(test.http) { "http://localhost" })
-        val client = KumpelfunkClient(store, SignalCryptoEngine(store, test.clock), api, images, test.clock, busyRetryMillis = 300)
+        private val crypto = SignalCryptoEngine(store, test.clock)
+        val backups = Backups(store, crypto, images, test.clock)
+        val client = KumpelfunkClient(store, crypto, api, images, test.clock, busyRetryMillis = 300)
         private var job: Job? = null
 
         fun start(scope: CoroutineScope) = apply { job = scope.launch(Dispatchers.Default) { client.run() } }
@@ -200,7 +213,7 @@ class EndToEndTest {
         assertTrue(anna.client.verify("bob", oldKey))
 
         oldBob.stop()
-        Accounts(db, clock).revoke("bob")
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
         val newBob = device("bob").start(scope)
         anna.client.sendText("bob", "eins")
         anna.client.sendText("bob", "zwei")
@@ -224,7 +237,7 @@ class EndToEndTest {
         anna.client.sendText("bob", "alt")
         eventually("alt da") { oldBob.texts("anna").size == 1 }
         oldBob.stop()
-        Accounts(db, clock).revoke("bob")
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
         val newBob = device("bob").start(scope)
         newBob.client.addContact("anna")
         newBob.client.sendText("anna", "bin neu")
@@ -285,7 +298,7 @@ class EndToEndTest {
     fun gesperrtesKontoWirdErkannt() = e2e { scope ->
         val anna = device("anna").start(scope)
         eventually("online") { anna.client.connection.value == ConnectionState.ONLINE }
-        Accounts(db, clock).revoke("anna")
+        Accounts(db, clock, NameHash.load(dir)).revoke("anna")
         anna.client.sendText("bob", "x")
         anna.stop()
         anna.start(scope)
@@ -322,7 +335,7 @@ class EndToEndTest {
     @Test
     fun verloreneRegistrierungsantwortSperrtNichtAus() = e2e { scope ->
         val anna = Device(this, "anna")
-        val code = Accounts(db, clock).createInvite(uses = 2)
+        val code = Accounts(db, clock, NameHash.load(dir)).createInvite(uses = 2)
         anna.api.afterRegister = { throw IOException("Antwort verloren") }
         assertFailsWith<IOException> { anna.client.register(code, "anna") }
         assertNull(anna.store.username())
@@ -347,7 +360,7 @@ class EndToEndTest {
         val anna = device("anna").start(scope)
         device("bob")
         anna.client.addContact("bob")
-        Accounts(db, clock).revoke("bob")
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
         val newBob = device("bob")
         val eve = device("eve")
         fun key(device: Device) = device.store.identityKeyPair.publicKey.serialize()
@@ -367,7 +380,7 @@ class EndToEndTest {
         val anna = device("anna").start(scope)
         device("bob")
         anna.client.addContact("bob")
-        Accounts(db, clock).revoke("bob")
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
         val newBob = device("bob")
         assertTrue(anna.client.addContact("bob", newBob.store.identityKeyPair.publicKey.serialize()).verified)
     }
@@ -430,7 +443,7 @@ class EndToEndTest {
         val bob = device("bob").start(scope)
         bob.client.addContact("anna")
         bob.client.setBlocked("anna", true)
-        Accounts(db, clock).revoke("anna")
+        Accounts(db, clock, NameHash.load(dir)).revoke("anna")
         val newAnna = device("anna").start(scope)
         newAnna.client.addContact("bob")
         newAnna.client.sendText("bob", "hier bin ich wieder")
@@ -456,6 +469,12 @@ class EndToEndTest {
         assertNull(anna.store.contact("bob"))
         assertTrue(anna.store.messages("bob").isEmpty())
         assertFailsWith<AttachmentUnavailableException> { anna.client.loadAttachment(message) }
+        // Den alten Namen bekommt niemand mehr, bis der Betreiber ihn freigibt.
+        val accounts = Accounts(db, clock, NameHash.load(dir))
+        assertEquals(ErrorCodes.NAME_TAKEN, assertFailsWith<ApiRejected> { anna.client.register(invite(), "anna") }.code)
+        assertEquals(1, count("retired_names"))
+        assertTrue(accounts.free("anna"))
+        assertFalse(accounts.free("anna"))
         anna.client.register(invite(), "anna")
         assertEquals("anna", anna.store.username())
     }
@@ -695,13 +714,13 @@ class EndToEndTest {
         bob.client.addContact("anna")
         bob.client.setBlocked("anna", true)
         bob.stop()
-        Accounts(db, clock).revoke("anna")
+        Accounts(db, clock, NameHash.load(dir)).revoke("anna")
         val newAnna = device("anna").start(scope)
         newAnna.client.addContact("bob")
         newAnna.client.sendText("bob", "hallo")
         eventually("liegt bereit") { count("envelopes") == 1 }
         newAnna.stop()
-        Accounts(db, clock).revoke("anna")
+        Accounts(db, clock, NameHash.load(dir)).revoke("anna")
         assertTrue(bob.client.fetchOnce(5.seconds))
         assertEquals(0, count("envelopes"))
         assertTrue(bob.received("anna").isEmpty())
@@ -710,7 +729,7 @@ class EndToEndTest {
     @Test
     fun unterbrocheneKontoloeschungLaesstSichBeenden() = e2e { _ ->
         val anna = device("anna")
-        Accounts(db, clock).revoke("anna") // Der Server hat schon gelöscht, das Handy weiß es noch nicht.
+        Accounts(db, clock, NameHash.load(dir)).revoke("anna") // Der Server hat schon gelöscht, das Handy weiß es noch nicht.
         anna.client.deleteAccount()
         assertNull(anna.store.username())
     }
@@ -1016,7 +1035,7 @@ class EndToEndTest {
         anna.client.sendText("bob", "eins")
         eventually("bob hat es") { bob.store.picture("anna") != null }
         bob.stop()
-        Accounts(db, clock).revoke("bob")
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
         val newBob = device("bob").start(scope)
         anna.client.sendText("bob", "zwei")
         eventually("neuer Schlüssel") { anna.store.contact("bob")!!.pendingIdentityKey != null }
@@ -1219,7 +1238,7 @@ class EndToEndTest {
         val chat = anna.client.createGroup("Schlüssel", listOf("bob", "carl"))
         eventually("Gruppe") { bob.group(chat) != null && carl.group(chat) != null }
         bob.stop()
-        Accounts(db, clock).revoke("bob")
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
         val newBob = device("bob").start(scope)
         val id = anna.client.sendText(chat, "Wer liest das?")
         eventually("carl liest") { carl.groupTexts(chat).size == 1 }
@@ -1284,6 +1303,205 @@ class EndToEndTest {
         eventually("alle haben alles", 40) { all.drop(1).all { it.groupTexts(chat).size == 10 } }
         println("50 Handys, 10 Nachrichten: ${(System.nanoTime() - start) / 1_000_000} ms")
         for (device in all.drop(1)) assertEquals(List(10) { "Nachricht $it" }, device.groupTexts(chat).map { it.second })
+    }
+
+    // --- Sicherung ---
+
+    private val code = BackupCode.create()
+
+    private fun Device.backup(extras: Map<String, ByteArray> = emptyMap()) =
+        ByteArrayOutputStream().also { backups.write(it, code, extras) }.toByteArray()
+
+    private fun ServerTest.empty(name: String) = Device(this, name)
+
+    @Test
+    fun umzugMitSicherungBehaeltAllesUndLaeuftWeiter() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val chat = anna.client.createGroup("Runde", listOf("bob", "carl"))
+        eventually("Gruppe da") { listOf(bob, carl).all { it.group(chat) != null } }
+        assertTrue(anna.client.verify("bob", anna.store.contact("bob")!!.identityKey!!))
+        anna.client.setNickname("bob", "Bob Arbeit")
+        anna.client.sendImage("bob", byteArrayOf(1, 2, 3), 1, 1)
+        val id = anna.client.sendText(chat, "Hallo Runde")
+        bob.client.sendText("anna", "Moin")
+        eventually("Moin da") { "Moin" in anna.texts("bob") }
+        eventually("in der Gruppe da") { listOf(bob, carl).all { "anna" to "Hallo Runde" in it.groupTexts(chat) } }
+        bob.client.react(chat, id, "👍")
+        eventually("Reaktion da") { anna.reactions(chat)[id]?.others == mapOf("bob" to "👍") }
+        eventually("alles zugestellt") { anna.store.outbox().isEmpty() && states(anna.sent("bob")) == setOf(MessageState.DELIVERED) }
+        anna.client.setTimer("carl", 60)
+        anna.client.sendText("carl", "verschwindet")
+        val file = anna.backup(mapOf("hintergrund" to byteArrayOf(7)))
+        assertEquals("anna", anna.backups.check(ByteArrayInputStream(file), code).username)
+        // Nach der Sicherung ändert sich noch etwas, das ihr fehlt.
+        anna.client.renameGroup(chat.substring(1), "Neue Runde")
+        eventually("umbenannt") { bob.group(chat)?.name == "Neue Runde" }
+        eventually("Postausgang leer") { anna.store.outbox().isEmpty() }
+
+        val phone = empty("anna")
+        val extras = phone.backups.restore(ByteArrayInputStream(file), code).extras
+        assertContentEquals(byteArrayOf(7), extras["hintergrund"])
+        assertNull(phone.store.username())
+        assertEquals("anna", phone.client.restoring())
+        assertTrue(phone.client.restoreAccount())
+        assertNull(phone.client.restoring())
+        assertEquals("anna", phone.store.username())
+        assertEquals(code, phone.store.backupCode())
+        eventually("altes Handy abgemeldet") { anna.client.connection.value == ConnectionState.ACCOUNT_REVOKED }
+
+        assertEquals("Bob Arbeit", phone.store.contact("bob")!!.nickname)
+        assertTrue(phone.store.contact("bob")!!.verified)
+        assertEquals(listOf<String?>("Moin"), phone.texts("bob"))
+        assertContentEquals(byteArrayOf(1, 2, 3), phone.client.loadAttachment(phone.sent("bob").single()))
+        assertEquals(mapOf("bob" to "👍"), phone.reactions(chat)[id]?.others)
+        assertTrue(phone.store.messages("carl").none { (it.content as? Content.Text)?.text == "verschwindet" })
+
+        phone.start(scope)
+        eventually("Gruß weg") { phone.store.outbox().isEmpty() }
+        // Der Gruß ist nirgends zu sehen.
+        assertEquals(1, bob.received("anna").size)
+        bob.client.sendText("anna", "neu?")
+        eventually("neues Handy liest") { phone.texts("bob") == listOf<String?>("Moin", "neu?") }
+        phone.client.sendText("bob", "ja")
+        eventually("bob liest") { bob.texts("anna").last() == "ja" }
+        assertNull(bob.store.contact("anna")!!.pendingIdentityKey)
+        // Gruppe verwalten geht weiter, obwohl die Sicherung einen alten Stand hat.
+        carl.client.sendText(chat, "noch da?")
+        eventually("Gruppe kommt an") { "carl" to "noch da?" in phone.groupTexts(chat) }
+        phone.client.renameGroup(chat.substring(1), "Letzte Runde")
+        eventually("neuer Name überall") { listOf(bob, carl).all { it.group(chat)?.name == "Letzte Runde" } }
+    }
+
+    @Test
+    fun selbeSicherungGiltAuchEinZweitesMal() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        anna.client.sendText("bob", "eins")
+        eventually("eins") { bob.texts("anna").size == 1 && anna.store.outbox().isEmpty() }
+        val file = anna.backup()
+        anna.stop()
+        val second = empty("anna").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertTrue(second.client.restoreAccount())
+        second.start(scope)
+        second.client.sendText("bob", "zwei")
+        eventually("zwei") { bob.texts("anna") == listOf<String?>("eins", "zwei") }
+        val third = empty("anna").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertTrue(third.client.restoreAccount())
+        third.start(scope)
+        eventually("zweites abgemeldet") { second.client.connection.value == ConnectionState.ACCOUNT_REVOKED }
+        eventually("Gruß weg") { third.store.outbox().isEmpty() }
+        bob.client.sendText("anna", "drei")
+        eventually("drei") { third.texts("bob") == listOf<String?>("drei") }
+        assertEquals(2, count("accounts"))
+    }
+
+    @Test
+    fun wasAufDasAlteHandyWarteteGiltAlsNichtZugestellt() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        anna.client.sendText("bob", "eins")
+        eventually("eins") { bob.texts("anna").size == 1 && anna.store.outbox().isEmpty() }
+        val file = anna.backup()
+        anna.stop()
+        val id = bob.client.sendText("anna", "ins Leere")
+        eventually("wartet") { count("envelopes") == 1 }
+        val phone = empty("anna").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertTrue(phone.client.restoreAccount())
+        eventually("bob weiß es") { bob.store.outgoing(id)!!.state == MessageState.NOT_DELIVERED }
+        phone.start(scope)
+        eventually("Gruß weg") { phone.store.outbox().isEmpty() }
+        bob.client.resend(id)
+        eventually("doch noch da") { phone.texts("bob") == listOf<String?>("ins Leere") }
+    }
+
+    @Test
+    fun verloreneAntwortBeimUmzugSchadetNicht() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val file = anna.backup()
+        val phone = empty("anna").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        phone.api.afterRestore = { phone.api.afterRestore = {}; throw IOException("weg") }
+        assertFailsWith<IOException> { phone.client.restoreAccount() }
+        assertEquals("anna", phone.client.restoring())
+        assertTrue(phone.client.restoreAccount())
+        phone.start(scope)
+        phone.client.sendText("bob", "da")
+        eventually("da") { bob.texts("anna") == listOf<String?>("da") }
+    }
+
+    @Test
+    fun sicherungEinesGeloeschtenKontosBringtNurDieChatsZurueck() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val chat = anna.client.createGroup("Runde", listOf("bob"))
+        anna.client.sendText("bob", "eins")
+        eventually("eins") { bob.texts("anna").size == 1 && anna.store.outbox().isEmpty() }
+        val file = anna.backup()
+        anna.stop()
+        anna.client.deleteAccount()
+        val phone = empty("anna").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertFalse(phone.client.restoreAccount())
+        assertFailsWith<ApiRejected> { phone.client.register(invite(), "anna") }
+        assertEquals("anna", phone.client.restoring())
+        phone.client.register(invite(), "anna2")
+        assertNull(phone.client.restoring())
+        assertEquals(code, phone.store.backupCode())
+        assertEquals("eins", (phone.sent("bob").single().content as Content.Text).text)
+        assertEquals(GroupStatus.REMOVED, phone.group(chat)!!.status)
+        phone.start(scope)
+        phone.client.sendText("bob", "bin jetzt anna2")
+        eventually("bob liest") { bob.texts("anna2") == listOf<String?>("bin jetzt anna2") }
+    }
+
+    @Test
+    fun falscherCodeUndKaputteDateiAendernNichts() = e2e { _ ->
+        val anna = device("anna")
+        val file = anna.backup()
+        val phone = empty("anna")
+        fun fails(data: ByteArray, with: String = code) {
+            assertFailsWith<BackupUnreadableException> { phone.backups.restore(ByteArrayInputStream(data), with) }
+            assertNull(phone.client.restoring())
+            assertTrue(phone.store.contacts().isEmpty())
+        }
+        fails(file, BackupCode.create())
+        fails(file.copyOf(file.size - 1))
+        fails(file + 0)
+        fails(file.copyOf().also { it[it.size / 2] = (it[it.size / 2] + 1).toByte() })
+        assertFailsWith<IllegalStateException> { anna.backups.restore(ByteArrayInputStream(file), code) }
+        assertEquals("anna", anna.store.username())
+    }
+
+    @Test
+    fun fremderKannKeinKontoUebernehmen() = serverTest {
+        val anna = user("anna")
+        val eve = TestUser("eve")
+        suspend fun restore(keys: TestUser, signer: TestUser, nonce: ByteArray) = post(
+            "/v1/account/restore",
+            RestoreRequest("anna", nonce, signer.engine.signRestore("anna", nonce), eve.engine.authPublicKey(), keys.keys),
+        ).status.value
+        assertEquals(401, restore(eve, eve, nonce("anna")))
+        assertEquals(400, restore(eve, anna, nonce("anna")))
+        assertEquals(401, restore(anna, anna, nonce("bob")))
+        // Eine Unterschrift für die Anmeldung taugt nicht für den Umzug.
+        val nonce = nonce("anna")
+        val login = RestoreRequest("anna", nonce, anna.engine.signChallenge("anna", nonce), eve.engine.authPublicKey(), anna.keys)
+        assertEquals(401, post("/v1/account/restore", login).status.value)
+        assertEquals(200, keys("anna", anna.token).status.value)
+        val used = nonce("anna")
+        assertEquals(200, restore(anna, anna, used))
+        assertEquals(401, keys("anna", anna.token).status.value)
+    }
+
+    @Test
+    fun blockierungenZiehenMitUm() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        anna.client.setBlocked("bob", true)
+        carl.client.setBlocked("anna", true)
+        val file = anna.backup()
+        val phone = empty("anna").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertTrue(phone.client.restoreAccount())
+        phone.start(scope)
+        assertEquals(2, count("blocks"))
+        phone.client.sendText("carl", "hörst du mich?")
+        val id = bob.client.sendText("anna", "und du?")
+        eventually("abgeschickt") { bob.store.outgoing(id)!!.state == MessageState.SENT && phone.store.outbox().isEmpty() }
+        assertTrue(carl.received("anna").isEmpty() && phone.received("bob").isEmpty())
     }
 
     @Test
@@ -1351,7 +1569,7 @@ class EndToEndTest {
         val anna = device("anna").start(scope)
         device("bob")
         anna.client.addContact("bob")
-        Accounts(db, clock).revoke("bob")
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
         val newBob = device("bob").start(scope)
         anna.client.sendImage("bob", byteArrayOf(4, 5), 1, 1)
         eventually("blockiert") { states(anna.sent("bob")) == setOf(MessageState.BLOCKED_KEY_CHANGE) }

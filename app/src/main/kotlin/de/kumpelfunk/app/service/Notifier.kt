@@ -26,7 +26,7 @@ class Notifier(
     private val context: Context,
     private val allowed: () -> Boolean = { NotificationManagerCompat.from(context).areNotificationsEnabled() },
     private val revealingLockScreen: () -> Boolean = { isRevealingLockScreen(context) },
-    /** Was über dem Chat steht: der Benutzername oder der Name der Gruppe. */
+    /** Was über dem Chat steht: der Name des Kontakts oder der Name der Gruppe. */
     private val title: (chat: String) -> String = { it },
     private val detail: () -> NotificationDetail,
 ) {
@@ -53,7 +53,7 @@ class Notifier(
             if (Group.idOf(chat) != null) style.setConversationTitle(title(chat)).setGroupConversation(true)
             for (message in unread.takeLast(MAX_LINES)) {
                 val name = message.sender ?: chat
-                style.addMessage(text(message), message.timestamp, Person.Builder().setName(name).setKey(name).build())
+                style.addMessage(text(message), message.timestamp, Person.Builder().setName(title(name)).setKey(name).build())
             }
             builder.setStyle(style)
         }
@@ -79,9 +79,9 @@ class Notifier(
         is Content.Text -> content.text.take(MAX_TEXT)
         is Content.Image -> context.getString(R.string.chats_photo)
         is Content.Voice -> context.getString(R.string.chats_voice)
-        is Content.Timer -> timerNotice(context, message.chat, message.outgoing, content.seconds)
+        is Content.Timer -> timerNotice(context, title(message.chat), message.outgoing, content.seconds)
         is Content.Reaction -> context.getString(R.string.reacted, content.emoji.orEmpty())
-        is Content.GroupNotice -> groupNotice(context, message, content)
+        is Content.GroupNotice -> groupNotice(context, message, content, title)
         is Content.InGroup, is Content.GroupState, Content.GroupLeave,
         Content.Unknown -> context.getString(R.string.message_unknown)
         null -> context.getString(R.string.message_undecryptable)

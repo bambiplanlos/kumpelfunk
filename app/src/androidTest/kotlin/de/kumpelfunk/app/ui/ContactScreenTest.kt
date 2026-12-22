@@ -57,6 +57,29 @@ class ContactScreenTest {
     private fun blocked() = container.store.contact("bob")!!.blocked
 
     @Test
+    fun eigenerNameUeberallMitBenutzernameDarunter() {
+        openContact()
+        press("Eigener Name")
+        compose.onNodeWithTag("rename").performTextInput("Bob Arbeit")
+        press("Speichern")
+        compose.waitUntil(WAIT) { container.store.contact("bob")!!.nickname == "Bob Arbeit" }
+        compose.waitUntil(WAIT) { compose.count("Bob Arbeit") == 2 && compose.count("bob") == 1 }
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.waitUntil(WAIT) { compose.count("Bob Arbeit") == 1 && compose.count("bob") == 1 }
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.await("Kumpelfunk")
+        compose.waitUntil(WAIT) { compose.count("Bob Arbeit") == 1 && compose.count("bob") == 0 }
+        compose.onNodeWithText("Bob Arbeit").performClick()
+        compose.waitUntil(WAIT) { compose.count("Bob Arbeit") == 1 && compose.count("bob") == 1 }
+        compose.onNodeWithText("Bob Arbeit").performClick()
+        compose.await("Kontakt blockieren")
+        press("Eigener Name")
+        compose.onNodeWithTag("rename").performTextReplacement("")
+        press("Speichern")
+        compose.waitUntil(WAIT) { container.store.contact("bob")!!.nickname == null }
+    }
+
+    @Test
     fun blockierenUndAufheben() {
         openContact()
         press("Kontakt blockieren")

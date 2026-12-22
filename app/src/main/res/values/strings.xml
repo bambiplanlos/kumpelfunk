@@ -11,7 +11,7 @@
     <string name="register_advanced">Erweitert</string>
     <string name="register_server">Serveradresse</string>
     <string name="register_submit">Loslegen</string>
-    <string name="register_backup_note">Geht dieses Handy verloren, sind auch deine Chats weg. Eine Sicherung gibt es noch nicht.</string>
+    <string name="register_backup_note">Neues Handy, oder die App war schon einmal installiert? Mit deiner Sicherung bekommst du Namen, Kontakte und Chats zurück.</string>
 
     <string name="error_offline">Keine Verbindung zum Server.</string>
     <string name="error_name_taken">Dieser Name ist schon vergeben.</string>
@@ -31,7 +31,7 @@
     <string name="push_blocked_text">Ist die App geschlossen, sieht sie nur etwa alle 15 Minuten nach neuen Nachrichten. Meist sperrt ein Werbefilter wie NextDNS, AdGuard oder Pi-hole den Weckdienst. Erlaube dort diese Adresse: firebaseinstallations.googleapis.com</string>
     <string name="push_blocked_retry">Erneut versuchen</string>
     <string name="offline_banner">Keine Verbindung</string>
-    <string name="revoked_banner">Dieses Konto wurde gesperrt. Es können keine Nachrichten mehr gesendet oder empfangen werden.</string>
+    <string name="revoked_banner">Dieses Handy ist abgemeldet. Das Konto wurde gesperrt oder läuft jetzt auf einem anderen Handy.</string>
     <string name="verified">geprüft</string>
 
     <string name="tab_chats">Chats</string>
@@ -78,6 +78,13 @@
     <string name="picture_remove_explain">Es verschwindet auch bei deinen Kontakten, sobald deren Handy die Nachricht dazu bekommt.</string>
     <string name="picture_remove_confirm">Entfernen</string>
     <string name="chat_background">Chat-Hintergrund</string>
+    <string name="app_background">App-Hintergrund</string>
+    <string name="app_background_hint">Für Chatliste, Kontakte und Einstellungen</string>
+    <string name="background_fade">Abschwächen</string>
+    <string name="example_name_1">Kathrin</string>
+    <string name="example_text_1">Moin! Kommst du am Samstag mit?</string>
+    <string name="example_name_2">Opa Heinz</string>
+    <string name="example_text_2">Bis später!</string>
     <string name="background_plain">Schlicht</string>
     <string name="background_tint">Getönt</string>
     <string name="background_dots">Punkte</string>
@@ -186,7 +193,7 @@
     <string name="delete_chat_explain">Alle Nachrichten, Bilder und Sprachnachrichten dieses Chats verschwinden von deinem Handy. Bei deinem Gegenüber bleiben sie.</string>
     <string name="delete_account">Konto löschen</string>
     <string name="delete_account_question">Konto wirklich löschen?</string>
-    <string name="delete_account_explain">Dein Konto, alle Chats, Bilder und Kontakte werden endgültig gelöscht. Schon zugestellte Nachrichten bleiben bei deinen Kontakten. Tippe zur Bestätigung deinen Namen ein: %1$s</string>
+    <string name="delete_account_explain">Dein Konto, alle Chats, Bilder und Kontakte werden endgültig gelöscht. Schon zugestellte Nachrichten bleiben bei deinen Kontakten. Deinen Namen bekommt danach niemand mehr, auch du nicht. Tippe zur Bestätigung deinen Namen ein: %1$s</string>
     <string name="reset_button">Neu anmelden</string>
     <string name="reset_question">Neu anmelden?</string>
     <string name="reset_explain">Dafür werden alle Chats und Kontakte auf diesem Handy gelöscht. Du brauchst einen neuen Einladungscode.</string>
@@ -292,4 +299,40 @@
     <string name="state_delivered">zugestellt</string>
     <string name="state_not_delivered">Nicht zugestellt. Erneut senden</string>
     <string name="state_blocked">Wartet auf deine Bestätigung</string>
+    <string name="save">Speichern</string>
+    <string name="next">Weiter</string>
+    <string name="later">Später</string>
+    <string name="nickname">Eigener Name</string>
+    <string name="nickname_none">Nur für dich sichtbar</string>
+    <string name="nickname_hint">Nur auf deinem Handy. Leer zeigt wieder %1$s.</string>
+    <string name="backup">Chats sichern</string>
+    <string name="backup_never">Noch keine Sicherung</string>
+    <string name="backup_last">Letzte Sicherung: %1$s</string>
+    <string name="backup_due">Zeit für eine neue Sicherung</string>
+    <string name="backup_explain">Alles kommt verschlüsselt in eine Datei: Chats, Bilder, Kontakte, Gruppen und dein Konto. Du bestimmst, wo sie liegt, am besten nicht nur auf diesem Handy. Auf unseren Server kommt sie nie.</string>
+    <string name="backup_now">Jetzt sichern</string>
+    <string name="backup_running">Sicherung läuft. Lass die App bitte offen.</string>
+    <string name="backup_done">Fertig. Die Sicherung ist gespeichert und geprüft.</string>
+    <string name="backup_no_picker">Auf diesem Handy fehlt die Dateiauswahl von Android.</string>
+    <string name="backup_limits">Was nach der Sicherung geschrieben wird, fehlt darin. Selbstlöschende Nachrichten werden nie gesichert. Wer Datei und Code hat, kommt an alles heran.</string>
+    <string name="backup_code">Sicherungscode</string>
+    <string name="backup_code_show">Code anzeigen</string>
+    <string name="backup_code_new">Neuen Code erzeugen</string>
+    <string name="backup_code_new_hint">Ältere Sicherungen brauchen weiter den alten</string>
+    <string name="backup_code_explain">Schreib diesen Code auf Papier und bewahre ihn getrennt von der Datei auf. Ohne ihn kann niemand die Sicherung öffnen, auch wir nicht.</string>
+    <string name="backup_code_written">Ich habe den Code aufgeschrieben</string>
+    <string name="backup_reminder">Jeden Monat erinnern</string>
+    <string name="restore">Sicherung einspielen</string>
+    <string name="restore_explain">Wähle deine Sicherungsdatei und gib den Code ein, den du dir aufgeschrieben hast. Eine Einladung brauchst du nicht.</string>
+    <string name="restore_choose">Datei auswählen</string>
+    <string name="restore_digits">%1$d von 30 Ziffern</string>
+    <string name="restore_old_phone">Dein altes Handy wird dabei abgemeldet. Ein Konto läuft immer nur auf einem Handy.</string>
+    <string name="restore_start">Einspielen</string>
+    <string name="restore_half">Die Chats sind eingelesen. Jetzt fehlt noch dein Konto „%1$s“. Dafür braucht es kurz Internet.</string>
+    <string name="restore_gone">Deine Chats sind da, aber das Konto „%1$s“ gibt es nicht mehr. Leg ein neues an, mit einer Einladung und einem neuen Namen. In deinen alten Gruppen bist du damit nicht mehr dabei.</string>
+    <string name="restore_stop_question">Einspielen abbrechen?</string>
+    <string name="restore_stop_explain">Die eingelesenen Chats werden von diesem Handy gelöscht. Deine Sicherungsdatei bleibt.</string>
+    <string name="error_backup_file">Die Datei ließ sich nicht lesen oder schreiben. Ist genug Platz da?</string>
+    <string name="error_backup_code">Der Code stimmt nicht, oder die Datei ist beschädigt.</string>
+    <string name="error_no_backup">Das ist keine Sicherung von Kumpelfunk, oder sie stammt aus einer neueren Version.</string>
 </resources>

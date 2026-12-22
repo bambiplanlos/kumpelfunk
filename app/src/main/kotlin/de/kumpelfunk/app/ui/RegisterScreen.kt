@@ -33,11 +33,12 @@ import de.kumpelfunk.app.BuildConfig
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.core.wire.Username
+import androidx.compose.material3.OutlinedButton
 
-private val plainInput = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false)
+internal val plainInput = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false)
 
 @Composable
-fun RegisterScreen(container: AppContainer, onDone: () -> Unit) {
+fun RegisterScreen(container: AppContainer, onRestore: () -> Unit, onDone: () -> Unit) {
     val task = viewModel<TaskViewModel>(key = "register")
     val state by task.state.collectAsStateWithLifecycle()
     var invite by rememberSaveable { mutableStateOf("") }
@@ -80,10 +81,6 @@ fun RegisterScreen(container: AppContainer, onDone: () -> Unit) {
         } else {
             TextButton({ advanced = true }) { Text(stringResource(R.string.register_advanced)) }
         }
-        Text(
-            stringResource(R.string.register_backup_note),
-            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
-        )
         state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         Button(
             onClick = {
@@ -96,5 +93,10 @@ fun RegisterScreen(container: AppContainer, onDone: () -> Unit) {
             modifier = Modifier.fillMaxWidth(),
             enabled = ready && !state.busy,
         ) { Text(stringResource(R.string.register_submit)) }
+        Text(
+            stringResource(R.string.register_backup_note),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+        )
+        OutlinedButton(onRestore, Modifier.fillMaxWidth(), enabled = !state.busy) { Text(stringResource(R.string.restore)) }
     }
 }

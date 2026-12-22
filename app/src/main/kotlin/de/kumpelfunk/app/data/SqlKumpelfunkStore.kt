@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import net.zetetic.database.sqlcipher.SQLiteDatabase
+import de.kumpelfunk.core.store.title
 
 /** [username] ist der Chat, bei Gruppen also deren Kennung. Angezeigt wird [title]. */
 data class ChatPreview(
@@ -57,7 +58,8 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         if (version < 3) for (sql in VERSION_3) db.execSQL(sql)
         if (version < 4) for (sql in VERSION_4) db.execSQL(sql)
         if (version < 5) for (sql in VERSION_5) db.execSQL(sql)
-        if (version < 5) db.execSQL("PRAGMA user_version = 5")
+        if (version < 6) for (sql in VERSION_6) db.execSQL(sql)
+        if (version < 6) db.execSQL("PRAGMA user_version = 6")
     }
 
     override fun <T> transaction(block: () -> T): T {
@@ -119,15 +121,15 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     override fun saveContact(contact: Contact) {
         execute(
-            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             contact.username, contact.accountId, contact.identityKey, contact.verified, contact.pendingIdentityKey,
-            contact.blocked, contact.timer, contact.listed, contact.hasPicture,
+            contact.blocked, contact.timer, contact.listed, contact.hasPicture, contact.nickname,
         )
     }
 
     private fun readContact(row: Cursor) = Contact(
         row.getString(0), row.getString(1), row.getBlob(2), row.getInt(3) == 1, row.getBlob(4), row.getInt(5) == 1,
-        if (row.isNull(6)) null else row.getInt(6), row.getInt(7) == 1, row.getInt(8) == 1,
+        if (row.isNull(6)) null else row.getInt(6), row.getInt(7) == 1, row.getInt(8) == 1, row.getString(9),
     )
 
     // --- Nachrichten ---
@@ -300,7 +302,14 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     fun observeChats(): Flow<List<ChatPreview>> = changes.map { chats() }.flowOn(Dispatchers.IO)
 
     fun observeContacts(): Flow<List<Contact>> = changes
-        .map { query("SELECT $CONTACT FROM contacts WHERE listed = 1 ORDER BY username", read = ::readContact) }.flowOn(Dispatchers.IO)
+        .map { query("SELECT $CONTACT FROM contacts WHERE listed = 1", read = ::readContact).sortedBy { it.title.lowercase() } }.flowOn(Dispatchers.IO)
+
+    /** Selbst vergebene Namen nach Benutzername. */
+    fun observeNicknames(): Flow<Map<String, String>> = changes
+        .map { query("SELECT username, nickname FROM contacts WHERE nickname IS NOT NULL") { it.getString(0) to it.getString(1) }.toMap() }
+        .distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    fun observeBackupCode(): Flow<String?> = changes.map { backupCode() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     fun observeGroup(id: String?): Flow<Group?> = changes.map { id?.let(::group) }.flowOn(Dispatchers.IO)
 
@@ -339,7 +348,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
             it.getString(0) to it.getInt(1)
         }.toMap()
         val people = query("SELECT $CONTACT FROM contacts WHERE listed = 1 ORDER BY username", read = ::readContact)
-            .map { ChatPreview(it.username, it.verified, last[it.username], unread[it.username] ?: 0) }
+            .map { ChatPreview(it.username, it.verified, last[it.username], unread[it.username] ?: 0, it.title) }
         val groups = groups().map { ChatPreview(it.chat, false, last[it.chat], unread[it.chat] ?: 0, it.name) }
         return (people + groups)
             .sortedByDescending { it.last?.timestamp ?: Long.MIN_VALUE }
@@ -347,7 +356,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     private companion object {
         const val SEARCH_LIMIT = 100
-        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture"
+        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname"
         const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at, sender"
         const val GROUP = "id, name, members, admin, revision, timer, status, muted"
         const val DELIVERY = "envelope_id, chat, message_id, member, state"
@@ -381,6 +390,8 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
             "ALTER TABLE contacts ADD COLUMN has_picture INTEGER NOT NULL DEFAULT 0",
             "CREATE TABLE pictures (username TEXT PRIMARY KEY, jpeg BLOB NOT NULL, version INTEGER NOT NULL)",
         )
+        val VERSION_6 = listOf("ALTER TABLE contacts ADD COLUMN nickname TEXT")
+
         /** Nur bei Reaktionen gesetzt. Solche Zeilen sind keine eigenen Nachrichten. */
         val VERSION_3 = listOf(
             "ALTER TABLE messages ADD COLUMN target TEXT",

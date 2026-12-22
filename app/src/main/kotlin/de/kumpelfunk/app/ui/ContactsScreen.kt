@@ -19,7 +19,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -37,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.core.store.title
 
 /** Die Leiste unten auf den drei Hauptseiten. */
 @Composable
@@ -58,11 +58,12 @@ fun BottomBar(selected: String, onSelect: (String) -> Unit) = NavigationBar {
 @Composable
 fun ContactsScreen(container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onOpen: (String) -> Unit) {
     val contacts by remember { container.store.observeContacts() }.collectAsStateWithLifecycle(null)
-    Scaffold(
+    MainScaffold(
         topBar = {
             TopAppBar(
                 { Text(stringResource(R.string.tab_contacts), fontWeight = FontWeight.Bold) },
                 actions = { IconButton(onAdd) { Icon(Icons.Default.Add, stringResource(R.string.add_title)) } },
+                colors = mainTopBarColors(),
             )
         },
         bottomBar = bottomBar,
@@ -80,9 +81,12 @@ fun ContactsScreen(container: AppContainer, bottomBar: @Composable () -> Unit, o
                         Avatar(contact.username)
                         Column(Modifier.weight(1f)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(contact.username, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
+                                Text(contact.title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (contact.verified) VerifiedIcon()
+                            }
+                            if (contact.nickname != null) {
+                                Text(contact.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (contact.blocked) {
                                 Text(stringResource(R.string.contact_blocked), style = MaterialTheme.typography.bodySmall,

@@ -10,4 +10,8 @@ trap 'rm -rf "$tmp"' EXIT
 sqlite3 /var/lib/kumpelfunk/kumpelfunk.db ".backup '$tmp/kumpelfunk.db'"
 gzip "$tmp/kumpelfunk.db"
 age -R /etc/kumpelfunk/backup.pub -o "$dir/$(date +%F).db.gz.age" "$tmp/kumpelfunk.db.gz"
+# Ohne diesen Schlüssel wären nach einem Schaden alle gesperrten Namen wieder frei.
+if [ -f /var/lib/kumpelfunk/names.key ]; then
+  age -R /etc/kumpelfunk/backup.pub -o "$dir/$(date +%F).names.key.age" /var/lib/kumpelfunk/names.key
+fi
 find "$dir" -name '*.age' -mtime +13 -delete

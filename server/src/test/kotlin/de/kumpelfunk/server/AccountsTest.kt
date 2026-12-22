@@ -57,14 +57,14 @@ class AccountsTest {
 
     @Test
     fun einladungFuerDreiGehtGenauDreimal() = serverTest {
-        val code = Accounts(db, clock).createInvite(uses = 3)
+        val code = Accounts(db, clock, NameHash.load(dir)).createInvite(uses = 3)
         for (name in listOf("anna", "bob", "carl")) assertEquals(201, register(TestUser(name), code).status.value)
         assertEquals(403, register(TestUser("dora"), code).status.value)
     }
 
     @Test
     fun dauerEinladungLaeuftNichtAb() = serverTest {
-        val code = Accounts(db, clock).createInvite(uses = 5, days = null)
+        val code = Accounts(db, clock, NameHash.load(dir)).createInvite(uses = 5, days = null)
         clock.advance(Duration.ofDays(400))
         cleanup(db, clock.instant())
         assertEquals(201, register(TestUser("anna"), code).status.value)
@@ -194,8 +194,8 @@ class AccountsTest {
     @Test
     fun sperrenMachtTokenUngueltigUndNamenFrei() = serverTest {
         val old = user("anna")
-        assertEquals(true, Accounts(db, clock).revoke("anna"))
-        assertEquals(false, Accounts(db, clock).revoke("anna"))
+        assertEquals(true, Accounts(db, clock, NameHash.load(dir)).revoke("anna"))
+        assertEquals(false, Accounts(db, clock, NameHash.load(dir)).revoke("anna"))
         assertEquals(401, keys("anna", old.token).status.value)
         val new = user("anna")
         assertNotEquals(old.accountId, new.accountId)

@@ -91,7 +91,7 @@ class BlockTest {
     fun nachrichtenEinesGesperrtenKontosKommenNochAn() = serverTest {
         val (anna, bob) = user("anna") to user("bob")
         connect(anna).apply { send(message("m1", bob)); next(); close() }
-        Accounts(db, clock).revoke("anna")
+        Accounts(db, clock, NameHash.load(dir)).revoke("anna")
         val b = connect(bob)
         assertEquals("anna", assertIs<ServerFrame.Deliver>(b.next()).from)
         b.send(ClientFrame.Ack("anna", "m1"))

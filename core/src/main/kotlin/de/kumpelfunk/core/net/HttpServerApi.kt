@@ -5,10 +5,12 @@ import de.kumpelfunk.core.wire.ChallengeResponse
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.ErrorResponse
 import de.kumpelfunk.core.wire.KeyBundle
+import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.PushTokenRequest
 import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.RegisterResponse
+import de.kumpelfunk.core.wire.RestoreRequest
 import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.SessionRequest
 import de.kumpelfunk.core.wire.SessionResponse
@@ -52,6 +54,13 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
 
     override suspend fun register(request: RegisterRequest): RegisterResponse =
         json(HttpMethod.Post, "/v1/register") { body(request) }
+
+    override suspend fun restoreAccount(
+        username: String, authKey: ByteArray, keys: KeyUpload, sign: (ByteArray) -> ByteArray,
+    ): RegisterResponse {
+        val nonce = json<ChallengeResponse>(HttpMethod.Post, "/v1/auth/challenge") { body(ChallengeRequest(username)) }.nonce
+        return json(HttpMethod.Post, "/v1/account/restore") { body(RestoreRequest(username, nonce, sign(nonce), authKey, keys)) }
+    }
 
     override suspend fun login(username: String, sign: (ByteArray) -> ByteArray) {
         val nonce = json<ChallengeResponse>(HttpMethod.Post, "/v1/auth/challenge") { body(ChallengeRequest(username)) }.nonce

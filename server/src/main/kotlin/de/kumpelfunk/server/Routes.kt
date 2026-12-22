@@ -11,6 +11,7 @@ import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.PushTokenRequest
 import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.RegisterResponse
+import de.kumpelfunk.core.wire.RestoreRequest
 import de.kumpelfunk.core.wire.SessionRequest
 import de.kumpelfunk.core.wire.SessionResponse
 import de.kumpelfunk.core.wire.SignedKeysUpload
@@ -66,8 +67,9 @@ class Services(
     blobDir: Path,
     limits: Limits,
     val push: Push,
+    names: NameHash,
 ) {
-    val accounts = Accounts(db, clock)
+    val accounts = Accounts(db, clock, names)
     val auth = Auth(accounts, clock)
     val limiter = RateLimiter(clock)
     val blobs = Blobs(blobDir, db, clock, limits.blobBytesPerAccount)
@@ -109,8 +111,9 @@ fun Application.kumpelfunkModule(
     limits: Limits = Limits(),
     pushSender: PushSender? = null,
     pushTimings: PushTimings = PushTimings(),
+    names: NameHash = NameHash.load(blobDir.toAbsolutePath().parent),
 ): Push {
-    val services = Services(db, clock, blobDir, limits, Push(db, pushSender, pushTimings, this))
+    val services = Services(db, clock, blobDir, limits, Push(db, pushSender, pushTimings, this), names)
     val accounts = services.accounts
 
     install(WebSockets) {
@@ -161,6 +164,24 @@ fun Application.kumpelfunkModule(
                 Registration.BadInvite -> throw ApiException(HttpStatusCode.Forbidden, ErrorCodes.BAD_INVITE)
                 Registration.NameTaken -> throw ApiException(HttpStatusCode.Conflict, ErrorCodes.NAME_TAKEN)
             }
+        }
+        post("/v1/account/restore") {
+            services.limit("login:" + call.clientIp(), 30)
+            val request = call.receiveJson<RestoreRequest>()
+            if (!AuthSignature.isValidKey(request.authKey) || !valid(request.keys)) badRequest()
+            // Ging nur die Antwort verloren, gilt schon der neue Schlüssel, den sonst niemand kennt.
+            val known = accounts.authKey(request.username)
+            if (known != null && known.second.contentEquals(request.authKey)) {
+                return@post call.respondJson(HttpStatusCode.OK, RegisterResponse(known.first))
+            }
+            val identity = known?.let { accounts.identityKey(it.first) }
+            val proven = services.auth.redeem(request.username, request.nonce) && identity != null &&
+                AuthSignature.verifyRestore(identity, request.username, request.nonce, request.signature)
+            if (!proven) throw ApiException(HttpStatusCode.Unauthorized)
+            if (!identity.contentEquals(request.keys.identityKey)) badRequest()
+            val next = accounts.restore(known!!.first, request)
+            services.delivery.wakeAll()
+            call.respondJson(HttpStatusCode.OK, RegisterResponse(next))
         }
         post("/v1/auth/challenge") {
             services.limit("auth:" + call.clientIp(), 60)

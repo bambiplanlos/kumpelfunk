@@ -33,6 +33,14 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import de.kumpelfunk.core.backup.BackupUnreadableException
+import de.kumpelfunk.core.backup.Backups
+import de.kumpelfunk.core.store.title
+import java.io.InputStream
+import java.io.OutputStream
+
+/** Die Datei mit der Sicherung ließ sich nicht schreiben oder lesen. */
+class BackupFileException(cause: Throwable) : Exception("backup file", cause)
 
 /** Baut alle Teile der App einmal zusammen. Öffnet die Datenbank, also nicht im UI-Thread erzeugen. */
 class AppContainer(context: Context, api: ServerApi? = null, name: String = "main") {
@@ -44,15 +52,14 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
     val settings = Settings(context, name)
     val wallpapers = Wallpapers(EncryptedImageFiles(File(dir, "wallpapers"), vault.key("images"))) { settings.chatBackground.value }
     val store = SqlKumpelfunkStore(File(dir, "kumpelfunk.db"), vault.key("database"))
-    val client = KumpelfunkClient(
-        store,
-        SignalCryptoEngine(store),
-        api ?: HttpServerApi.create { settings.serverUrl },
-        EncryptedImageFiles(File(dir, "images"), vault.key("images")),
-        Clock.systemUTC(),
-    )
+    private val crypto = SignalCryptoEngine(store)
+    private val images = EncryptedImageFiles(File(dir, "images"), vault.key("images"))
+    private val backups = Backups(store, crypto, images, Clock.systemUTC())
+    val client = KumpelfunkClient(store, crypto, api ?: HttpServerApi.create { settings.serverUrl }, images, Clock.systemUTC())
 
-    val notifier = Notifier(context, title = { chat -> Group.idOf(chat)?.let(store::group)?.name ?: chat }, detail = { settings.notificationDetail.value })
+    val notifier = Notifier(context, title = { chat ->
+        Group.idOf(chat)?.let(store::group)?.name ?: store.contact(chat)?.title ?: chat
+    }, detail = { settings.notificationDetail.value })
 
     /** Meldet das Handy zum Wecken an. Nur die echte App setzt das, Tests nicht. */
     var startPush: () -> Unit = {}
@@ -144,7 +151,44 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
         forget()
     }
 
+    // --- Sicherung ---
+
+    /** Schreibt alles mit dem gespeicherten Code und liest es zur Probe wieder ein. */
+    fun backup(write: () -> OutputStream, read: () -> InputStream) = file {
+        val code = checkNotNull(store.backupCode()) { "no code" }
+        backups.write(write(), code, wallpapers.export())
+        try {
+            settings.setLastBackup(backups.check(read(), code).created)
+        } catch (e: BackupUnreadableException) {
+            throw BackupFileException(e)
+        }
+    }
+
+    /** Danach fehlt noch [KumpelfunkClient.restoreAccount]. */
+    fun restore(code: String, read: () -> InputStream) = file {
+        val restored = backups.restore(read(), code)
+        wallpapers.import(restored.extras)
+        settings.setLastBackup(restored.info.created)
+    }
+
+    fun cancelRestore() {
+        client.resetLocal()
+        forget()
+    }
+
+    /** Sonst sähe ein Fehler am Speicherort aus wie fehlendes Netz. */
+    private fun <T> file(block: () -> T): T = try {
+        block()
+    } catch (e: IOException) {
+        throw BackupFileException(e)
+    } catch (e: SecurityException) {
+        throw BackupFileException(e)
+    }
+
     private fun forget() {
+        settings.setLastBackup(0)
+        settings.setBackupReminder(false)
+        settings.setBackupSnooze(0)
         wallpapers.clear()
         stopPush()
         FetchWorker.stopPolling(appContext)

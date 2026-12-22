@@ -117,7 +117,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
         onBack()
     }
     val members by remember(username) { container.store.observeMembers(groupId) }.collectAsStateWithLifecycle(emptyList())
-    val title = if (groupId == null) username else group?.name.orEmpty()
+    val title = if (groupId == null) displayName(username) else group?.name.orEmpty()
     val reactionRows by remember(username) { container.store.observeReactions(username) }
         .collectAsStateWithLifecycle(emptyList())
     val reactions = remember(reactionRows) { currentReactions(reactionRows) }
@@ -195,7 +195,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
         TopAppBar(
             title = {
                 Row(Modifier.clickable(onClick = onContact), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Avatar(title, 38.dp, user = username.takeIf { groupId == null })
+                    if (groupId == null) Avatar(username, 38.dp) else Avatar(title, 38.dp, user = null)
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -204,6 +204,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                             )
                             if (contact?.verified == true) VerifiedIcon()
                         }
+                        if (groupId == null && title != username) Text(username, style = MaterialTheme.typography.labelSmall)
                         group?.let {
                             Text(
                                 pluralStringResource(R.plurals.group_people, it.members.size, it.members.size),
@@ -250,7 +251,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                             }
                             val content = message.content
                             if (content is Content.Timer) TimerNotice(container, message, content)
-                            else if (content is Content.GroupNotice) Pill(groupNotice(LocalContext.current, message, content))
+                            else if (content is Content.GroupNotice) Pill(groupNotice(LocalContext.current, message, content, nameLookup()))
                             else {
                                 val answer = canAnswer(message) && contact?.blocked != true && (groupId == null || group?.status == GroupStatus.ACTIVE)
                                 MessageBubble(
@@ -390,7 +391,7 @@ private fun MessageBubble(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     if (showSender) Text(
-                        message.sender.orEmpty(), color = senderColor(message.sender.orEmpty(), !colors.isLight()),
+                        displayName(message.sender.orEmpty()), color = senderColor(message.sender.orEmpty(), !colors.isLight()),
                         style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     message.content?.replyTo?.let { id ->
@@ -460,7 +461,7 @@ private fun Pill(text: String) = Box(Modifier.fillMaxWidth().padding(vertical = 
 private fun TimerNotice(container: AppContainer, message: StoredMessage, content: Content.Timer) {
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Pill(timerNotice(LocalContext.current, message.chat, message.outgoing, content.seconds))
+        Pill(timerNotice(LocalContext.current, displayName(message.chat), message.outgoing, content.seconds))
         StateSign(message.state, MaterialTheme.colorScheme.onSurfaceVariant, onResend = {
             scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
         })

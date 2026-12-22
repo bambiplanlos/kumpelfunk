@@ -18,9 +18,12 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.data.AppContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import de.kumpelfunk.app.data.Wallpapers
 
 private const val WELCOME = "welcome"
 private const val REGISTER = "register"
+private const val RESTORE = "restore"
+private const val BACKUP = "backup"
 private const val CONTACT = "contact/"
 const val CHATS = "chats"
 const val CONTACTS = "contacts"
@@ -46,10 +49,11 @@ fun KumpelfunkRoot(
         container.store.observeAccount().collect { account ->
             if (account != null) {
                 if (route == null) route = CHATS
-            } else if (route !in setOf(WELCOME, REGISTER)) {
+            } else if (route !in setOf(WELCOME, REGISTER, RESTORE)) {
                 // Beim ersten Start oder nachdem das Konto gelöscht wurde. Entwürfe gehören dann auch weg.
                 if (route != null) generation++
-                route = if (container.settings.consented) REGISTER else WELCOME
+                val restoring = withContext(Dispatchers.IO) { container.client.restoring() } != null
+                route = if (restoring) RESTORE else if (container.settings.consented) REGISTER else WELCOME
             }
         }
     }
@@ -60,7 +64,7 @@ fun KumpelfunkRoot(
     // Antippen einer Benachrichtigung führt direkt in den Chat.
     LaunchedEffect(openChat.value, route == null) {
         val chat = openChat.value ?: return@LaunchedEffect
-        if (route == null || route == REGISTER || route == WELCOME) return@LaunchedEffect
+        if (route == null || route in setOf(REGISTER, WELCOME, RESTORE)) return@LaunchedEffect
         route = CHAT + chat
         openChat.value = null
     }
@@ -72,30 +76,36 @@ fun KumpelfunkRoot(
             current.startsWith(CONTACT) -> CHAT + current.removePrefix(CONTACT)
             current.startsWith(ADD_MEMBERS) -> "$CONTACT#" + current.removePrefix(ADD_MEMBERS)
             current == NEW_GROUP -> ADD
-            current == WALLPAPER -> SETTINGS
+            current in setOf(WALLPAPER, WALLPAPER + Wallpapers.APP, BACKUP) -> SETTINGS
             current.startsWith(WALLPAPER) -> CONTACT + current.removePrefix(WALLPAPER)
             else -> CHATS
         }
     }
-    BackHandler(enabled = current != CHATS && current != REGISTER && current != WELCOME, onBack = back)
+    BackHandler(enabled = current !in setOf(CHATS, REGISTER, WELCOME, RESTORE), onBack = back)
     val versions by remember { container.store.observePictures() }.collectAsStateWithLifecycle(emptyMap())
+    val names by remember { container.store.observeNicknames() }.collectAsStateWithLifecycle(emptyMap())
     val cache = remember { LruCache<String, Bitmap>(80) }
     val pictures = remember(versions) { Pictures(versions, cache, container.store::picture) }
     val bottomBar = @Composable { BottomBar(current) { route = it } }
-    CompositionLocalProvider(LocalPictures provides pictures) { states.SaveableStateProvider("$generation/$current") {
+    CompositionLocalProvider(LocalPictures provides pictures, LocalNames provides names) { WithBackdrop(container, current in setOf(CHATS, CONTACTS, SETTINGS)) { states.SaveableStateProvider("$generation/$current") {
         when {
             current == WELCOME -> WelcomeScreen(onAccepted = {
                 container.settings.consented = true
                 route = REGISTER
             })
-            current == REGISTER -> RegisterScreen(container, onDone = { route = CHATS })
+            current == REGISTER -> RegisterScreen(container, onRestore = { route = RESTORE }, onDone = { route = CHATS })
+            current == RESTORE -> RestoreScreen(container, onBack = { route = REGISTER }, onDone = { route = CHATS })
+            current == BACKUP -> BackupScreen(container, onBack = back)
             current == CHATS -> ChatListScreen(
-                container, bottomBar, onAdd = { route = ADD }, onOpen = { route = CHAT + it },
+                container, bottomBar, onAdd = { route = ADD }, onBackup = { route = BACKUP }, onOpen = { route = CHAT + it },
             )
             current == CONTACTS -> ContactsScreen(
                 container, bottomBar, onAdd = { route = ADD }, onOpen = { route = CHAT + it },
             )
-            current == SETTINGS -> SettingsScreen(container, deviceSecure, bottomBar, onWallpaper = { route = WALLPAPER })
+            current == SETTINGS -> SettingsScreen(
+                container, deviceSecure, bottomBar, onWallpaper = { route = WALLPAPER },
+                onAppWallpaper = { route = WALLPAPER + Wallpapers.APP }, onBackup = { route = BACKUP },
+            )
             current.startsWith(WALLPAPER) -> WallpaperScreen(container, current.removePrefix(WALLPAPER).ifEmpty { null }, onDone = back)
             current == ADD -> AddContactScreen(container, onBack = back, onAdded = { route = CHAT + it }, onGroup = { route = NEW_GROUP })
             current == NEW_GROUP -> PickMembersScreen(container, null, onBack = back, onDone = { route = CHAT + it })
@@ -120,5 +130,5 @@ fun KumpelfunkRoot(
             )
             current.startsWith(VERIFY) -> VerifyScreen(container, current.removePrefix(VERIFY), onBack = back)
         }
-    } }
+    } } }
 }

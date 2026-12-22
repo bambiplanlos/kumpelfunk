@@ -5,6 +5,12 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.app.data.ChatBackground
+import de.kumpelfunk.app.data.Wallpaper
+import de.kumpelfunk.core.backup.BackupCode
+import de.kumpelfunk.core.backup.BackupUnreadableException
+import de.kumpelfunk.core.client.ConnectionState
+import java.io.File
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.HttpServerApi
@@ -12,6 +18,8 @@ import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.currentReactions
 import kotlin.random.Random
 import kotlin.test.assertContentEquals
+import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlin.test.assertFailsWith
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -75,6 +83,54 @@ class LiveServerTest {
         } finally {
             a.disconnect()
             b.disconnect()
+        }
+    }
+
+    /** Sicherung in eine echte Datei, neues Handy, altes abgemeldet. */
+    @Test
+    fun umzugMitSicherung(): Unit = runBlocking {
+        assumeTrue(invite != null)
+        val anna = "anna_" + Random.nextInt(100_000, 999_999)
+        val bob = "bob_" + Random.nextInt(100_000, 999_999)
+        val a = container(anna)
+        val b = container(bob)
+        val phone = container("$anna-neu")
+        val file = File(context.cacheDir, "umzug.sicherung")
+        try {
+            a.client.register(invite!!, anna)
+            b.client.register(invite, bob)
+            a.connect()
+            b.connect()
+            a.client.addContact(bob)
+            b.client.addContact(anna)
+            val image = Random.nextBytes(300_000)
+            a.client.sendImage(bob, image, 10, 10)
+            a.client.setNickname(bob, "Bob Arbeit")
+            a.wallpapers.set(bob, Wallpaper(ChatBackground.PHOTO, dim = 20), byteArrayOf(1, 2, 3))
+            eventually { b.store.messages(anna).size == 1 && a.store.outbox().isEmpty() }
+            a.store.saveBackupCode(BackupCode.create())
+            val code = a.store.backupCode()!!
+            a.backup(file::outputStream, file::inputStream)
+            assertFailsWith<BackupUnreadableException> { phone.restore(BackupCode.create(), file::inputStream) }
+            phone.restore(code, file::inputStream)
+            assertTrue(phone.client.restoreAccount())
+            phone.connect()
+            eventually { a.client.connection.value == ConnectionState.ACCOUNT_REVOKED }
+            assertContentEquals(image, phone.client.loadAttachment(phone.store.messages(bob).single()))
+            assertEquals("Bob Arbeit", phone.store.contact(bob)!!.nickname)
+            assertEquals(20, phone.wallpapers.of(bob).dim)
+            eventually { phone.store.outbox().isEmpty() }
+            b.client.sendText(anna, "neues Handy?")
+            eventually { phone.store.messages(bob).any { (it.content as? Content.Text)?.text == "neues Handy?" } }
+            phone.client.sendText(bob, "ja")
+            eventually { b.store.messages(anna).any { (it.content as? Content.Text)?.text == "ja" } }
+            phone.deleteAccount()
+            // Der Name bleibt nach dem Löschen gesperrt.
+            assertEquals("NAME_TAKEN", assertFailsWith<ApiRejected> { phone.client.register(invite, anna) }.code)
+            b.deleteAccount()
+        } finally {
+            for (container in listOf(a, b, phone)) container.disconnect()
+            file.delete()
         }
     }
 

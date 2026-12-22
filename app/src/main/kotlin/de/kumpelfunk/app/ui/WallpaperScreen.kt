@@ -90,10 +90,13 @@ private val NAMES = listOf(
 
 fun wallpaperName(background: ChatBackground): Int = NAMES.first { it.first == background }.second
 
-/** Ohne [chat] für alle Chats. */
+/** Ohne [chat] für alle Chats, mit [Wallpapers.APP] für die Hauptseiten. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) {
+    val app = chat == Wallpapers.APP
+    // Hinter Listen steht mehr Text als in einem Chat, deshalb wirkt ein Foto dort schwächer.
+    val newPhoto = Wallpaper(ChatBackground.PHOTO, dim = if (app) 65 else 20)
     val draft = viewModel<WallpaperDraft>(key = "wallpaper/$chat")
     val saved by container.wallpapers.chosen.collectAsStateWithLifecycle()
     val textSize by container.settings.textSize.collectAsStateWithLifecycle()
@@ -107,7 +110,7 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
     BackHandler(onBack = leave)
     LaunchedEffect(state.result) { if (state.result == "saved") leave() }
 
-    val common = draft.common || draft.choice == null && chat != null && saved[chat] == null
+    val common = draft.common || draft.choice == null && chat != null && !app && saved[chat] == null
     val wallpaper = if (draft.common) container.wallpapers.of(null, saved) else draft.choice ?: container.wallpapers.of(chat, saved)
     val stored = wallpaperPhoto(container, wallpaper)
     val photo = if (draft.photo != null && !draft.common && wallpaper.photo == null) draft.photo else stored
@@ -117,7 +120,7 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
             val jpeg = ImagePreparer(resolver).prepare(uri).jpeg
             draft.photo = decodeForDisplay(jpeg, Wallpapers.MAX_SIDE)
             draft.jpeg = jpeg
-            draft.choice = Wallpaper(ChatBackground.PHOTO, dim = 20)
+            draft.choice = newPhoto
             draft.common = false
             ""
         }
@@ -125,20 +128,25 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
     fun choose(choice: Wallpaper) { draft.choice = choice; draft.common = false }
 
     Scaffold(topBar = {
-        TopAppBar({ Text(stringResource(R.string.chat_background)) }, navigationIcon = { BackButton(leave) })
+        TopAppBar({ Text(stringResource(if (app) R.string.app_background else R.string.chat_background)) }, navigationIcon = { BackButton(leave) })
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
             Box(Modifier.weight(1f).fillMaxWidth().testTag("wallpaper/" + wallpaper.background)) {
-                ChatBackdrop(wallpaper, photo, Modifier.matchParentSize())
-                Example(textSize, Modifier.align(Alignment.BottomCenter))
+                if (app) {
+                    if (wallpaper.background != ChatBackground.PLAIN) AppBackdrop(wallpaper, photo, Modifier.matchParentSize())
+                    ExampleList()
+                } else {
+                    ChatBackdrop(wallpaper, photo, Modifier.matchParentSize())
+                    Example(textSize, Modifier.align(Alignment.BottomCenter))
+                }
             }
             if (wallpaper.background == ChatBackground.PHOTO && !common) {
                 Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    val label = stringResource(R.string.background_dim)
+                    val label = stringResource(if (app) R.string.background_fade else R.string.background_dim)
                     Text(label)
                     Slider(
                         wallpaper.dim.toFloat(), { choose(wallpaper.copy(dim = it.roundToInt())) },
-                        Modifier.weight(1f).testTag("dim").semantics { contentDescription = label }, valueRange = 0f..Wallpapers.MAX_DIM.toFloat(),
+                        Modifier.weight(1f).testTag("dim").semantics { contentDescription = label }, valueRange = (if (app) 40f else 0f)..Wallpapers.MAX_DIM.toFloat(),
                     )
                 }
                 TextButton(
@@ -147,7 +155,7 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
                 ) { Text(stringResource(R.string.background_other_photo)) }
             }
             LazyRow(Modifier.selectableGroup().testTag("choices"), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (chat != null) item {
+                if (chat != null && !app) item {
                     val all = container.wallpapers.of(null, saved)
                     Tile(stringResource(R.string.background_common), common, { draft.common = true }) {
                         ChatBackdrop(all, wallpaperPhoto(container, all), Modifier.matchParentSize())
@@ -160,7 +168,7 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
                         when {
                             !isPhoto -> choose(Wallpaper(background))
                             wallpaper.background == ChatBackground.PHOTO && !common -> Unit
-                            draft.photo != null -> choose(Wallpaper(ChatBackground.PHOTO, dim = 20))
+                            draft.photo != null -> choose(newPhoto)
                             own != null -> choose(own)
                             else -> picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                         }
@@ -175,11 +183,27 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
             Button(
                 {
                     val jpeg = draft.jpeg.takeIf { wallpaper.background == ChatBackground.PHOTO && wallpaper.photo == null }
-                    val choice = if (common) null else wallpaper
+                    val choice = wallpaper.takeUnless { common || app && it.background == ChatBackground.PLAIN }
                     task.start { container.wallpapers.set(chat, choice, jpeg); "saved" }
                 },
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp), enabled = !state.busy && (draft.choice != null || draft.common),
             ) { Text(stringResource(R.string.background_apply)) }
+        }
+    }
+}
+
+/** Erfundene Chats, um die Lesbarkeit zu beurteilen. */
+@Composable
+private fun ExampleList() = MaterialTheme(onBackdrop(MaterialTheme.colorScheme)) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+        for ((name, text) in listOf(R.string.example_name_1 to R.string.example_text_1, R.string.example_name_2 to R.string.example_text_2)) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Avatar(stringResource(name), user = null)
+                Column {
+                    Text(stringResource(name), style = MaterialTheme.typography.titleMedium)
+                    Text(stringResource(text), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
         }
     }
 }

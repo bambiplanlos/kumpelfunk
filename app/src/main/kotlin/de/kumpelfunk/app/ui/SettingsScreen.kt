@@ -17,7 +17,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -50,16 +49,20 @@ import de.kumpelfunk.app.service.NotificationDetail
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.res.painterResource
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(container: AppContainer, deviceSecure: Boolean, bottomBar: @Composable () -> Unit, onWallpaper: () -> Unit) {
+fun SettingsScreen(
+    container: AppContainer, deviceSecure: Boolean, bottomBar: @Composable () -> Unit,
+    onWallpaper: () -> Unit, onAppWallpaper: () -> Unit, onBackup: () -> Unit,
+) {
     val settings = container.settings
     val lock by settings.lockEnabled.collectAsStateWithLifecycle()
     val screenshots by settings.allowScreenshots.collectAsStateWithLifecycle()
     val username by produceState("") { value = withContext(Dispatchers.IO) { container.store.username().orEmpty() } }
-    Scaffold(topBar = {
-        TopAppBar({ Text(stringResource(R.string.settings_title), fontWeight = FontWeight.Bold) })
+    MainScaffold(topBar = {
+        TopAppBar({ Text(stringResource(R.string.settings_title), fontWeight = FontWeight.Bold) }, colors = mainTopBarColors())
     }, bottomBar = bottomBar) { padding ->
         Column(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
@@ -70,7 +73,7 @@ fun SettingsScreen(container: AppContainer, deviceSecure: Boolean, bottomBar: @C
                 Text(stringResource(R.string.settings_account, username), style = MaterialTheme.typography.titleMedium)
             }
             ProfilePictureSettings(container, username)
-            AppearanceSettings(container, onWallpaper)
+            AppearanceSettings(container, onWallpaper, onAppWallpaper)
             Group(stringResource(R.string.settings_security)) {
                 SwitchRow(
                     R.string.settings_lock, if (deviceSecure) R.string.settings_lock_hint else R.string.settings_lock_missing,
@@ -83,6 +86,10 @@ fun SettingsScreen(container: AppContainer, deviceSecure: Boolean, bottomBar: @C
                 )
             }
             Group(stringResource(R.string.settings_notifications)) { NotificationSettings(container) }
+            Group {
+                val last by settings.lastBackup.collectAsStateWithLifecycle()
+                ActionRow(painterResource(R.drawable.ic_backup), stringResource(R.string.backup), lastBackupText(last), onClick = onBackup)
+            }
             if (BuildConfig.DEBUG) ServerAddress(container)
             Group(stringResource(R.string.settings_more)) { Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { LegalLinks() } }
             DeleteAccount(container, username)

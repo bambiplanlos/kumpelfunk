@@ -42,6 +42,9 @@ import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.core.wire.Username
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.material.icons.filled.Edit
+import de.kumpelfunk.core.store.MAX_NICKNAME
+import de.kumpelfunk.core.store.title
 
 const val CONTACT_MAIL = "kontakt.kumpelfunk@gmail.com"
 
@@ -71,13 +74,19 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
         ) {
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
                 Avatar(username, 88.dp)
-                Text(username, style = MaterialTheme.typography.titleLarge)
+                Text(contact?.title ?: username, style = MaterialTheme.typography.titleLarge)
+                if (contact?.nickname != null) Text(username, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
                     stringResource(if (contact?.verified == true) R.string.verify_done else R.string.verify_open, username),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Group {
+                ActionRow(
+                    rememberVectorPainter(Icons.Default.Edit), stringResource(R.string.nickname),
+                    contact?.nickname ?: stringResource(R.string.nickname_none), enabled = !state.busy && contact != null,
+                ) { asking = "nickname" }
+                GroupDivider()
                 ActionRow(
                     rememberVectorPainter(Icons.Default.CheckCircle), stringResource(R.string.contact_verify),
                     stringResource(R.string.contact_verify_hint), onClick = onVerify,
@@ -118,6 +127,10 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
         }
     }
     when (asking) {
+        "nickname" -> RenameDialog(
+            stringResource(R.string.nickname), contact?.nickname.orEmpty(), MAX_NICKNAME, { asking = null },
+            stringResource(R.string.nickname_hint, username),
+        ) { task.start { container.client.setNickname(username, it); "" } }
         "timer" -> TimerDialog(contact?.timer, { asking = null }) { seconds ->
             task.start { container.client.setTimer(username, seconds); "" }
         }

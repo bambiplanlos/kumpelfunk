@@ -91,7 +91,7 @@ class ServerTest(val http: HttpClient, val db: Database, val clock: TestClock, v
 
     suspend inline fun <reified T> HttpResponse.read(): T = WireJson.decodeFromString(serializer<T>(), bodyAsText())
 
-    fun invite(): String = Accounts(db, clock).createInvite()
+    fun invite(): String = Accounts(db, clock, NameHash.load(dir)).createInvite()
 
     suspend fun register(user: TestUser, invite: String = invite()): HttpResponse =
         post("/v1/register", RegisterRequest(invite, user.name, user.engine.authPublicKey(), user.keys))

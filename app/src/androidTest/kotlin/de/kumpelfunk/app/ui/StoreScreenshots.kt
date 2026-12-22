@@ -6,13 +6,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import de.kumpelfunk.app.data.Accent
@@ -33,6 +36,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
+import de.kumpelfunk.app.data.Wallpapers
 
 /** Bilder für den Play Store mit erfundenen Chats. Läuft nur mit „-e screenshots ja“. */
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -48,7 +52,7 @@ class StoreScreenshots {
     @After
     fun closeScreen() = screen.close()
 
-    private fun save(name: String) {
+    private fun save(name: String, node: SemanticsNodeInteraction = compose.onRoot()) {
         // Eine geänderte Einstellung kommt erst einen Moment später an.
         repeat(3) {
             Thread.sleep(150)
@@ -58,7 +62,7 @@ class StoreScreenshots {
         // Das Bild kommt aus dem Fenster und zeigt sonst noch den vorigen Stand.
         Thread.sleep(200)
         val dir = File(ApplicationProvider.getApplicationContext<android.content.Context>().getExternalFilesDir(null), "store").apply { mkdirs() }
-        val image = compose.onRoot().captureToImage().asAndroidBitmap()
+        val image = node.captureToImage().asAndroidBitmap()
         File(dir, "$name.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
@@ -211,5 +215,85 @@ class StoreScreenshots {
         compose.onNodeWithText("Chat-Hintergrund").press()
         compose.await("Abdunkeln")
         save("h7_auswahl_foto")
+    }
+
+    @Test
+    fun sicherung() {
+        container.store.saveContact(Contact("kathrin", "acc", ByteArray(33), true, nickname = "Kathrin vom Verein"))
+        container.store.saveContact(Contact("opa_heinz", "acc", ByteArray(33), true))
+        say("opa_heinz", "Bis später!", false, 30)
+        say("kathrin", "Moin! Kommst du am Samstag mit?", false, 14)
+        container.settings.setBackupReminder(true)
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        compose.await("Zeit für eine neue Sicherung")
+        save("i1_erinnerung")
+        compose.onNodeWithText("Kathrin vom Verein").performClick()
+        compose.await("Moin! Kommst du am Samstag mit?")
+        save("i2_chat")
+        compose.onNodeWithText("Kathrin vom Verein").performClick()
+        compose.await("Eigener Name")
+        save("i3_kontakt")
+        compose.onNodeWithText("Eigener Name").press()
+        compose.onNodeWithTag("rename").assertExists()
+        save("i4_name", compose.onNode(isDialog()))
+        compose.onNodeWithText("Abbrechen").press()
+        repeat(2) {
+            compose.onNodeWithContentDescription("Zurück").performClick()
+            compose.waitForIdle()
+        }
+        compose.await("Zeit für eine neue Sicherung")
+        compose.onNodeWithText("Chats sichern").press()
+        compose.await("Jetzt sichern")
+        save("i5_sichern")
+        compose.onNodeWithText("Jetzt sichern").press()
+        compose.await("Weiter")
+        save("i6_code", compose.onNode(isDialog()))
+    }
+
+    @Test
+    fun einspielen() {
+        val fresh = testContainer(FakeServerApi(), registeredAs = null)
+        screen.show { KumpelfunkTheme(fresh.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(fresh) } } }
+        compose.await("Loslegen")
+        save("i7_anmelden")
+        compose.onNodeWithText("Sicherung einspielen").press()
+        compose.await("Datei auswählen")
+        compose.onNodeWithTag("backupCode").performTextInput("123456789012")
+        save("i8_einspielen")
+    }
+
+    @Test
+    fun appHintergrund() {
+        for (name in listOf("kathrin", "opa_heinz")) container.store.saveContact(Contact(name, "acc", ByteArray(33), true))
+        say("opa_heinz", "Bis später!", false, 30)
+        say("kathrin", "Moin! Kommst du am Samstag mit?", false, 14, read = false)
+        // Bunt mit harten Kanten: der ungünstigste Fall für die Lesbarkeit.
+        val photo = Bitmap.createBitmap(300, 500, Bitmap.Config.ARGB_8888)
+        for (y in 0 until 500) for (x in 0 until 300) photo.setPixel(
+            x, y, if ((x / 50 + y / 50) % 2 == 0) android.graphics.Color.WHITE else android.graphics.Color.rgb(x * 200 / 300, 20, y / 3),
+        )
+        val jpeg = java.io.ByteArrayOutputStream().also { photo.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray()
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        compose.await("Bis später!")
+        for (dark in listOf(false, true)) {
+            container.settings.setThemeMode(if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
+            val end = if (dark) "_dunkel" else "_hell"
+            for (background in listOf(ChatBackground.MINE, ChatBackground.FOREST, ChatBackground.STARS, ChatBackground.DOTS)) {
+                container.wallpapers.set(Wallpapers.APP, Wallpaper(background))
+                save("j1_" + background.name.lowercase() + end)
+            }
+            container.wallpapers.set(Wallpapers.APP, Wallpaper(ChatBackground.PHOTO, dim = 65), jpeg)
+            save("j2_foto$end")
+            compose.onNodeWithTag("tab/settings").performClick()
+            compose.await("App-Hintergrund")
+            save("j3_einstellungen$end")
+            compose.onNodeWithText("App-Hintergrund").press()
+            compose.await("Abschwächen")
+            save("j4_auswahl$end")
+            compose.onNodeWithContentDescription("Zurück").performClick()
+            compose.await("App-Hintergrund")
+            compose.onNodeWithTag("tab/chats").performClick()
+            compose.await("Bis später!")
+        }
     }
 }

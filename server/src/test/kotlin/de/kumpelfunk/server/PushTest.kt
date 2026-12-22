@@ -154,7 +154,7 @@ class PushTest {
         assertEquals(1, count("push_tokens"))
         assertEquals(400, token(bob, ""))
         assertEquals(400, token(bob, "x".repeat(5_000)))
-        Accounts(db, clock).revoke("bob")
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
         assertEquals(0, count("push_tokens"))
     }
 

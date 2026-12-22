@@ -25,7 +25,7 @@ fun signalAddress(username: String) = SignalProtocolAddress(username, 1)
  * die Regeln für Signal-Schlüssel stehen einmalig hier.
  */
 abstract class KumpelfunkStore : SignalProtocolStore {
-    private companion object { const val PENDING = "pendingRegistration" }
+    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode" }
 
     protected enum class Kind { LOCAL, SESSION, PRE_KEY, SIGNED_PRE_KEY, KYBER_PRE_KEY, USED_BASE_KEY }
 
@@ -109,14 +109,28 @@ abstract class KumpelfunkStore : SignalProtocolStore {
         put(Kind.LOCAL, "username", username.toByteArray())
         put(Kind.LOCAL, "accountId", accountId.toByteArray())
         remove(Kind.LOCAL, PENDING)
+        remove(Kind.LOCAL, RESTORE)
     }
 
     /** Angefangene Registrierung, deren Antwort noch aussteht. Enthält nur öffentliche Schlüssel. */
     internal fun pendingRegistration(): ByteArray? = get(Kind.LOCAL, PENDING)
     internal fun savePendingRegistration(request: ByteArray) = put(Kind.LOCAL, PENDING, request)
 
+    /** Eingelesene Sicherung, deren Konto der Server noch nicht bestätigt hat. */
+    internal fun pendingRestore(): ByteArray? = get(Kind.LOCAL, RESTORE)
+    internal fun savePendingRestore(restore: ByteArray) = put(Kind.LOCAL, RESTORE, restore)
+
+    internal fun lastKeyId(): Int = get(Kind.LOCAL, "nextKeyId")?.decodeToString()?.toInt() ?: 0
+    internal fun skipKeyIds(last: Int) = put(Kind.LOCAL, "nextKeyId", last.toString().toByteArray())
+
+    fun backupCode(): String? = get(Kind.LOCAL, CODE)?.decodeToString()
+    fun saveBackupCode(code: String) = put(Kind.LOCAL, CODE, code.toByteArray())
+
     internal fun resetLocalKeys(identity: IdentityKeyPair, registrationId: Int, auth: ECKeyPair) {
-        for (kind in Kind.entries) for (key in all(kind).keys) remove(kind, key)
+        for (kind in Kind.entries) for (key in all(kind).keys) {
+            // Ein neues Konto über alten Chats behält den aufgeschriebenen Code.
+            if (kind != Kind.LOCAL || key != CODE && key != RESTORE) remove(kind, key)
+        }
         put(Kind.LOCAL, "identity", identity.serialize())
         put(Kind.LOCAL, "registrationId", registrationId.toString().toByteArray())
         put(Kind.LOCAL, "authPrivate", auth.privateKey.serialize())

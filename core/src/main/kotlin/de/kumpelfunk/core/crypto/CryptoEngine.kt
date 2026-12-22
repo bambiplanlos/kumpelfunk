@@ -20,6 +20,14 @@ class InvalidBundleException(cause: Throwable) : Exception("invalid key bundle",
 
 interface CryptoEngine {
     fun createAccountKeys(now: Long = System.currentTimeMillis()): KeyUpload
+    /**
+     * Neue Schlüssel für ein Konto aus einer Sicherung. Nur die Identität bleibt, sonst nichts, was das alte Handy
+     * noch benutzen könnte. Merkt sich, was der Server dafür bekommen muss.
+     */
+    fun restoreAccountKeys(username: String, identity: ByteArray, lastKeyId: Int, now: Long)
+
+    /** Beweist dem Server mit dem Identitätsschlüssel, dass das Konto einem gehört. */
+    fun signRestore(username: String, nonce: ByteArray): ByteArray
     fun createOneTimeKeys(count: Int): List<OneTimeKey>
 
     /**
@@ -31,6 +39,9 @@ interface CryptoEngine {
     fun authPublicKey(): ByteArray
     fun signChallenge(username: String, nonce: ByteArray): ByteArray
     fun hasSession(username: String): Boolean
+
+    /** Kennung des Handys, zu dem die Sitzung gehört, sonst null. Nach einem Umzug ist es ein anderes. */
+    fun sessionDevice(username: String): Int?
 
     /** Wirft [IdentityChangedException] oder [InvalidBundleException]. */
     fun startSession(username: String, bundle: KeyBundle)

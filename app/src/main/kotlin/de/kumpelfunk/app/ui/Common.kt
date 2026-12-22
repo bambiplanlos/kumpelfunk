@@ -54,12 +54,18 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import de.kumpelfunk.app.data.BackupFileException
+import de.kumpelfunk.core.backup.BackupUnreadableException
+import de.kumpelfunk.core.backup.NotABackupException
 
 @StringRes
 fun errorText(error: Exception): Int = when (error) {
     is IOException -> R.string.error_offline
     is InvalidImageException -> R.string.error_invalid_image
     is ImageTooLargeException -> R.string.error_image_too_large
+    is BackupFileException -> R.string.error_backup_file
+    is BackupUnreadableException -> R.string.error_backup_code
+    is NotABackupException -> R.string.error_no_backup
     is ContactException -> when (error.reason) {
         ContactException.Reason.INVALID_NAME -> R.string.error_invalid_name
         ContactException.Reason.OWN_NAME -> R.string.error_own_name
@@ -106,7 +112,7 @@ fun BackButton(onClick: () -> Unit) = IconButton(onClick) {
 /** [user] ist der Benutzername, dessen Bild erscheint. null bei Gruppen, denn die können heißen wie ein Kontakt. */
 @Composable
 fun Avatar(name: String, size: Dp = 46.dp, user: String? = name) = Box(
-    Modifier.size(size).clip(CircleShape).background(avatarColor(name)).clearAndSetSemantics { testTag = "avatar/$name" },
+    Modifier.size(size).clip(CircleShape).background(avatarColor(user ?: name)).clearAndSetSemantics { testTag = "avatar/$name" },
     contentAlignment = Alignment.Center,
 ) {
     user?.let { profilePictureOf(it) }?.let {
@@ -114,7 +120,7 @@ fun Avatar(name: String, size: Dp = 46.dp, user: String? = name) = Box(
         return@Box
     }
     Text(
-        name.take(1).uppercase(), color = Color.White, fontWeight = FontWeight.SemiBold,
+        (user?.let { displayName(it) } ?: name).take(1).uppercase(), color = Color.White, fontWeight = FontWeight.SemiBold,
         // Wächst mit dem Kreis, nicht mit der Android-Schrift, sonst liefe der Buchstabe über den Rand.
         fontSize = with(LocalDensity.current) { (size * .42f).toSp() },
     )

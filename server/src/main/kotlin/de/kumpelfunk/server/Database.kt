@@ -72,6 +72,7 @@ class Database(file: Path) : AutoCloseable {
                 blocked_account TEXT NOT NULL, PRIMARY KEY (account_id, blocked_account))""",
             """CREATE TABLE IF NOT EXISTS push_tokens (
                 account_id TEXT PRIMARY KEY REFERENCES accounts(account_id) ON DELETE CASCADE, token TEXT NOT NULL)""",
+            "CREATE TABLE IF NOT EXISTS retired_names (hash TEXT PRIMARY KEY)",
             "CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, size INTEGER NOT NULL)",
             "CREATE INDEX IF NOT EXISTS blobs_account ON blobs (account_id)",
             "CREATE INDEX IF NOT EXISTS envelopes_to ON envelopes (to_account, seq)",

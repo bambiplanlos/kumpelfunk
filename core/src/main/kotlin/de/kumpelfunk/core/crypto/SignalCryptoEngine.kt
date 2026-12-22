@@ -8,6 +8,7 @@ import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.SignedKey
 import de.kumpelfunk.core.wire.SignedKeysUpload
+import de.kumpelfunk.core.wire.WireJson
 import org.signal.libsignal.protocol.DuplicateMessageException
 import org.signal.libsignal.protocol.IdentityKey
 import org.signal.libsignal.protocol.IdentityKeyPair
@@ -34,6 +35,12 @@ import org.signal.libsignal.protocol.state.PreKeyRecord
 import org.signal.libsignal.protocol.state.SignedPreKeyRecord
 import org.signal.libsignal.protocol.util.KeyHelper
 import java.time.Clock
+import kotlinx.serialization.Serializable
+import de.kumpelfunk.core.wire.Bytes
+
+/** Umzug auf dieses Handy, den der Server noch nicht bestätigt hat. Enthält nur öffentliche Schlüssel. */
+@Serializable
+internal class PendingRestore(val username: String, val authKey: Bytes, val keys: KeyUpload)
 
 class SignalCryptoEngine(
     private val store: KumpelfunkStore,
@@ -51,6 +58,30 @@ class SignalCryptoEngine(
             createOneTimeKeys(100),
         )
     }
+
+    override fun restoreAccountKeys(username: String, identity: ByteArray, lastKeyId: Int, now: Long) =
+        store.transaction {
+            val pair = try {
+                IdentityKeyPair(identity)
+            } catch (e: InvalidKeyException) {
+                throw UndecryptableException(e)
+            }
+            val registrationId = KeyHelper.generateRegistrationId(false)
+            store.resetLocalKeys(pair, registrationId, ECKeyPair.generate())
+            // Das alte Handy hat nach der Sicherung weitere Nummern vergeben. Mehr als 24 Bit sind nicht erlaubt.
+            store.skipKeyIds((lastKeyId + SKIP_KEY_IDS).takeIf { it < MAX_KEY_ID } ?: 0)
+            val signed = createSignedKeys(now)
+            store.markSignedKeysUploaded(signed.signedPreKey.id, now)
+            val keys = KeyUpload(
+                pair.publicKey.serialize(), registrationId, signed.signedPreKey, signed.kyberPreKey, createOneTimeKeys(100),
+            )
+            store.savePendingRestore(
+                WireJson.encodeToString(PendingRestore.serializer(), PendingRestore(username, authPublicKey(), keys)).toByteArray(),
+            )
+        }
+
+    override fun signRestore(username: String, nonce: ByteArray): ByteArray =
+        AuthSignature.signRestore(store.identityKeyPair.privateKey, username, nonce)
 
     private fun createSignedKeys(now: Long): SignedKeysUpload {
         val identity = store.identityKeyPair
@@ -109,6 +140,20 @@ class SignalCryptoEngine(
 
     override fun hasSession(username: String): Boolean = store.containsSession(signalAddress(username))
 
+    override fun sessionDevice(username: String): Int? =
+        if (hasSession(username)) store.loadSession(signalAddress(username)).takeIf { it.hasSenderChain() }?.remoteRegistrationId else null
+
+    /**
+     * Haben beide gleichzeitig eine Sitzung begonnen, entscheidet libsignal, welche gilt, und das kann die zum alten
+     * Handy sein. Die liest dort niemand mehr. Archiviert bleibt sie für Nachrichten, die noch unterwegs sind.
+     */
+    private fun leaveOldDevice(username: String, message: PreKeySignalMessage) {
+        val device = sessionDevice(username) ?: return
+        if (device == message.registrationId) return
+        val address = signalAddress(username)
+        store.storeSession(address, store.loadSession(address).apply { archiveCurrentState() })
+    }
+
     override fun startSession(username: String, bundle: KeyBundle) {
         try {
             val oneTime = bundle.oneTimeKey
@@ -147,7 +192,10 @@ class SignalCryptoEngine(
 
     override fun decrypt(username: String, message: Ciphertext): ByteArray = try {
         when (message.type) {
-            CiphertextMessage.PREKEY_TYPE -> cipher(username).decrypt(PreKeySignalMessage(message.body))
+            CiphertextMessage.PREKEY_TYPE -> PreKeySignalMessage(message.body).let {
+                leaveOldDevice(username, it)
+                cipher(username).decrypt(it)
+            }
             CiphertextMessage.WHISPER_TYPE -> cipher(username).decrypt(SignalMessage(message.body))
             else -> throw UndecryptableException()
         }
@@ -181,6 +229,8 @@ class SignalCryptoEngine(
 
     private companion object {
         const val DEVICE = 1
+        const val SKIP_KEY_IDS = 100_000
+        const val MAX_KEY_ID = 0xFFFFFF - 1_000_000
         const val DAY_MILLIS = 86_400_000L
         const val ROTATE_MILLIS = 30 * DAY_MILLIS
 

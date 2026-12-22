@@ -6,6 +6,7 @@ import de.kumpelfunk.core.crypto.Ciphertext
 import de.kumpelfunk.core.crypto.CryptoEngine
 import de.kumpelfunk.core.crypto.IdentityChangedException
 import de.kumpelfunk.core.crypto.InvalidBundleException
+import de.kumpelfunk.core.crypto.PendingRestore
 import de.kumpelfunk.core.crypto.SessionExpiredException
 import de.kumpelfunk.core.crypto.UndecryptableException
 import de.kumpelfunk.core.net.ApiRejected
@@ -19,6 +20,7 @@ import de.kumpelfunk.core.store.KumpelfunkStore
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.OutboxItem
 import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.store.cleanNickname
 import de.kumpelfunk.core.store.combinedState
 import de.kumpelfunk.core.store.currentReactions
 import de.kumpelfunk.core.store.imageName
@@ -134,10 +136,76 @@ class KumpelfunkClient(
                 store.savePendingRegistration(WireJson.encodeToString(RegisterRequest.serializer(), it).toByteArray())
             }
         }
-        store.saveAccount(name, api.register(request).accountId)
+        val account = api.register(request).accountId
+        store.transaction {
+            pendingRestore()?.let { startOver(it.username, name) }
+            store.saveAccount(name, account)
+        }
+    }
+
+    // --- Sicherung ---
+
+    /** Benutzername einer eingelesenen Sicherung, deren Konto noch zurückzuholen ist. */
+    fun restoring(): String? = pendingRestore()?.username
+
+    private fun pendingRestore() =
+        store.pendingRestore()?.let { WireJson.decodeFromString(PendingRestore.serializer(), it.decodeToString()) }
+
+    /**
+     * Holt das Konto nach dem Einlesen auf dieses Handy, das alte ist damit abgemeldet. false, wenn es das Konto
+     * nicht mehr gibt. Dann bleiben die Chats, und [register] legt ein neues an.
+     */
+    suspend fun restoreAccount(): Boolean {
+        val pending = checkNotNull(pendingRestore()) { "nothing to restore" }
+        val account = try {
+            api.restoreAccount(pending.username, pending.authKey, pending.keys) { nonce ->
+                crypto.signRestore(pending.username, nonce)
+            }.accountId
+        } catch (e: ApiRejected) {
+            if (e.status == 401) return false else throw e
+        }
+        store.transaction {
+            store.saveAccount(pending.username, account)
+            greet()
+        }
+        return true
+    }
+
+    /**
+     * Die anderen haben noch eine Sitzung mit dem alten Handy, die hier niemand lesen kann. Eine leere Reaktion
+     * beginnt eine neue und bleibt überall unsichtbar.
+     */
+    private fun greet() {
+        val hello = Content.Reaction("", null)
+        val reachable = store.contacts().filter { it.identityKey != null && it.pendingIdentityKey == null && !it.blocked }
+        val direct = reachable.map { it.username }.filter { store.messages(it).isNotEmpty() || store.reactions(it).isNotEmpty() }
+        if (direct.isNotEmpty()) enqueueGroup(HELLO, direct, hello)
+        val greeted = direct.toMutableSet()
+        for (group in store.groups()) {
+            if (group.status != GroupStatus.ACTIVE) continue
+            // Wer einen nur aus der Gruppe kennt, soll keinen leeren Einzelchat bekommen.
+            val rest = reachable.map { it.username }.filter { it in group.members && greeted.add(it) }
+            if (rest.isNotEmpty()) enqueueGroup(CONTROL + group.id, rest, hello)
+        }
+    }
+
+    /** Neues Konto über den Chats aus einer Sicherung: Die Gruppen kennen den neuen Namen nicht. */
+    private fun startOver(before: String, name: String) {
+        for (group in store.groups()) if (group.status in PRESENT) store.saveGroup(group.copy(status = GroupStatus.REMOVED))
+        for (contact in store.contacts()) store.saveContact(contact.copy(hasPicture = false))
+        if (before != name) {
+            store.picture(before)?.let { store.savePicture(name, it) }
+            store.savePicture(before, null)
+        }
     }
 
     // --- Kontakte ---
+
+    /** Nur auf diesem Handy. null oder leer zeigt wieder den Benutzernamen. */
+    fun setNickname(username: String, nickname: String?) = store.transaction {
+        store.contact(username)?.let { store.saveContact(it.copy(nickname = nickname?.let(::cleanNickname))) }
+        Unit
+    }
 
     suspend fun addContact(username: String, scannedKey: ByteArray? = null): Contact {
         val name = Username.normalize(username) ?: throw ContactException(ContactException.Reason.INVALID_NAME)
@@ -215,11 +283,7 @@ class KumpelfunkClient(
                 if (item.chat == username) mark(item, MessageState.WAITING)
             }
             // Ein neu eingerichtetes Handy kennt die Gruppen nicht mehr. Auf dem alten ändert die Nachricht nichts.
-            for (group in store.groups()) {
-                if (group.status == GroupStatus.ACTIVE && group.admin == store.username() && username in group.members) {
-                    announce(group, listOf(username))
-                }
-            }
+            announceGroupsTo(username)
             true
         }
         outboxWake.trySend(Unit)
@@ -425,7 +489,7 @@ class KumpelfunkClient(
     private fun payload(item: OutboxItem): Content {
         val content = outgoing(item).content!!
         val delivery = store.delivery(item.messageId) ?: return content
-        if (delivery.chat == PICTURE) return content
+        if (delivery.chat == PICTURE || delivery.chat == HELLO) return content
         return Content.InGroup(delivery.chat.substring(1), delivery.messageId, content)
     }
 
@@ -576,7 +640,7 @@ class KumpelfunkClient(
         val changed = store.transaction {
             val known = store.contact(username)?.identityKey
             val sameKey = known != null && known.contentEquals(bundle.identityKey)
-            if (!sameKey || !crypto.hasSession(username)) {
+            if (!sameKey || crypto.sessionDevice(username) != bundle.registrationId) {
                 // Der Schlüsselwechsel muss gespeichert bleiben, also nicht aus der Transaktion werfen.
                 try {
                     crypto.startSession(username, bundle)
@@ -888,6 +952,7 @@ class KumpelfunkClient(
         val known = store.contact(frame.from)?.listed == true
         return try {
             store.transaction {
+                val deviceBefore = crypto.sessionDevice(frame.from)
                 val plain = crypto.decrypt(frame.from, Ciphertext(frame.type, frame.body))
                 val content = try {
                     Content.decode(plain)
@@ -895,8 +960,14 @@ class KumpelfunkClient(
                     throw UndecryptableException(e)
                 }
                 val contact = store.contact(frame.from)!!
-                if (contact.accountId == null && contact.pendingIdentityKey == null) {
+                // Die neue Kontonummer zählt erst mit einer Sitzung zum neuen Handy. Nach einem Umzug tragen sie auch
+                // Nachrichten, die noch das alte geschickt hat.
+                if (contact.accountId != frame.fromAccountId && contact.pendingIdentityKey == null &&
+                    crypto.sessionDevice(frame.from) != deviceBefore
+                ) {
                     store.saveContact(contact.copy(accountId = frame.fromAccountId))
+                    // Gleicher Schlüssel, neues Handy: aus einer Sicherung. Deren Gruppen können veraltet sein.
+                    if (contact.accountId != null) announceGroupsTo(frame.from)
                 }
                 if (content is Content.InGroup) {
                     store.markSeen(frame.from, frame.id, clock.millis())
@@ -1023,6 +1094,14 @@ class KumpelfunkClient(
         // Auch Entfernte erfahren davon.
         announce(next, (before.members + next.members).distinct() - me)
         notices(before, next, me)
+    }
+
+    private fun announceGroupsTo(username: String) {
+        for (group in store.groups()) {
+            if (group.status == GroupStatus.ACTIVE && group.admin == store.username() && username in group.members) {
+                announce(group, listOf(username))
+            }
+        }
     }
 
     private fun announce(group: Group, to: List<String>) {
@@ -1161,6 +1240,7 @@ class KumpelfunkClient(
         /** Vorsilben für unsichtbare Chats: eigene Verwaltungsnachrichten und solche, die noch auf ihre Gruppe warten. */
         private const val CONTROL = "!"
         private const val PICTURE = CONTROL + "picture"
+        private const val HELLO = CONTROL + "hello"
 
         /** Muss mit Verschlüsselung und Kodierung in einen Umschlag von 64 KB passen. */
         const val MAX_PICTURE = 40 * 1024

@@ -3,6 +3,7 @@ package de.kumpelfunk.server
 import de.kumpelfunk.core.wire.KeyBundle
 import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.RegisterRequest
+import de.kumpelfunk.core.wire.RestoreRequest
 import de.kumpelfunk.core.wire.SignedKey
 import de.kumpelfunk.core.wire.SignedKeysUpload
 import java.security.MessageDigest
@@ -25,7 +26,8 @@ sealed interface Registration {
     data object NameTaken : Registration
 }
 
-class Accounts(private val db: Database, private val clock: Clock) {
+/** [names] bildet Namen gelöschter Konten auf Prüfwerte ab, die ohne den Schlüssel des Servers niemand zuordnen kann. */
+class Accounts(private val db: Database, private val clock: Clock, private val names: NameHash) {
 
     /** [days] null: läuft nie ab. */
     fun createInvite(uses: Int = 1, days: Int? = 7): String {
@@ -47,7 +49,8 @@ class Accounts(private val db: Database, private val clock: Clock) {
         ) { true }
         if (valid.isEmpty()) return@tx Registration.BadInvite
         val taken = query("SELECT 1 FROM accounts WHERE username = ?", request.username) { true }
-        if (taken.isNotEmpty()) return@tx Registration.NameTaken
+        val retired = query("SELECT 1 FROM retired_names WHERE hash = ?", names.of(request.username)) { true }
+        if (taken.isNotEmpty() || retired.isNotEmpty()) return@tx Registration.NameTaken
 
         update("UPDATE invites SET uses_left = uses_left - 1 WHERE hash = ?", hash)
         update("DELETE FROM invites WHERE hash = ? AND uses_left <= 0", hash)
@@ -61,6 +64,32 @@ class Accounts(private val db: Database, private val clock: Clock) {
         )
         insertOneTimeKeys(accountId, keys.oneTimeKeys)
         Registration.Ok(accountId)
+    }
+
+    /**
+     * Zieht ein Konto auf ein neues Handy um. Mit der neuen Kontonummer verlieren alle alten Anmeldungen ihre
+     * Gültigkeit, und Absender merken, dass sie eine neue Sitzung brauchen. Was noch auf das alte Handy wartet,
+     * kann das neue nicht lesen, also gilt es als nicht zugestellt.
+     */
+    fun restore(accountId: String, request: RestoreRequest): String = db.tx {
+        update("PRAGMA defer_foreign_keys = ON")
+        expireEnvelopes("to_account = ?", accountId, clock.millis())
+        update("DELETE FROM one_time_keys WHERE account_id = ?", accountId)
+        update("DELETE FROM push_tokens WHERE account_id = ?", accountId)
+        val next = UUID.randomUUID().toString()
+        val keys = request.keys
+        update(
+            "UPDATE accounts SET account_id = ?, auth_key = ?, registration_id = ?, signed_id = ?, signed_key = ?, " +
+                "signed_signature = ?, kyber_id = ?, kyber_key = ?, kyber_signature = ? WHERE account_id = ?",
+            next, request.authKey, keys.registrationId, keys.signedPreKey.id, keys.signedPreKey.publicKey, keys.signedPreKey.signature,
+            keys.kyberPreKey.id, keys.kyberPreKey.publicKey, keys.kyberPreKey.signature, accountId,
+        )
+        for ((table, column) in listOf(
+            "blocks" to "account_id", "blocks" to "blocked_account", "receipts" to "account_id", "envelopes" to "from_account",
+            "blobs" to "account_id",
+        )) update("UPDATE $table SET $column = ? WHERE $column = ?", next, accountId)
+        insertOneTimeKeys(next, keys.oneTimeKeys)
+        next
     }
 
     fun replaceSignedKeys(accountId: String, keys: SignedKeysUpload) = db.tx {
@@ -126,12 +155,21 @@ class Accounts(private val db: Database, private val clock: Clock) {
         true
     }
 
-    /** Löscht auf eigenen Wunsch alles, auch noch nicht Zugestelltes. Liefert die Bilder, deren Dateien weg müssen. */
+    /**
+     * Löscht auf eigenen Wunsch alles, auch noch nicht Zugestelltes. Den Namen bekommt niemand
+     * mehr, sonst könnte sich ein Fremder für den Vorgänger ausgeben. Liefert die Bilder, deren Dateien weg müssen.
+     */
     fun deleteOwn(accountId: String): List<String> = db.tx {
+        for (name in query("SELECT username FROM accounts WHERE account_id = ?", accountId) { it.getString(1) }) {
+            update("INSERT OR IGNORE INTO retired_names VALUES (?)", names.of(name))
+        }
         remove(accountId)
         update("DELETE FROM envelopes WHERE from_account = ?", accountId)
         query("SELECT id FROM blobs WHERE account_id = ?", accountId) { it.getString(1) }
     }
+
+    /** Gibt den Namen eines gelöschten Kontos wieder frei. */
+    fun free(username: String): Boolean = db.tx { update("DELETE FROM retired_names WHERE hash = ?", names.of(username)) } > 0
 
     private fun Database.Tx.remove(accountId: String) {
         expireEnvelopes("to_account = ?", accountId, clock.millis())

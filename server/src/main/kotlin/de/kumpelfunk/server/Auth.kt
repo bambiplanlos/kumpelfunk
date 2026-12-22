@@ -20,11 +20,17 @@ class Auth(private val accounts: Accounts, private val clock: Clock) {
         return nonce
     }
 
+    /** Jede Aufgabe gilt nur einmal. */
+    @Synchronized
+    fun redeem(username: String, nonce: ByteArray): Boolean {
+        val (owner, expires) = nonces.remove(nonce.key()) ?: return false
+        return owner == username && expires > clock.millis()
+    }
+
     @Synchronized
     fun login(username: String, nonce: ByteArray, signature: ByteArray): String? {
         val now = clock.millis()
-        val (owner, expires) = nonces.remove(nonce.key()) ?: return null
-        if (owner != username || expires <= now) return null
+        if (!redeem(username, nonce)) return null
         val (accountId, authKey) = accounts.authKey(username) ?: return null
         if (!AuthSignature.verify(authKey, username, nonce, signature)) return null
         sessions.values.removeIf { it.expiresAt <= now }

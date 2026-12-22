@@ -35,7 +35,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
@@ -76,19 +75,20 @@ enum class ChatFilter { ALL, UNREAD, GROUPS, VERIFIED }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatListScreen(container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onOpen: (String) -> Unit) {
+fun ChatListScreen(container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onBackup: () -> Unit, onOpen: (String) -> Unit) {
     val chats by remember { container.store.observeChats() }.collectAsStateWithLifecycle(null)
     var filter by rememberSaveable { mutableStateOf(ChatFilter.ALL) }
     // Bewusst nicht gesichert: Der Suchtext kann vertraulich sein.
     var search by remember { mutableStateOf<String?>(null) }
     BackHandler(search != null) { search = null }
-    Scaffold(
+    MainScaffold(
         topBar = {
             val text = search
             if (text != null) SearchBar(text, { search = it }) { search = null }
             else TopAppBar(
                 { Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold) },
                 actions = { IconButton({ search = "" }) { Icon(Icons.Default.Search, stringResource(R.string.search)) } },
+                colors = mainTopBarColors(),
             )
         },
         bottomBar = bottomBar,
@@ -110,6 +110,7 @@ fun ChatListScreen(container: AppContainer, bottomBar: @Composable () -> Unit, o
                 return@Column
             }
             PushBlockedCard(container)
+            BackupReminderCard(container, onBackup)
             if (list.isEmpty()) {
                 EmptyChats()
                 return@Column
@@ -175,6 +176,7 @@ private fun SearchBar(text: String, onChange: (String) -> Unit, onClose: () -> U
         navigationIcon = {
             IconButton(onClose) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.search_close)) }
         },
+        colors = mainTopBarColors(),
     )
 }
 
@@ -182,7 +184,7 @@ private fun SearchBar(text: String, onChange: (String) -> Unit, onClose: () -> U
 private fun SearchResults(container: AppContainer, chats: List<ChatPreview>, text: String, onOpen: (String) -> Unit) {
     val wanted = text.trim()
     if (wanted.isEmpty()) return
-    val names = chats.filter { it.title.contains(wanted, ignoreCase = true) }
+    val names = chats.filter { it.title.contains(wanted, ignoreCase = true) || !it.isGroup && it.username.contains(wanted, ignoreCase = true) }
     val hits by produceState<List<StoredMessage>?>(null, wanted, chats) {
         delay(200)
         value = withContext(Dispatchers.IO) { container.store.search(wanted) }
@@ -235,7 +237,7 @@ private fun ChatRow(chat: ChatPreview, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
 ) {
-    Avatar(chat.title, user = chat.username.takeIf { !chat.isGroup })
+    if (chat.isGroup) Avatar(chat.title, user = null) else Avatar(chat.username)
     Column(Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(chat.title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -278,9 +280,9 @@ private fun previewText(message: StoredMessage?): String = when (val content = m
     is Content.Text -> own(message, content.text)
     is Content.Image -> own(message, stringResource(R.string.chats_photo))
     is Content.Voice -> own(message, stringResource(R.string.chats_voice))
-    is Content.Timer -> timerNotice(LocalContext.current, message.chat, message.outgoing, content.seconds)
+    is Content.Timer -> timerNotice(LocalContext.current, displayName(message.chat), message.outgoing, content.seconds)
     // Reaktionen stehen nie als eigene Nachricht im Verlauf.
-    is Content.GroupNotice -> groupNotice(LocalContext.current, message, content)
+    is Content.GroupNotice -> groupNotice(LocalContext.current, message, content, nameLookup())
     Content.Unknown, is Content.Reaction, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> stringResource(R.string.message_unknown)
     null -> stringResource(if (message == null) R.string.chats_no_messages else R.string.message_undecryptable)
 }
@@ -288,6 +290,6 @@ private fun previewText(message: StoredMessage?): String = when (val content = m
 @Composable
 private fun own(message: StoredMessage, text: String) = when {
     message.outgoing -> stringResource(R.string.chats_own, text)
-    message.sender != null -> stringResource(R.string.chats_from, message.sender!!, text)
+    message.sender != null -> stringResource(R.string.chats_from, displayName(message.sender!!), text)
     else -> text
 }

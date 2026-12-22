@@ -122,7 +122,7 @@ fun Quote(message: StoredMessage?, ink: Color, modifier: Modifier = Modifier) {
         Box(Modifier.width(3.dp).fillMaxHeight().clip(CircleShape).background(ink))
         Column {
             if (message != null) Text(
-                if (message.outgoing) stringResource(R.string.you) else message.sender ?: message.chat, color = ink, maxLines = 1,
+                if (message.outgoing) stringResource(R.string.you) else displayName(message.sender ?: message.chat), color = ink, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,
             )
             Text(
@@ -150,7 +150,7 @@ fun ReplyBar(message: StoredMessage, onCancel: () -> Unit) =
 @Composable
 fun ReactionChip(reactions: Reactions, onOpen: () -> Unit) {
     val parts = listOfNotNull(reactions.own?.let { stringResource(R.string.reaction_own, it) }) +
-        reactions.others.map { (name, emoji) -> stringResource(R.string.reaction_other, name, emoji) }
+        reactions.others.map { (name, emoji) -> stringResource(R.string.reaction_other, displayName(name), emoji) }
     val text = (reactions.others.values + listOfNotNull(reactions.own)).groupingBy { it }.eachCount().entries
         .sortedByDescending { it.value }.joinToString(" ") { (emoji, count) -> if (count > 1) "$emoji $count" else emoji }
     Text(

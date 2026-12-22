@@ -21,7 +21,19 @@ data class Contact(
     val listed: Boolean = true,
     /** Der Kontakt hat das aktuelle eigene Profilbild oder bekommt es gerade. */
     val hasPicture: Boolean = false,
+    /** Selbst vergebener Name. Bleibt auf diesem Handy. */
+    val nickname: String? = null,
 )
+
+/** Was die Oberfläche zeigt. */
+val Contact.title: String get() = nickname ?: username
+
+/** null, wenn nichts Sichtbares übrig bleibt. Richtungszeichen könnten einen anderen Namen vortäuschen. */
+fun cleanNickname(text: String): String? = text
+    .filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() || it == '\u2028' || it == '\u2029' }
+    .trim().let { if (it.length > MAX_NICKNAME) it.take(MAX_NICKNAME).trimEnd().dropLastWhile(Char::isHighSurrogate) else it }.ifEmpty { null }
+
+const val MAX_NICKNAME = 40
 
 data class StoredMessage(
     val id: String,

@@ -7,6 +7,7 @@ import de.kumpelfunk.core.store.InMemoryImageFiles
 import de.kumpelfunk.core.store.InMemoryKumpelfunkStore
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.KeyBundle
+import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.RegisterResponse
@@ -28,6 +29,9 @@ class ConnectionTest {
     private open class FakeApi : ServerApi {
         var onLogin: () -> Unit = {}
         override suspend fun register(request: RegisterRequest) = RegisterResponse("acc")
+        override suspend fun restoreAccount(
+            username: String, authKey: ByteArray, keys: KeyUpload, sign: (ByteArray) -> ByteArray,
+        ) = RegisterResponse("acc")
         override suspend fun login(username: String, sign: (ByteArray) -> ByteArray) = onLogin()
         override suspend fun keyBundle(username: String): KeyBundle = throw IOException()
         override suspend fun uploadOneTimeKeys(keys: List<OneTimeKey>) = Unit

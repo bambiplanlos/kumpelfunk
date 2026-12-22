@@ -150,13 +150,13 @@ class DeliveryTest {
         val (anna, bob) = user("anna") to user("bob")
         val a = connect(anna)
         a.send(message("m1", bob)); a.next()
-        Accounts(db, clock).revoke("bob")
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
         a.close()
         assertEquals(ServerFrame.Receipt("m1", ReceiptKind.EXPIRED), connect(anna).next())
 
         val again = connect(anna)
         again.next()
-        Accounts(db, clock).revoke("anna")
+        Accounts(db, clock, NameHash.load(dir)).revoke("anna")
         again.send(ClientFrame.ReceiptAck("x"))
         again.awaitClosed()
     }

@@ -65,6 +65,10 @@ class RegisterRequest(val inviteCode: String, val username: String, val authKey:
 @Serializable
 data class RegisterResponse(val accountId: String)
 
+/** Holt ein Konto auf ein neues Handy. [signature] stammt vom Identitätsschlüssel, [authKey] ist der neue Anmeldeschlüssel. */
+@Serializable
+class RestoreRequest(val username: String, val nonce: Bytes, val signature: Bytes, val authKey: Bytes, val keys: KeyUpload)
+
 @Serializable
 data class ChallengeRequest(val username: String)
 

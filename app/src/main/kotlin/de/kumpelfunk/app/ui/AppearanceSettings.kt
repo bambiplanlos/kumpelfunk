@@ -38,6 +38,7 @@ import de.kumpelfunk.app.data.Accent
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.app.data.ThemeMode
+import de.kumpelfunk.app.data.Wallpapers
 
 /** Die Schrift der Nachrichten in der gewählten Größe. */
 @Composable
@@ -46,7 +47,7 @@ fun messageStyle(size: TextSize): TextStyle = LocalTextStyle.current.let {
 }
 
 @Composable
-fun AppearanceSettings(container: AppContainer, onWallpaper: () -> Unit) = Group(stringResource(R.string.appearance)) {
+fun AppearanceSettings(container: AppContainer, onWallpaper: () -> Unit, onAppWallpaper: () -> Unit) = Group(stringResource(R.string.appearance)) {
     val settings = container.settings
     val mode by settings.themeMode.collectAsStateWithLifecycle()
     val accent by settings.accent.collectAsStateWithLifecycle()
@@ -79,6 +80,12 @@ fun AppearanceSettings(container: AppContainer, onWallpaper: () -> Unit) = Group
     ActionRow(
         painterResource(R.drawable.ic_image), stringResource(R.string.chat_background),
         stringResource(wallpaperName(wallpaper.background)), onClick = onWallpaper,
+    )
+    GroupDivider()
+    ActionRow(
+        painterResource(R.drawable.ic_image), stringResource(R.string.app_background),
+        wallpapers[Wallpapers.APP]?.let { stringResource(wallpaperName(it.background)) } ?: stringResource(R.string.app_background_hint),
+        onClick = onAppWallpaper,
     )
 }
 

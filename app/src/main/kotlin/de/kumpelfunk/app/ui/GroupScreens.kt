@@ -64,11 +64,13 @@ import de.kumpelfunk.core.store.StoredMessage
 import de.kumpelfunk.core.store.Group as ChatGroup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import de.kumpelfunk.core.store.title
 
 /** Satz im Verlauf einer Gruppe. */
-fun groupNotice(context: Context, message: StoredMessage, notice: Content.GroupNotice): String {
-    val actor = message.sender.orEmpty()
-    val names = notice.names.joinToString(", ")
+fun groupNotice(context: Context, message: StoredMessage, notice: Content.GroupNotice, name: (String) -> String): String {
+    val actor = name(message.sender.orEmpty())
+    // Beim Umbenennen steht hier der Name der Gruppe.
+    val names = notice.names.joinToString(", ") { if (notice.change == Content.GroupChange.RENAMED) it else name(it) }
     fun text(own: Int, other: Int, vararg values: String) =
         if (message.outgoing) context.getString(own, *values) else context.getString(other, actor, *values)
     return when (notice.change) {
@@ -90,10 +92,11 @@ private fun PersonRow(contact: Contact, note: String?, modifier: Modifier, end: 
     Avatar(contact.username, 40.dp)
     Column(Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(contact.username, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(contact.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (contact.verified) VerifiedIcon()
         }
-        if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val small = listOfNotNull(contact.username.takeIf { contact.nickname != null }, note)
+        if (small.isNotEmpty()) Text(small.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     end()
 }
@@ -261,7 +264,7 @@ fun GroupScreen(
         }
         member?.let { name ->
             AlertDialog(
-                onDismissRequest = { member = null }, title = { Text(name) },
+                onDismissRequest = { member = null }, title = { Text(displayName(name)) },
                 text = {
                     Column {
                         TextButton({ member = null; onOpen(name) }) { Text(stringResource(R.string.group_write_to)) }
@@ -279,7 +282,7 @@ fun GroupScreen(
             question == "timer" -> TimerDialog(current.timer, { asking = null }) { seconds ->
                 task.start { container.client.setTimer(current.chat, seconds); "" }
             }
-            question == "rename" -> RenameDialog(current.name, { asking = null }) { task.start { container.client.renameGroup(id, it); "" } }
+            question == "rename" -> RenameDialog(stringResource(R.string.group_rename), current.name, ChatGroup.MAX_NAME, { asking = null }) { task.start { container.client.renameGroup(id, it); "" } }
             question == "leave" -> ConfirmDialog(
                 stringResource(R.string.group_leave_question, current.name),
                 stringResource(if (admin) R.string.group_leave_admin else R.string.group_leave_explain), R.string.group_leave_confirm,
@@ -300,18 +303,23 @@ fun GroupScreen(
 }
 
 @Composable
-private fun RenameDialog(current: String, onDismiss: () -> Unit, onRename: (String) -> Unit) {
+fun RenameDialog(
+    title: String, current: String, max: Int, onDismiss: () -> Unit, hint: String? = null, onRename: (String) -> Unit,
+) {
     var name by rememberSaveable { mutableStateOf(current) }
     AlertDialog(
-        onDismissRequest = onDismiss, title = { Text(stringResource(R.string.group_rename)) },
+        onDismissRequest = onDismiss, title = { Text(title) },
         text = {
             OutlinedTextField(
-                name, { name = it.take(ChatGroup.MAX_NAME) }, Modifier.testTag("rename"), singleLine = true,
+                name, { name = it.take(max) }, Modifier.testTag("rename"), singleLine = true,
+                supportingText = hint?.let { { Text(it) } },
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
             )
         },
         confirmButton = {
-            TextButton({ onDismiss(); onRename(name) }, enabled = name.isNotBlank()) { Text(stringResource(R.string.group_rename_confirm)) }
+            TextButton({ onDismiss(); onRename(name) }, enabled = hint != null || name.isNotBlank()) {
+                Text(stringResource(if (hint == null) R.string.group_rename_confirm else R.string.save))
+            }
         },
         dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
@@ -323,7 +331,7 @@ fun InvitationBar(container: AppContainer, group: ChatGroup) {
     val task = viewModel<TaskViewModel>(key = "invitation/${group.id}")
     val state by task.state.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(8.dp)) {
-        Text(stringResource(R.string.group_invitation, group.admin, group.name))
+        Text(stringResource(R.string.group_invitation, displayName(group.admin), group.name))
         Text(
             stringResource(R.string.group_invitation_hint), style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -355,7 +363,8 @@ fun DeliveryDialog(container: AppContainer, message: StoredMessage, onDismiss: (
                     R.string.delivery_key to setOf(MessageState.BLOCKED_KEY_CHANGE),
                     R.string.delivery_failed to setOf(MessageState.NOT_DELIVERED),
                 )) {
-                    val names = deliveries.filter { it.state in states }.map { it.member }
+                    val lookup = nameLookup()
+                    val names = deliveries.filter { it.state in states }.map { lookup(it.member) }
                     if (names.isNotEmpty()) Column {
                         Text(stringResource(label), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         Text(names.joinToString(", "))

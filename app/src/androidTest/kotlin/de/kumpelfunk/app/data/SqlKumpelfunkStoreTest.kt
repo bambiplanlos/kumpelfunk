@@ -124,6 +124,7 @@ class SqlKumpelfunkStoreTest {
                 assertNull(store.contact("bob")!!.timer)
                 assertTrue(store.contact("bob")!!.listed)
                 assertNull(store.messages("bob").first().sender)
+                assertNull(store.contact("bob")!!.nickname)
                 assertEquals(Content.Text("alt"), store.messages("bob").first().content)
                 store.saveMessage(text("2", "neu").copy(expiresAt = 100))
             }
@@ -313,6 +314,20 @@ class SqlKumpelfunkStoreTest {
             assertNull(store.picture("bob"))
             store.wipe()
             assertNull(store.picture("anna"))
+        }
+    }
+
+    @Test
+    fun eigeneNamenBleibenUndSortieren() = runBlocking {
+        open().use { store ->
+            store.saveContact(Contact("bob", nickname = "Zacharias"))
+            store.saveContact(Contact("carl"))
+        }
+        open().use { store ->
+            assertEquals("Zacharias", store.contact("bob")!!.nickname)
+            assertEquals(listOf("carl", "bob"), store.observeContacts().first().map { it.username })
+            assertEquals(mapOf("bob" to "Zacharias"), store.observeNicknames().first())
+            assertEquals(setOf("Zacharias", "carl"), store.observeChats().first().map { it.title }.toSet())
         }
     }
 

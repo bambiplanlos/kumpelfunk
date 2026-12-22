@@ -2,6 +2,7 @@ package de.kumpelfunk.core.net
 
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.KeyBundle
+import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.RegisterResponse
@@ -14,6 +15,8 @@ class ApiRejected(val status: Int, val code: String) : Exception("server rejecte
 /** Alle Aufrufe werfen [ApiRejected] oder bei Netzproblemen [java.io.IOException]. */
 interface ServerApi {
     suspend fun register(request: RegisterRequest): RegisterResponse
+    /** 401, wenn es das Konto nicht mehr gibt oder der Name inzwischen jemand anderem gehört. */
+    suspend fun restoreAccount(username: String, authKey: ByteArray, keys: KeyUpload, sign: (ByteArray) -> ByteArray): RegisterResponse
     suspend fun login(username: String, sign: (ByteArray) -> ByteArray)
     suspend fun keyBundle(username: String): KeyBundle
     suspend fun uploadOneTimeKeys(keys: List<OneTimeKey>)
