@@ -975,6 +975,60 @@ class EndToEndTest {
         assertTrue(anna.store.reactions("bob").all { it.read && it.content == Content.Reaction("", null) })
     }
 
+    // --- versteckte Chats ---
+
+    @Test
+    fun verstecktesBleibtNachEinladungUndUmzugVersteckt() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val chat = bob.client.createGroup("Runde", listOf("anna"))
+        eventually("Gruppe da") { anna.group(chat) != null }
+        anna.store.saveHiddenCode("apfel77")
+        anna.store.setHidden("bob", true)
+        anna.store.setHidden(chat, true)
+        bob.client.sendText("anna", "psst")
+        bob.client.renameGroup(chat.substring(1), "Neue Runde")
+        eventually("beides da") { "psst" in anna.texts("bob") && anna.group(chat)?.name == "Neue Runde" }
+        assertTrue(anna.store.isHidden("bob") && anna.store.isHidden(chat))
+        // Entfernt und wieder eingeladen.
+        bob.client.removeMember(chat.substring(1), "anna")
+        eventually("entfernt") { anna.group(chat)?.status == GroupStatus.REMOVED }
+        bob.client.addMembers(chat.substring(1), listOf("anna"))
+        eventually("wieder da") { anna.group(chat)?.status == GroupStatus.ACTIVE }
+        assertTrue(anna.store.isHidden(chat))
+
+        val file = anna.backup()
+        val phone = empty("anna").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertTrue(phone.client.restoreAccount())
+        assertTrue(phone.store.isHidden("bob") && phone.store.isHidden(chat))
+        assertTrue(phone.store.isHiddenCode("Apfel77"))
+        assertFalse(phone.store.isHiddenCode("apfel78"))
+    }
+
+    @Test
+    fun vergessenerCodeLoeschtNurVerstecktes() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val secret = anna.client.createGroup("Geheim", listOf("bob", "carl"))
+        val open = anna.client.createGroup("Offen", listOf("bob"))
+        eventually("Gruppen da") { bob.group(secret) != null && bob.group(open) != null && carl.group(secret) != null }
+        for (from in listOf(bob, carl)) from.client.sendText("anna", "hallo")
+        eventually("da") { anna.texts("bob").size == 1 && anna.texts("carl").size == 1 }
+        anna.store.saveHiddenCode("apfel77")
+        anna.store.setHidden("bob", true)
+        anna.store.setHidden(secret, true)
+        anna.client.deleteHidden()
+        assertFalse(anna.store.hasHiddenCode())
+        assertTrue(anna.texts("bob").isEmpty())
+        assertFalse(anna.store.contact("bob")!!.listed || anna.store.contact("bob")!!.hidden)
+        assertNull(anna.group(secret))
+        assertEquals(GroupStatus.ACTIVE, anna.group(open)!!.status)
+        assertEquals(1, anna.texts("carl").size)
+        eventually("ausgetreten") { bob.group(secret)?.members?.contains("anna") == false }
+        // Wer wieder schreibt, taucht ganz normal auf.
+        bob.client.sendText("anna", "noch da?")
+        eventually("neuer Chat") { anna.store.contact("bob")!!.listed && "noch da?" in anna.texts("bob") }
+        assertFalse(anna.store.isHidden("bob"))
+    }
+
     // --- Profilbild ---
 
     @Test

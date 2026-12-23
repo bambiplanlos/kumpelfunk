@@ -251,6 +251,43 @@ class StoreScreenshots {
     }
 
     @Test
+    fun versteckt() {
+        for (name in listOf("kathrin", "opa_heinz")) container.store.saveContact(Contact(name, "acc", ByteArray(33), true))
+        say("opa_heinz", "Bis später!", false, 30)
+        say("kathrin", "Moin! Kommst du am Samstag mit?", false, 14)
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        compose.await("kathrin")
+        compose.onNodeWithText("kathrin").performClick()
+        compose.await("Moin! Kommst du am Samstag mit?")
+        compose.onNodeWithText("kathrin").performClick()
+        compose.await("Chat verstecken")
+        save("k1_kontakt")
+        compose.onNodeWithText("Chat verstecken").press()
+        compose.await("Geheimcode festlegen")
+        save("k2_code", compose.onNode(isDialog()))
+        compose.onNodeWithTag("code").performTextInput("apfel77")
+        compose.onNodeWithTag("codeAgain").performTextInput("apfel77")
+        compose.onNodeWithTag("confirm").press()
+        compose.await("Kumpelfunk")
+        save("k3_liste")
+        compose.onNodeWithContentDescription("Suchen").performClick()
+        compose.onNodeWithTag("search").performTextInput("apfel77")
+        compose.await("Versteckte Chats")
+        compose.await("kathrin")
+        save("k4_versteckt")
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        compose.await("Kumpelfunk")
+        compose.onNodeWithTag("tab/settings").performClick()
+        compose.await("Versteckte Chats")
+        compose.onNodeWithText("Versteckte Chats").press()
+        compose.await("Code vergessen")
+        save("k5_erklaerung", compose.onNode(isDialog()))
+        compose.onNodeWithText("Code vergessen").press()
+        compose.await("Alles Versteckte löschen?")
+        save("k6_loeschen", compose.onNode(isDialog()))
+    }
+
+    @Test
     fun einspielen() {
         val fresh = testContainer(FakeServerApi(), registeredAs = null)
         screen.show { KumpelfunkTheme(fresh.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(fresh) } } }

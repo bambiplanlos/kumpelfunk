@@ -317,6 +317,21 @@ class KumpelfunkClient(
         for (message in messages) images.delete(imageName(message.chat, message.outgoing, message.id))
     }
 
+    /**
+     * Für einen vergessenen Geheimcode. Danach verrät nichts mehr, wer versteckt war: Die Kontakte stehen nicht mehr
+     * in der Liste, die Gruppen sind verlassen.
+     */
+    fun deleteHidden() {
+        for (group in store.groups()) if (group.hidden) declineGroup(group.id)
+        for (contact in store.contacts()) if (contact.hidden) {
+            deleteChat(contact.username)
+            store.transaction {
+                store.contact(contact.username)?.let { store.saveContact(it.copy(hidden = false, listed = false, nickname = null)) }
+            }
+        }
+        store.removeHiddenCode()
+    }
+
     /** Ab jetzt läuft bei selbstlöschenden Nachrichten die Zeit. */
     fun markRead(chat: String) = store.transaction {
         for (message in store.messages(chat) + store.reactions(chat)) {
@@ -1196,7 +1211,7 @@ class KumpelfunkClient(
             // Neu oder wieder dabei. Einladen darf nur, wer die Gruppe selbst verwaltet.
             if (state.admin != from || me !in state.members) return null
             val status = if (known) GroupStatus.ACTIVE else GroupStatus.INVITED
-            val group = Group(id, state.name, state.members, state.admin, state.revision, state.timer, status, before?.muted == true)
+            val group = Group(id, state.name, state.members, state.admin, state.revision, state.timer, status, before?.muted == true, before?.hidden == true)
             save(group)
             val joined = notice(group.chat, Content.GroupNotice(Content.GroupChange.JOINED), from)
             return releaseHeld(group) ?: joined

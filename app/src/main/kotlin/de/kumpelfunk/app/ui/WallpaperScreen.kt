@@ -116,6 +116,7 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
     val photo = if (draft.photo != null && !draft.common && wallpaper.photo == null) draft.photo else stored
     val resolver = LocalContext.current.applicationContext.contentResolver
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        container.door.onPicked()
         if (uri != null) task.start {
             val jpeg = ImagePreparer(resolver).prepare(uri).jpeg
             draft.photo = decodeForDisplay(jpeg, Wallpapers.MAX_SIDE)
@@ -124,6 +125,10 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
             draft.common = false
             ""
         }
+    }
+    fun pick() {
+        container.door.onPick()
+        picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
     }
     fun choose(choice: Wallpaper) { draft.choice = choice; draft.common = false }
 
@@ -150,7 +155,7 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
                     )
                 }
                 TextButton(
-                    { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                    { pick() },
                     Modifier.align(Alignment.CenterHorizontally), enabled = !state.busy,
                 ) { Text(stringResource(R.string.background_other_photo)) }
             }
@@ -170,7 +175,7 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
                             wallpaper.background == ChatBackground.PHOTO && !common -> Unit
                             draft.photo != null -> choose(newPhoto)
                             own != null -> choose(own)
-                            else -> picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                            else -> pick()
                         }
                     }) {
                         val picture = if (!isPhoto) null else draft.photo ?: own?.let { wallpaperPhoto(container, it) }

@@ -25,7 +25,7 @@ fun signalAddress(username: String) = SignalProtocolAddress(username, 1)
  * die Regeln für Signal-Schlüssel stehen einmalig hier.
  */
 abstract class KumpelfunkStore : SignalProtocolStore {
-    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode" }
+    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode" }
 
     protected enum class Kind { LOCAL, SESSION, PRE_KEY, SIGNED_PRE_KEY, KYBER_PRE_KEY, USED_BASE_KEY }
 
@@ -51,7 +51,7 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     abstract fun reactions(chat: String): List<StoredMessage>
     abstract fun outgoing(id: String): StoredMessage?
 
-    /** Löscht Nachrichten und Postausgang eines Chats, nicht den Kontakt. */
+    /** Löscht Nachrichten und Postausgang eines Chats, nicht den Kontakt. Was aus Gruppen an ihn unterwegs ist, bleibt. */
     abstract fun deleteMessages(chat: String)
 
     /** Löscht auch die Reaktionen darauf und alles, was davon noch zu senden wäre. */
@@ -126,10 +126,32 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     fun backupCode(): String? = get(Kind.LOCAL, CODE)?.decodeToString()
     fun saveBackupCode(code: String) = put(Kind.LOCAL, CODE, code.toByteArray())
 
+    // --- versteckte Chats ---
+
+    internal fun hiddenCode(): ByteArray? = get(Kind.LOCAL, HIDDEN)
+    internal fun saveSealedHiddenCode(sealed: ByteArray) = put(Kind.LOCAL, HIDDEN, sealed)
+
+    fun hasHiddenCode(): Boolean = hiddenCode() != null
+    /** Rechnet absichtlich lange, gehört nicht in den UI-Thread. */
+    fun saveHiddenCode(code: String) =
+        saveSealedHiddenCode(HiddenCode.seal(requireNotNull(HiddenCode.normalize(code)) { "invalid code" }))
+    /** Rechnet absichtlich lange, gehört nicht in den UI-Thread. */
+    fun isHiddenCode(text: String): Boolean = hiddenCode()?.let { HiddenCode.matches(text, it) } == true
+    fun removeHiddenCode() = remove(Kind.LOCAL, HIDDEN)
+
+    fun isHidden(chat: String): Boolean = Group.idOf(chat)?.let { group(it)?.hidden } ?: contact(chat)?.hidden ?: false
+
+    fun setHidden(chat: String, hidden: Boolean) = transaction {
+        val id = Group.idOf(chat)
+        if (id != null) group(id)?.let { saveGroup(it.copy(hidden = hidden)) }
+        else contact(chat)?.let { saveContact(it.copy(hidden = hidden)) }
+        Unit
+    }
+
     internal fun resetLocalKeys(identity: IdentityKeyPair, registrationId: Int, auth: ECKeyPair) {
         for (kind in Kind.entries) for (key in all(kind).keys) {
-            // Ein neues Konto über alten Chats behält den aufgeschriebenen Code.
-            if (kind != Kind.LOCAL || key != CODE && key != RESTORE) remove(kind, key)
+            // Ein neues Konto über alten Chats behält die gemerkten Codes.
+            if (kind != Kind.LOCAL || key != CODE && key != RESTORE && key != HIDDEN) remove(kind, key)
         }
         put(Kind.LOCAL, "identity", identity.serialize())
         put(Kind.LOCAL, "registrationId", registrationId.toString().toByteArray())

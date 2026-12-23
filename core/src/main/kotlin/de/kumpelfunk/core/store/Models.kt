@@ -23,6 +23,8 @@ data class Contact(
     val hasPicture: Boolean = false,
     /** Selbst vergebener Name. Bleibt auf diesem Handy. */
     val nickname: String? = null,
+    /** Nur mit dem Geheimcode zu sehen. */
+    val hidden: Boolean = false,
 )
 
 /** Was die Oberfläche zeigt. */
@@ -62,6 +64,8 @@ data class Group(
     val timer: Int? = null,
     val status: GroupStatus = GroupStatus.ACTIVE,
     val muted: Boolean = false,
+    /** Nur mit dem Geheimcode zu sehen. */
+    val hidden: Boolean = false,
 ) {
     val chat: String get() = GROUP_PREFIX + id
 

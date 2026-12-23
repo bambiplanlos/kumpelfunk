@@ -28,6 +28,8 @@ class Notifier(
     private val revealingLockScreen: () -> Boolean = { isRevealingLockScreen(context) },
     /** Was über dem Chat steht: der Name des Kontakts oder der Name der Gruppe. */
     private val title: (chat: String) -> String = { it },
+    /** Versteckte Chats melden sich nur mit „Neue Nachricht“, und Antippen öffnet nur die App. */
+    private val hidden: (chat: String) -> Boolean = { false },
     private val detail: () -> NotificationDetail,
 ) {
     private val manager = NotificationManagerCompat.from(context)
@@ -43,8 +45,9 @@ class Notifier(
     fun update(chat: String, unread: List<StoredMessage>, silent: Boolean = false) {
         if (unread.isEmpty()) return manager.cancel(chat, MESSAGE_ID)
         if (!allowed()) return
-        val level = if (revealingLockScreen()) NotificationDetail.NONE else detail()
-        val builder = base(if (level == NotificationDetail.NONE) null else title(chat), chat)
+        val secret = hidden(chat)
+        val level = if (secret || revealingLockScreen()) NotificationDetail.NONE else detail()
+        val builder = base(if (level == NotificationDetail.NONE) null else title(chat), chat.takeIf { !secret })
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(base(null, null).build())
             .setSilent(silent)

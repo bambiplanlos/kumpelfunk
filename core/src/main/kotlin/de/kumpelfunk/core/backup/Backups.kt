@@ -27,18 +27,21 @@ import kotlinx.serialization.json.Json
 @Serializable
 private class Head(
     val username: String, val created: Long, val identity: Bytes, val nextKeyId: Int,
+    /** Fehlt bis Version 1.7, ebenso [ContactRow.hidden] und [GroupRow.hidden]. */
+    val hiddenCode: Bytes? = null,
 )
 
 @Serializable
 private class ContactRow(
     val username: String, val accountId: String?, val identityKey: Bytes?, val verified: Boolean, val pending: Bytes?,
     val blocked: Boolean, val timer: Int?, val listed: Boolean, val hasPicture: Boolean, val nickname: String?,
+    val hidden: Boolean = false,
 )
 
 @Serializable
 private class GroupRow(
     val id: String, val name: String, val members: List<String>, val admin: String, val revision: Int, val timer: Int?,
-    val status: GroupStatus, val muted: Boolean,
+    val status: GroupStatus, val muted: Boolean, val hidden: Boolean = false,
 )
 
 @Serializable
@@ -84,16 +87,16 @@ class Backups(
 
     private fun collect(attachments: MutableList<String>): List<(DataOutputStream) -> Unit> = buildList {
         val me = checkNotNull(store.username()) { "not registered" }
-        val head = Head(me, clock.millis(), store.identityKeyPair.serialize(), store.lastKeyId())
+        val head = Head(me, clock.millis(), store.identityKeyPair.serialize(), store.lastKeyId(), store.hiddenCode())
         add { it.json(HEAD, Head.serializer(), head) }
         val contacts = store.contacts()
         for (c in contacts) {
-            val row = ContactRow(c.username, c.accountId, c.identityKey, c.verified, c.pendingIdentityKey, c.blocked, c.timer, c.listed, c.hasPicture, c.nickname)
+            val row = ContactRow(c.username, c.accountId, c.identityKey, c.verified, c.pendingIdentityKey, c.blocked, c.timer, c.listed, c.hasPicture, c.nickname, c.hidden)
             add { it.json(CONTACT, ContactRow.serializer(), row) }
         }
         val groups = store.groups()
         for (g in groups) {
-            val row = GroupRow(g.id, g.name, g.members, g.admin, g.revision, g.timer, g.status, g.muted)
+            val row = GroupRow(g.id, g.name, g.members, g.admin, g.revision, g.timer, g.status, g.muted, g.hidden)
             add { it.json(GROUP, GroupRow.serializer(), row) }
         }
         for (chat in contacts.map { it.username } + groups.map { it.chat }) {
@@ -145,7 +148,7 @@ class Backups(
                         is ContactRow -> store.saveContact(
                             Contact(
                                 record.username, record.accountId, record.identityKey, record.verified, record.pending, record.blocked,
-                                record.timer, record.listed, record.hasPicture, record.nickname,
+                                record.timer, record.listed, record.hasPicture, record.nickname, record.hidden,
                             ),
                         )
                         is GroupRow -> store.saveGroup(
@@ -153,7 +156,7 @@ class Backups(
                                 record.id, record.name, record.members, record.admin,
                                 // Seit der Sicherung kann es neuere Stände gegeben haben. Eigene Änderungen müssen trotzdem gelten.
                                 if (record.admin == head.username) record.revision + REVISION_JUMP else record.revision,
-                                record.timer, record.status, record.muted,
+                                record.timer, record.status, record.muted, record.hidden,
                             ),
                         )
                         is MessageRow -> store.saveMessage(
@@ -178,6 +181,7 @@ class Backups(
                 }
                 crypto.restoreAccountKeys(head.username, head.identity, head.nextKeyId, clock.millis())
                 store.saveBackupCode(code)
+                head.hiddenCode?.let(store::saveSealedHiddenCode)
                 info
             }
         } catch (e: Exception) {

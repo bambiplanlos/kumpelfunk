@@ -133,6 +133,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     val imageState by imageTask.state.collectAsStateWithLifecycle()
     val resolver = LocalContext.current.applicationContext.contentResolver
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        container.door.onPicked()
         if (uri != null) imageTask.start {
             val image = ImagePreparer(resolver).prepare(uri)
             val target = replyTo
@@ -293,6 +294,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                 return@Column
             }
             val pick = {
+                container.door.onPick()
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
             }
             MessageInput(recorder, onPickImage = pick, imageBusy = imageState.busy, textSize, replyTo, onSend = { text ->

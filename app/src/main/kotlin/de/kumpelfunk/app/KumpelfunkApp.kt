@@ -5,17 +5,19 @@ import android.os.SystemClock
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.push.Push
 import de.kumpelfunk.app.security.AppLock
+import de.kumpelfunk.app.security.HiddenDoor
 
 class KumpelfunkApp : Application() {
     /** Erster Zugriff öffnet die Datenbank und gehört deshalb nicht in den UI-Thread. */
     val container: AppContainer by lazy {
-        AppContainer(this).apply {
+        AppContainer(this, door = door).apply {
             startPush = { Push.start(this@KumpelfunkApp, ::onPushToken, ::onPushUnavailable) }
             stopPush = { Push.stop(this@KumpelfunkApp) }
         }
     }
 
     val lock = AppLock(SystemClock::elapsedRealtime)
+    val door = HiddenDoor(SystemClock::elapsedRealtime)
 
     override fun onCreate() {
         super.onCreate()

@@ -75,7 +75,10 @@ enum class ChatFilter { ALL, UNREAD, GROUPS, VERIFIED }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ChatListScreen(container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onBackup: () -> Unit, onOpen: (String) -> Unit) {
+fun ChatListScreen(
+    container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onBackup: () -> Unit, onHidden: () -> Unit,
+    onOpen: (String) -> Unit,
+) {
     val chats by remember { container.store.observeChats() }.collectAsStateWithLifecycle(null)
     var filter by rememberSaveable { mutableStateOf(ChatFilter.ALL) }
     // Bewusst nicht gesichert: Der Suchtext kann vertraulich sein.
@@ -106,6 +109,11 @@ fun ChatListScreen(container: AppContainer, bottomBar: @Composable () -> Unit, o
             val list = chats ?: return@Column
             val text = search
             if (text != null) {
+                LaunchedEffect(text) {
+                    // Erst nach einer Tipp-Pause, das Prüfen dauert mit Absicht.
+                    delay(400)
+                    if (withContext(Dispatchers.IO) { container.store.isHiddenCode(text) }) onHidden()
+                }
                 SearchResults(container, list, text, onOpen)
                 return@Column
             }
@@ -233,7 +241,7 @@ private fun EmptyChats() = Column(
 }
 
 @Composable
-private fun ChatRow(chat: ChatPreview, onClick: () -> Unit) = Row(
+fun ChatRow(chat: ChatPreview, onClick: () -> Unit) = Row(
     Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
     horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
 ) {

@@ -87,6 +87,20 @@ class NotifierTest {
     }
 
     @Test
+    fun versteckterChatVerraetNichts() {
+        var hidden = false
+        val named = Notifier(context, revealingLockScreen = { false }, hidden = { hidden }, detail = { detail })
+        named.update("bob", listOf(secret))
+        assertTrue("GEHEIMER-TEXT" in everything(shown().getValue("bob")))
+        // Beim Verstecken verliert auch die schon stehende Mitteilung Name und Text.
+        hidden = true
+        named.refresh { listOf(secret) }
+        val text = everything(shown().getValue("bob"))
+        assertTrue("Neue Nachricht" in text, text)
+        assertFalse("bob" in text || "GEHEIM" in text, text)
+    }
+
+    @Test
     fun reaktionStehtInDerBenachrichtigung() {
         notifier.update("bob", listOf(secret.copy(content = Content.Reaction("1", "👍"))))
         val text = everything(shown().getValue("bob"))

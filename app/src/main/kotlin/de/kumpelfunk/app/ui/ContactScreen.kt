@@ -103,6 +103,7 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
                     onClick = onWallpaper,
                 )
             }
+            if (contact != null) Group { HideRow(container, username, contact?.hidden == true) }
             Group {
                 ActionRow(
                     painterResource(R.drawable.ic_block), stringResource(if (blocked) R.string.unblock else R.string.block),

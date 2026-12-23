@@ -84,6 +84,8 @@ fun SettingsScreen(
                     R.string.settings_screenshots, R.string.settings_screenshots_hint,
                     "screenshots", screenshots, true, settings::setAllowScreenshots,
                 )
+                GroupDivider()
+                HiddenSettings(container)
             }
             Group(stringResource(R.string.settings_notifications)) { NotificationSettings(container) }
             Group {

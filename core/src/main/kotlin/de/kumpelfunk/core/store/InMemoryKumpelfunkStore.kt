@@ -63,7 +63,8 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
 
     override fun deleteMessages(chat: String) {
         state = state.copy(
-            messages = state.messages.filter { it.chat != chat }, outbox = state.outbox.filter { it.chat != chat },
+            messages = state.messages.filter { it.chat != chat },
+            outbox = state.outbox.filter { it.chat != chat || delivery(it.messageId) != null },
         )
         dropDeliveries { it.chat == chat }
     }

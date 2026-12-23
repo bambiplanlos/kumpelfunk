@@ -251,6 +251,7 @@ fun GroupScreen(
                     )
                 }
             }
+            Group { HideRow(container, current.chat, current.hidden) }
             Group {
                 if (active) ActionRow(
                     rememberVectorPainter(Icons.AutoMirrored.Filled.ExitToApp), stringResource(R.string.group_leave),

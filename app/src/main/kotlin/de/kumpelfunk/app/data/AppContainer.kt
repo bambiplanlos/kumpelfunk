@@ -38,12 +38,17 @@ import de.kumpelfunk.core.backup.Backups
 import de.kumpelfunk.core.store.title
 import java.io.InputStream
 import java.io.OutputStream
+import android.os.SystemClock
+import de.kumpelfunk.app.security.HiddenDoor
 
 /** Die Datei mit der Sicherung ließ sich nicht schreiben oder lesen. */
 class BackupFileException(cause: Throwable) : Exception("backup file", cause)
 
 /** Baut alle Teile der App einmal zusammen. Öffnet die Datenbank, also nicht im UI-Thread erzeugen. */
-class AppContainer(context: Context, api: ServerApi? = null, name: String = "main") {
+class AppContainer(
+    context: Context, api: ServerApi? = null, name: String = "main",
+    val door: HiddenDoor = HiddenDoor(SystemClock::elapsedRealtime),
+) {
     private val dir = File(context.noBackupFilesDir, name).apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connection: Job? = null
@@ -59,7 +64,7 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
 
     val notifier = Notifier(context, title = { chat ->
         Group.idOf(chat)?.let(store::group)?.name ?: store.contact(chat)?.title ?: chat
-    }, detail = { settings.notificationDetail.value })
+    }, hidden = { store.isHidden(it) }, detail = { settings.notificationDetail.value })
 
     /** Meldet das Handy zum Wecken an. Nur die echte App setzt das, Tests nicht. */
     var startPush: () -> Unit = {}
@@ -127,6 +132,31 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
         notifier.update(chat, emptyList())
     }
 
+    // --- versteckte Chats ---
+
+    /** [code] legt beim ersten Mal den Geheimcode fest. */
+    fun hide(chat: String, code: String?) {
+        if (code != null) store.saveHiddenCode(code)
+        check(store.hasHiddenCode()) { "no code" }
+        store.setHidden(chat, true)
+        // Eine noch stehende Mitteilung soll Name und Text verlieren.
+        notifier.refresh(::unread)
+    }
+
+    fun unhide(chat: String) = store.setHidden(chat, false)
+
+    /** Für einen vergessenen Geheimcode. */
+    fun deleteHidden() {
+        door.close()
+        val groups = store.groups().filter { it.hidden }.map { it.chat }
+        val gone = groups + store.contacts().filter { it.hidden }.map { it.username }
+        client.deleteHidden()
+        for (chat in gone) {
+            wallpapers.set(chat, null)
+            notifier.update(chat, emptyList())
+        }
+    }
+
     fun declineGroup(id: String) {
         client.declineGroup(id)
         notifier.update(Group(id, "", emptyList(), "", 1).chat, emptyList())
@@ -186,6 +216,7 @@ class AppContainer(context: Context, api: ServerApi? = null, name: String = "mai
     }
 
     private fun forget() {
+        door.close()
         settings.setLastBackup(0)
         settings.setBackupReminder(false)
         settings.setBackupSnooze(0)

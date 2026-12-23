@@ -1,0 +1,214 @@
+package de.kumpelfunk.app.ui
+
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import de.kumpelfunk.core.store.Contact
+import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.MessageState
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import org.junit.After
+import org.junit.Rule
+import org.junit.Test
+
+@OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
+class HiddenChatsTest {
+    @get:Rule
+    val compose = createComposeRule(StandardTestDispatcher())
+    private val screen = TestScreen(compose)
+    private val api = FakeServerApi()
+    private val container = testContainer(api)
+    private val store = container.store
+    private val openChat = mutableStateOf<String?>(null)
+    private val group = Group("0123456789abcdef", "Wandern", listOf("anna", "bob", "carla"), "carla", 1)
+
+    @After
+    fun closeScreen() = screen.close()
+
+    private fun start() {
+        for (name in listOf("bob", "carla")) store.saveContact(Contact(name, "acc", ByteArray(33)))
+        store.saveGroup(group)
+        store.saveMessage(message("1", "Treffen am Hafen", MessageState.RECEIVED))
+        store.saveMessage(message("2", "Hafen ist schön", MessageState.RECEIVED, chat = "carla"))
+        screen.show { KumpelfunkTheme { KumpelfunkRoot(container, openChat = openChat) } }
+        compose.await("carla")
+    }
+
+    private fun back() = compose.onNodeWithContentDescription("Zurück").performClick()
+    private fun list() = compose.await("Kumpelfunk")
+
+    private fun search(text: String) {
+        compose.onNodeWithContentDescription("Suchen").performClick()
+        compose.onNodeWithTag("search").performTextInput(text)
+    }
+
+    private fun unlock(code: String = "apfel77") {
+        search(code)
+        compose.await("Versteckte Chats")
+    }
+
+    private fun gone(text: String) = compose.waitUntil(WAIT) { compose.count(text) == 0 }
+
+    @Test
+    fun versteckenSuchenOeffnenVerlassenZeigen() {
+        start()
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Treffen am Hafen")
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Chat verstecken")
+        compose.onNodeWithText("Chat verstecken").press()
+        compose.await("Geheimcode festlegen")
+        compose.onNodeWithTag("code").performTextInput("Apfel77")
+        compose.onNodeWithTag("confirm").assertIsNotEnabled()
+        compose.onNodeWithTag("codeAgain").performTextInput("apfel78")
+        compose.onNodeWithTag("confirm").assertIsNotEnabled()
+        compose.onNodeWithTag("codeAgain").performTextReplacement("apfel77")
+        compose.onNodeWithTag("confirm").press()
+
+        // Von selbst zurück in der Liste, und dort fehlt er.
+        list()
+        gone("bob")
+        assertTrue(store.isHidden("bob"))
+        assertEquals(1, compose.count("carla"))
+        compose.onNodeWithTag("tab/contacts").performClick()
+        compose.await("carla")
+        assertEquals(0, compose.count("bob"))
+        compose.onNodeWithTag("tab/chats").performClick()
+        list()
+        search("Hafen")
+        compose.await("Hafen ist schön")
+        assertEquals(0, compose.count("Treffen am Hafen"))
+        compose.onNodeWithTag("search").performTextReplacement("bob")
+        compose.await("Nichts gefunden")
+        compose.onNodeWithTag("search").performTextReplacement("APFEL77")
+        compose.await("Versteckte Chats")
+        compose.await("bob")
+        assertEquals(0, compose.count("carla"))
+
+        // Aus dem Chat zurück in die versteckte Liste, beim Verlassen der App zu.
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Treffen am Hafen")
+        back()
+        compose.await("Versteckte Chats")
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Treffen am Hafen")
+        container.door.onLeave()
+        list()
+        assertEquals(0, compose.count("Treffen am Hafen"))
+        assertEquals(0, compose.count("bob"))
+
+        unlock()
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Treffen am Hafen")
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Chat nicht mehr verstecken")
+        compose.onNodeWithText("Chat nicht mehr verstecken").press()
+        compose.await("Chat verstecken")
+        back()
+        compose.await("Treffen am Hafen")
+        back()
+        list()
+        compose.await("bob")
+        assertFalse(container.door.open.value)
+    }
+
+    @Test
+    fun gruppeVersteckenUndZurueckSchliesst() {
+        start()
+        store.saveHiddenCode("apfel77")
+        compose.onNodeWithText("Wandern").performClick()
+        compose.waitUntil(WAIT) { compose.count("Kumpelfunk") == 0 }
+        compose.onNodeWithText("Wandern").performClick()
+        compose.await("Chat verstecken")
+        compose.onNodeWithText("Chat verstecken").press()
+        compose.await("Chat verstecken?")
+        compose.onNodeWithTag("confirm").press()
+        list()
+        gone("Wandern")
+        unlock()
+        compose.await("Wandern")
+        back()
+        list()
+        assertFalse(container.door.open.value)
+        assertEquals(0, compose.count("Wandern"))
+    }
+
+    @Test
+    fun keinWegFuehrtAmCodeVorbei() {
+        store.saveHiddenCode("apfel77")
+        start()
+        store.setHidden("bob", true)
+        gone("bob")
+        // Eine alte Mitteilung, und jemand gibt den Namen als neuen Kontakt ein.
+        compose.runOnIdle { openChat.value = "bob" }
+        compose.waitUntil(WAIT) { openChat.value == null }
+        list()
+        assertEquals(0, compose.count("Treffen am Hafen"))
+        compose.onNodeWithText("Neuer Chat").performClick()
+        compose.onNodeWithTag("contact").performTextInput("bob")
+        compose.onNodeWithText("Hinzufügen").press()
+        list()
+        assertEquals(0, compose.count("Treffen am Hafen"))
+        // Aus der gemeinsamen Gruppe heraus.
+        compose.onNodeWithText("Wandern").performClick()
+        compose.waitUntil(WAIT) { compose.count("Kumpelfunk") == 0 }
+        compose.onNodeWithText("Wandern").performClick()
+        compose.onNodeWithTag("member/bob").press()
+        compose.onNodeWithText("Nachricht schreiben").press()
+        list()
+        assertEquals(0, compose.count("Treffen am Hafen"))
+        assertTrue(store.isHidden("bob"))
+        // Mitglieder für eine neue Gruppe.
+        compose.onNodeWithText("Neuer Chat").performClick()
+        compose.onNodeWithText("Neue Gruppe").press()
+        compose.await("carla")
+        assertEquals(0, compose.count("bob"))
+    }
+
+    @Test
+    fun codeAendern() {
+        store.saveHiddenCode("apfel77")
+        start()
+        unlock()
+        compose.await("Hier ist gerade nichts versteckt.")
+        compose.onNodeWithContentDescription("Geheimcode ändern").performClick()
+        compose.onNodeWithTag("code").performTextInput("birne88")
+        compose.onNodeWithTag("codeAgain").performTextInput("birne88")
+        compose.onNodeWithTag("confirm").press()
+        compose.waitUntil(WAIT) { store.isHiddenCode("birne88") }
+        assertFalse(store.isHiddenCode("apfel77"))
+    }
+
+    @Test
+    fun codeVergessenLoeschtVerstecktes() {
+        store.saveHiddenCode("apfel77")
+        start()
+        store.setHidden("bob", true)
+        store.setHidden(group.chat, true)
+        compose.onNodeWithTag("tab/settings").performClick()
+        compose.await("Versteckte Chats")
+        compose.onNodeWithText("Versteckte Chats").press()
+        compose.onNodeWithText("Code vergessen").press()
+        compose.onNodeWithTag("confirm").press()
+        compose.waitUntil(WAIT) { !store.hasHiddenCode() }
+        assertTrue(store.messages("bob").isEmpty())
+        assertFalse(store.contact("bob")!!.listed)
+        assertNull(store.group(group.id))
+        assertEquals(1, store.messages("carla").size)
+        compose.onNodeWithTag("tab/chats").performClick()
+        compose.await("carla")
+        assertEquals(0, compose.count("bob") + compose.count("Wandern"))
+    }
+}

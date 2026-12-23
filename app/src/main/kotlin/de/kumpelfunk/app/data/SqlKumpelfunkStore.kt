@@ -59,7 +59,8 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         if (version < 4) for (sql in VERSION_4) db.execSQL(sql)
         if (version < 5) for (sql in VERSION_5) db.execSQL(sql)
         if (version < 6) for (sql in VERSION_6) db.execSQL(sql)
-        if (version < 6) db.execSQL("PRAGMA user_version = 6")
+        if (version < 7) for (sql in VERSION_7) db.execSQL(sql)
+        if (version < 7) db.execSQL("PRAGMA user_version = 7")
     }
 
     override fun <T> transaction(block: () -> T): T {
@@ -121,15 +122,15 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     override fun saveContact(contact: Contact) {
         execute(
-            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             contact.username, contact.accountId, contact.identityKey, contact.verified, contact.pendingIdentityKey,
-            contact.blocked, contact.timer, contact.listed, contact.hasPicture, contact.nickname,
+            contact.blocked, contact.timer, contact.listed, contact.hasPicture, contact.nickname, contact.hidden,
         )
     }
 
     private fun readContact(row: Cursor) = Contact(
         row.getString(0), row.getString(1), row.getBlob(2), row.getInt(3) == 1, row.getBlob(4), row.getInt(5) == 1,
-        if (row.isNull(6)) null else row.getInt(6), row.getInt(7) == 1, row.getInt(8) == 1, row.getString(9),
+        if (row.isNull(6)) null else row.getInt(6), row.getInt(7) == 1, row.getInt(8) == 1, row.getString(9), row.getInt(10) == 1,
     )
 
     // --- Nachrichten ---
@@ -174,7 +175,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     )
 
     override fun deleteMessages(chat: String) = transaction {
-        execute("DELETE FROM outbox WHERE chat = ?", chat)
+        execute("DELETE FROM outbox WHERE chat = ? AND message_id NOT IN (SELECT envelope_id FROM deliveries)", chat)
         execute("DELETE FROM outbox WHERE message_id IN (SELECT envelope_id FROM deliveries WHERE chat = ?)", chat)
         execute("DELETE FROM deliveries WHERE chat = ?", chat)
         execute("DELETE FROM messages WHERE chat = ?", chat)
@@ -235,15 +236,15 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     override fun saveGroup(group: Group) {
         execute(
-            "INSERT OR REPLACE INTO chat_groups ($GROUP) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO chat_groups ($GROUP) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             group.id, group.name, group.members.joinToString(","), group.admin, group.revision, group.timer, group.status.name,
-            group.muted,
+            group.muted, group.hidden,
         )
     }
 
     private fun readGroup(row: Cursor) = Group(
         row.getString(0), row.getString(1), row.getString(2).split(",").filter { it.isNotEmpty() }, row.getString(3), row.getInt(4),
-        if (row.isNull(5)) null else row.getInt(5), GroupStatus.valueOf(row.getString(6)), row.getInt(7) == 1,
+        if (row.isNull(5)) null else row.getInt(5), GroupStatus.valueOf(row.getString(6)), row.getInt(7) == 1, row.getInt(8) == 1,
     )
 
     override fun deleteGroup(id: String) { execute("DELETE FROM chat_groups WHERE id = ?", id) }
@@ -298,16 +299,21 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     // --- Für die Oberfläche ---
 
-    /** Neueste Unterhaltung zuerst, Kontakte ohne Nachrichten am Ende. */
-    fun observeChats(): Flow<List<ChatPreview>> = changes.map { chats() }.flowOn(Dispatchers.IO)
+    /** Neueste Unterhaltung zuerst, Kontakte ohne Nachrichten am Ende. Entweder nur sichtbare oder nur versteckte. */
+    fun observeChats(hidden: Boolean = false): Flow<List<ChatPreview>> = changes.map { chats(hidden) }.flowOn(Dispatchers.IO)
 
     fun observeContacts(): Flow<List<Contact>> = changes
-        .map { query("SELECT $CONTACT FROM contacts WHERE listed = 1", read = ::readContact).sortedBy { it.title.lowercase() } }.flowOn(Dispatchers.IO)
+        .map { query("SELECT $CONTACT FROM contacts WHERE listed = 1 AND hidden = 0", read = ::readContact).sortedBy { it.title.lowercase() } }.flowOn(Dispatchers.IO)
 
     /** Selbst vergebene Namen nach Benutzername. */
     fun observeNicknames(): Flow<Map<String, String>> = changes
         .map { query("SELECT username, nickname FROM contacts WHERE nickname IS NOT NULL") { it.getString(0) to it.getString(1) }.toMap() }
         .distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    fun observeHidden(): Flow<Set<String>> = changes.map { hidden() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    private fun hidden(): Set<String> =
+        (query("SELECT username FROM contacts WHERE hidden = 1") { it.getString(0) } + groups().filter { it.hidden }.map { it.chat }).toSet()
 
     fun observeBackupCode(): Flow<String?> = changes.map { backupCode() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
@@ -317,12 +323,12 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     fun observeMembers(id: String?): Flow<List<Contact>> =
         changes.map { id?.let(::group)?.members.orEmpty().mapNotNull(::contact) }.flowOn(Dispatchers.IO)
 
-    /** Textnachrichten mit [text], neueste zuerst. Sucht nur auf dem Handy und nimmt jedes Zeichen wörtlich. */
+    /** Textnachrichten mit [text], neueste zuerst, ohne versteckte Chats. Sucht nur auf dem Handy und nimmt jedes Zeichen wörtlich. */
     fun search(text: String): List<StoredMessage> =
         if (text.isBlank()) emptyList()
-        else query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL AND substr(chat, 1, 1) <> '?' ORDER BY seq DESC", read = ::readMessage)
-            .filter { (it.content as? Content.Text)?.text?.contains(text.trim(), ignoreCase = true) == true }
-            .take(SEARCH_LIMIT)
+        else hidden().let { hidden -> query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL AND substr(chat, 1, 1) <> '?' ORDER BY seq DESC", read = ::readMessage)
+            .filter { it.chat !in hidden && (it.content as? Content.Text)?.text?.contains(text.trim(), ignoreCase = true) == true }
+            .take(SEARCH_LIMIT) }
 
     fun observeMessages(chat: String): Flow<List<StoredMessage>> =
         changes.map { messages(chat) }.flowOn(Dispatchers.IO)
@@ -340,25 +346,25 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     private fun nextExpiry(): Long? =
         query("SELECT min(expires_at) FROM messages") { if (it.isNull(0)) null else it.getLong(0) }.single()
 
-    private fun chats(): List<ChatPreview> {
+    private fun chats(hidden: Boolean): List<ChatPreview> {
         val last = query(
             "SELECT $MESSAGE FROM messages WHERE seq IN (SELECT max(seq) FROM messages WHERE target IS NULL GROUP BY chat)", read = ::readMessage,
         ).associateBy { it.chat }
         val unread = query("SELECT chat, count(*) FROM messages WHERE read = 0 AND target IS NULL GROUP BY chat") {
             it.getString(0) to it.getInt(1)
         }.toMap()
-        val people = query("SELECT $CONTACT FROM contacts WHERE listed = 1 ORDER BY username", read = ::readContact)
+        val people = query("SELECT $CONTACT FROM contacts WHERE listed = 1 ORDER BY username", read = ::readContact).filter { it.hidden == hidden }
             .map { ChatPreview(it.username, it.verified, last[it.username], unread[it.username] ?: 0, it.title) }
-        val groups = groups().map { ChatPreview(it.chat, false, last[it.chat], unread[it.chat] ?: 0, it.name) }
+        val groups = groups().filter { it.hidden == hidden }.map { ChatPreview(it.chat, false, last[it.chat], unread[it.chat] ?: 0, it.name) }
         return (people + groups)
             .sortedByDescending { it.last?.timestamp ?: Long.MIN_VALUE }
     }
 
     private companion object {
         const val SEARCH_LIMIT = 100
-        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname"
+        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname, hidden"
         const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at, sender"
-        const val GROUP = "id, name, members, admin, revision, timer, status, muted"
+        const val GROUP = "id, name, members, admin, revision, timer, status, muted, hidden"
         const val DELIVERY = "envelope_id, chat, message_id, member, state"
         val VERSION_1 = listOf(
             "CREATE TABLE IF NOT EXISTS key_values (kind TEXT, name TEXT, value BLOB NOT NULL, PRIMARY KEY (kind, name))",
@@ -391,6 +397,10 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
             "CREATE TABLE pictures (username TEXT PRIMARY KEY, jpeg BLOB NOT NULL, version INTEGER NOT NULL)",
         )
         val VERSION_6 = listOf("ALTER TABLE contacts ADD COLUMN nickname TEXT")
+        val VERSION_7 = listOf(
+            "ALTER TABLE contacts ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE chat_groups ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+        )
 
         /** Nur bei Reaktionen gesetzt. Solche Zeilen sind keine eigenen Nachrichten. */
         val VERSION_3 = listOf(

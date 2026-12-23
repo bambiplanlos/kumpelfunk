@@ -19,6 +19,7 @@ import de.kumpelfunk.app.data.AppContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import de.kumpelfunk.app.data.Wallpapers
+import androidx.compose.runtime.collectAsState
 
 private const val WELCOME = "welcome"
 private const val REGISTER = "register"
@@ -34,6 +35,16 @@ private const val VERIFY = "verify/"
 private const val WALLPAPER = "wallpaper/"
 private const val NEW_GROUP = "newgroup"
 private const val ADD_MEMBERS = "members/"
+private const val HIDDEN = "hidden"
+
+/** Der Chat, dessen Inhalt oder Einstellungen dieser Bildschirm zeigt. Prüfen darf man auch aus einer gemeinsamen Gruppe. */
+private fun chatOf(route: String): String? = when {
+    route.startsWith(CHAT) -> route.removePrefix(CHAT)
+    route.startsWith(CONTACT) -> route.removePrefix(CONTACT)
+    route.startsWith(ADD_MEMBERS) -> "#" + route.removePrefix(ADD_MEMBERS)
+    route.startsWith(WALLPAPER) -> route.removePrefix(WALLPAPER).takeIf { it.isNotEmpty() && it != Wallpapers.APP }
+    else -> null
+}
 
 /** Zeigt den aktuellen Bildschirm. „Zurück“ führt zur Chatliste, vom Prüfen zum Chat. */
 @Composable
@@ -43,6 +54,10 @@ fun KumpelfunkRoot(
     openChat: MutableState<String?> = remember { mutableStateOf(null) },
 ) {
     var route by rememberSaveable { mutableStateOf<String?>(null) }
+    /** Über den Geheimcode hineingegangen. Dann gehört jeder weitere Bildschirm dazu, bis man wieder in der Liste ist. */
+    var inside by rememberSaveable { mutableStateOf(false) }
+    val open by container.door.open.collectAsState()
+    val hidden by remember { container.store.observeHidden() }.collectAsStateWithLifecycle(null)
     val states = rememberSaveableStateHolder()
     var generation by rememberSaveable { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
@@ -65,11 +80,25 @@ fun KumpelfunkRoot(
     LaunchedEffect(openChat.value, route == null) {
         val chat = openChat.value ?: return@LaunchedEffect
         if (route == null || route in setOf(REGISTER, WELCOME, RESTORE)) return@LaunchedEffect
+        container.door.close()
+        inside = false
         route = CHAT + chat
         openChat.value = null
     }
 
-    val current = route ?: return
+    val wanted = route ?: return
+    val chat = chatOf(wanted)
+    // Beim ersten Bild nach dem Start ist noch nicht bekannt, was versteckt ist.
+    if (chat != null && hidden == null) return
+    val shut = !open && (inside || wanted == HIDDEN || chat != null && chat in hidden.orEmpty())
+    val current = if (shut) CHATS else wanted
+    LaunchedEffect(shut, wanted) {
+        if (shut) route = CHATS
+        if (current in setOf(CHATS, CONTACTS, SETTINGS)) {
+            inside = false
+            container.door.close()
+        }
+    }
     val back = {
         route = when {
             current.startsWith(VERIFY) -> CHAT + current.removePrefix(VERIFY)
@@ -78,6 +107,7 @@ fun KumpelfunkRoot(
             current == NEW_GROUP -> ADD
             current in setOf(WALLPAPER, WALLPAPER + Wallpapers.APP, BACKUP) -> SETTINGS
             current.startsWith(WALLPAPER) -> CONTACT + current.removePrefix(WALLPAPER)
+            current.startsWith(CHAT) && inside && chat in hidden.orEmpty() -> HIDDEN
             else -> CHATS
         }
     }
@@ -97,8 +127,15 @@ fun KumpelfunkRoot(
             current == RESTORE -> RestoreScreen(container, onBack = { route = REGISTER }, onDone = { route = CHATS })
             current == BACKUP -> BackupScreen(container, onBack = back)
             current == CHATS -> ChatListScreen(
-                container, bottomBar, onAdd = { route = ADD }, onBackup = { route = BACKUP }, onOpen = { route = CHAT + it },
+                container, bottomBar, onAdd = { route = ADD }, onBackup = { route = BACKUP },
+                onHidden = {
+                    container.door.open()
+                    inside = true
+                    route = HIDDEN
+                },
+                onOpen = { route = CHAT + it },
             )
+            current == HIDDEN -> HiddenScreen(container, onBack = back, onOpen = { route = CHAT + it })
             current == CONTACTS -> ContactsScreen(
                 container, bottomBar, onAdd = { route = ADD }, onOpen = { route = CHAT + it },
             )

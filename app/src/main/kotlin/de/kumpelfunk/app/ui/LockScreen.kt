@@ -31,6 +31,7 @@ import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.security.AppLock
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.runtime.collectAsState
 
 /**
  * Zeigt die App erst nach dem Entsperren. Ohne Bildschirmsperre auf dem Gerät gibt es nichts,
@@ -47,7 +48,9 @@ fun AppGate(
     val locked by lock.locked.collectAsStateWithLifecycle()
     val enabled by container.settings.lockEnabled.collectAsStateWithLifecycle()
     val screenshots by container.settings.allowScreenshots.collectAsStateWithLifecycle()
-    SecureWindow(!screenshots)
+    // Offenes Verstecktes soll auch nicht in der App-Übersicht zu sehen sein.
+    val hiddenOpen by container.door.open.collectAsState()
+    SecureWindow(!screenshots || hiddenOpen)
     // Empfangen wird auch, solange die Oberfläche gesperrt ist.
     LaunchedEffect(Unit) {
         withContext(Dispatchers.IO) { container.connect() }

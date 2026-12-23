@@ -72,6 +72,42 @@ class SqlKumpelfunkStoreTest {
     }
 
     @Test
+    fun einzelchatLoeschenLaesstGruppenpostUnterwegs() = open().use { store ->
+        store.saveMessage(text("1", "nur an bob", outgoing = true))
+        store.putOutbox(OutboxItem("1", "bob", null))
+        store.saveDelivery(Delivery("umschlag", "#g", "2", "bob", MessageState.WAITING))
+        store.putOutbox(OutboxItem("umschlag", "bob", null))
+        store.deleteMessages("bob")
+        assertEquals(listOf("umschlag"), store.outbox().map { it.messageId })
+        store.deleteMessages("#g")
+        assertTrue(store.outbox().isEmpty())
+    }
+
+    @Test
+    fun verstecktesFehltInListenUndSuche() {
+        val group = Group("g", "Wandern", listOf("anna", "bob"), "bob", 1)
+        open().use { store ->
+            for (name in listOf("bob", "carla")) store.saveContact(Contact(name))
+            store.saveGroup(group)
+            for (chat in listOf("bob", "carla", group.chat)) store.saveMessage(text("1", "Hafen", chat = chat))
+            store.setHidden("bob", true)
+            store.setHidden(group.chat, true)
+        }
+        open().use { store ->
+            assertTrue(store.isHidden("bob") && store.isHidden(group.chat) && !store.isHidden("carla") && !store.isHidden("dora"))
+            runBlocking {
+                assertEquals(setOf("bob", group.chat), store.observeHidden().first())
+                assertEquals(listOf("carla"), store.observeChats().first().map { it.username })
+                assertEquals(setOf("bob", group.chat), store.observeChats(hidden = true).first().map { it.username }.toSet())
+                assertEquals(listOf("carla"), store.observeContacts().first().map { it.username })
+            }
+            assertEquals(listOf("carla"), store.search("hafen").map { it.chat })
+            store.setHidden("bob", false)
+            assertEquals(setOf("bob", "carla"), store.search("hafen").map { it.chat }.toSet())
+        }
+    }
+
+    @Test
     fun allesUeberlebtSchliessenUndOeffnen() {
         val image = Content.Image("blob", byteArrayOf(1), byteArrayOf(2), 3, 4, 5)
         open().use { store ->
@@ -125,6 +161,7 @@ class SqlKumpelfunkStoreTest {
                 assertTrue(store.contact("bob")!!.listed)
                 assertNull(store.messages("bob").first().sender)
                 assertNull(store.contact("bob")!!.nickname)
+                assertFalse(store.contact("bob")!!.hidden)
                 assertEquals(Content.Text("alt"), store.messages("bob").first().content)
                 store.saveMessage(text("2", "neu").copy(expiresAt = 100))
             }

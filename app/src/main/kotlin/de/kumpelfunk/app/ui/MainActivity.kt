@@ -33,6 +33,7 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : FragmentActivity() {
     private val lock get() = (application as KumpelfunkApp).lock
+    private val door get() = (application as KumpelfunkApp).door
     private var deviceSecure by mutableStateOf(false)
     private val openChat = mutableStateOf<String?>(null)
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -59,6 +60,7 @@ class MainActivity : FragmentActivity() {
         super.onStart()
         deviceSecure = getSystemService(KeyguardManager::class.java).isDeviceSecure
         lock.onForeground()
+        door.onReturn()
         reportVisible(true)
     }
 
@@ -66,6 +68,7 @@ class MainActivity : FragmentActivity() {
         super.onStop()
         if (isChangingConfigurations) return
         lock.onBackground()
+        door.onLeave()
         reportVisible(false)
     }
 

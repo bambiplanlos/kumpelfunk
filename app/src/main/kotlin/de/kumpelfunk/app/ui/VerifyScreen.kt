@@ -38,6 +38,7 @@ fun VerifyScreen(container: AppContainer, username: String, onBack: () -> Unit) 
     val state by task.state.collectAsStateWithLifecycle()
     val context = LocalContext.current.applicationContext
     val scan = LocalQrScanner.current { result ->
+        container.door.onPicked()
         when (result) {
             ScanResult.Cancelled -> Unit
             ScanResult.CameraDenied -> task.start { context.getString(R.string.scan_no_camera) }
@@ -67,7 +68,7 @@ fun VerifyScreen(container: AppContainer, username: String, onBack: () -> Unit) 
             OwnCode(container)
             val message = state.error?.let { stringResource(it) } ?: state.result.orEmpty()
             if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error)
-            Button(scan, Modifier.fillMaxWidth(), enabled = !state.busy) {
+            Button({ container.door.onPick(); scan() }, Modifier.fillMaxWidth(), enabled = !state.busy) {
                 Text(stringResource(R.string.verify_scan, username))
             }
         }
