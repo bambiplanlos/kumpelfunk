@@ -89,6 +89,25 @@ sealed interface Content {
             Voice(blobId, key, sha256, size, durationMillis, expiresAfter, replyTo)
     }
 
+    /** [preview] ist ein kleines JPEG, damit man vor dem Laden sieht, worum es geht. */
+    @Serializable
+    @SerialName("video")
+    class Video(
+        override val blobId: String,
+        override val key: Bytes,
+        override val sha256: Bytes,
+        override val size: Int,
+        val width: Int,
+        val height: Int,
+        val durationMillis: Int,
+        val preview: Bytes,
+        override val expiresAfter: Int? = null,
+        override val replyTo: String? = null,
+    ) : Attachment {
+        override fun withBlob(blobId: String, key: Bytes, sha256: Bytes) =
+            Video(blobId, key, sha256, size, width, height, durationMillis, preview, expiresAfter, replyTo)
+    }
+
     /**
      * Nachricht an eine Gruppe. Jedes Mitglied bekommt einen eigenen Umschlag, [id] ist in allen gleich,
      * damit sich Antworten und Reaktionen darauf beziehen können. Der Server sieht nichts davon.

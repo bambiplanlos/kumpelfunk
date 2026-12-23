@@ -116,7 +116,8 @@ class Backups(
                     val delivery = DeliveryRow(d.envelopeId, d.chat, d.messageId, d.member, settled(d.state))
                     add { it.json(DELIVERY, DeliveryRow.serializer(), delivery) }
                 }
-                if (message.content is Content.Attachment) attachments += imageName(chat, message.outgoing, message.id)
+                // Videos würden die Sicherung riesig machen. Vorschaubild und Länge bleiben.
+                if (message.content is Content.Attachment && message.content !is Content.Video) attachments += imageName(chat, message.outgoing, message.id)
             }
         }
         for (name in contacts.map { it.username } + me) {

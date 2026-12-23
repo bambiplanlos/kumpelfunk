@@ -57,11 +57,25 @@ import kotlinx.coroutines.launch
 import de.kumpelfunk.app.data.BackupFileException
 import de.kumpelfunk.core.backup.BackupUnreadableException
 import de.kumpelfunk.core.backup.NotABackupException
+import de.kumpelfunk.app.video.InvalidVideoException
+import de.kumpelfunk.core.media.UncleanVideoException
+import de.kumpelfunk.core.client.VideoTooLargeException
+import android.graphics.drawable.ColorDrawable
+import android.os.Build
+import android.view.WindowManager
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 
 @StringRes
 fun errorText(error: Exception): Int = when (error) {
     is IOException -> R.string.error_offline
     is InvalidImageException -> R.string.error_invalid_image
+    is InvalidVideoException -> R.string.error_invalid_video
+    is UncleanVideoException -> R.string.error_unclean_video
+    is VideoTooLargeException -> R.string.error_video_too_large
     is ImageTooLargeException -> R.string.error_image_too_large
     is BackupFileException -> R.string.error_backup_file
     is BackupUnreadableException -> R.string.error_backup_code
@@ -165,4 +179,25 @@ fun ConnectionBanner(container: AppContainer) {
         style = MaterialTheme.typography.bodyMedium,
         textAlign = TextAlign.Center,
     )
+}
+
+/**
+ * Schwarzes Fenster über den ganzen Bildschirm. Ab Android 15 rechnet Compose mit der vollen Höhe, Android hält das
+ * Fenster aber zwischen den Leisten. Der untere Rand wäre dann abgeschnitten, also darf es dort unter die Leisten.
+ * Nur die Größe zu setzen reicht nicht, die überschreibt Compose bei jedem Layout.
+ */
+@Composable
+fun FullScreenDialog(onClose: () -> Unit, dismissOnClickOutside: Boolean = true, content: @Composable () -> Unit) {
+    val full = Build.VERSION.SDK_INT >= 35
+    Dialog(onClose, DialogProperties(dismissOnClickOutside = dismissOnClickOutside, usePlatformDefaultWidth = false, decorFitsSystemWindows = !full)) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        if (full) SideEffect {
+            window?.attributes = window?.attributes?.apply {
+                fitInsetsTypes = 0
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+            window?.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
+        }
+        content()
+    }
 }

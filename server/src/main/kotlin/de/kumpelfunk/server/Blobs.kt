@@ -18,7 +18,7 @@ import kotlin.io.path.outputStream
 @Serializable
 data class BlobResponse(val blobId: String)
 
-/** Verschlüsselte Bilder als Dateien. Den Schlüssel kennt der Server nie, das Konto merkt er sich nur für die Grenze. */
+/** Verschlüsselte Bilder, Sprachnachrichten und Videos als Dateien. Den Schlüssel kennt der Server nie, das Konto merkt er sich nur für die Grenze. */
 class Blobs(
     private val dir: Path,
     private val db: Database,
@@ -78,8 +78,8 @@ class Blobs(
     }
 
     companion object {
-        /** 10 MB Bild plus Reserve für die Verschlüsselung. */
-        const val MAX_SIZE = 10 * 1024 * 1024 + 16 * 1024
+        /** 29 MB Video plus Reserve für die Verschlüsselung. */
+        const val MAX_SIZE = 30 * 1024 * 1024
         private val VALID_ID = Regex("[A-Za-z0-9_-]{43}")
     }
 }

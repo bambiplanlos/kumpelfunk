@@ -28,6 +28,7 @@
     <string name="chats_empty_text">Tippe auf „Neuer Chat“, um jemanden hinzuzufügen.</string>
     <string name="chats_no_messages">Noch keine Nachrichten</string>
     <string name="chats_photo">Foto</string>
+    <string name="chats_video">Video</string>
     <string name="chats_voice">Sprachnachricht</string>
     <string name="push_blocked_title">Dieses Handy lässt sich nicht wecken</string>
     <string name="push_blocked_text">Ist die App geschlossen, sieht sie nur etwa alle 15 Minuten nach neuen Nachrichten. Meist sperrt ein Werbefilter wie NextDNS, AdGuard oder Pi-hole den Weckdienst. Erlaube dort diese Adresse: firebaseinstallations.googleapis.com</string>
@@ -202,7 +203,25 @@
     <string name="reset_explain">Dafür werden alle Chats und Kontakte auf diesem Handy gelöscht. Du brauchst einen neuen Einladungscode.</string>
     <string name="reset_confirm">Löschen und neu anmelden</string>
 
-    <string name="image_send">Foto senden</string>
+    <string name="media_send">Foto oder Video senden</string>
+    <string name="media_pick">Aus der Galerie</string>
+    <string name="media_record">Video aufnehmen</string>
+    <string name="video_send">Senden</string>
+    <string name="video_part">%1$s bis %2$s (Länge %3$s)</string>
+    <string name="video_max">Höchstens 2 Minuten. Schieb die Punkte auf den Teil, den du senden willst.</string>
+    <string name="video_working">Video wird vorbereitet. Ort und andere versteckte Angaben werden entfernt.</string>
+    <string name="video_save">Speichern</string>
+    <string name="video_saved">Gespeichert</string>
+    <string name="video_not_saved">Nicht gespeichert</string>
+    <string name="video_again">Noch einmal versuchen</string>
+    <string name="video_unavailable">Dieses Video ist nicht mehr verfügbar.</string>
+    <string name="video_broken">Dieses Video kann nicht abgespielt werden.</string>
+    <string name="video_retry">Video nicht geladen.</string>
+    <string name="video_no_camera">Auf diesem Handy ist keine Kamera-App verfügbar.</string>
+    <string name="video_camera_denied">Kumpelfunk darf die Kamera nicht benutzen. Du kannst es in den Android-Einstellungen erlauben.</string>
+    <string name="error_invalid_video">Dieses Video kann nicht vorbereitet werden.</string>
+    <string name="error_unclean_video">Nicht gesendet: Die versteckten Angaben in diesem Video ließen sich nicht sicher entfernen.</string>
+    <string name="error_video_too_large">Dieses Video ist zu groß. Bitte kürze es.</string>
     <string name="image_large">Foto groß</string>
     <string name="image_broken">Bild kann nicht angezeigt werden.</string>
     <string name="image_unavailable">Dieses Bild ist nicht mehr verfügbar.</string>

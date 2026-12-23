@@ -57,6 +57,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import de.kumpelfunk.core.media.Mp4Cleaner
 
 enum class ConnectionState { OFFLINE, CONNECTING, ONLINE, ACCOUNT_REVOKED }
 
@@ -65,6 +66,8 @@ class ContactException(val reason: Reason) : Exception(reason.name) {
 }
 
 class ImageTooLargeException : Exception("image too large")
+
+class VideoTooLargeException : Exception("video too large")
 
 private class FetchedEverything : Exception()
 private class Yielded : Exception()
@@ -407,6 +410,22 @@ class KumpelfunkClient(
         val voice = Content.Voice(NOT_UPLOADED, ByteArray(0), ByteArray(0), audio.size, durationMillis, timer(to), replyTo)
         return sendAttachment(to, audio, voice)
     }
+
+    /** Verschickt nur, was [Mp4Cleaner] von versteckten Angaben befreien konnte. */
+    suspend fun sendVideo(
+        to: String, mp4: ByteArray, width: Int, height: Int, durationMillis: Int, preview: ByteArray, replyTo: String? = null,
+    ): String {
+        if (mp4.size > MAX_VIDEO) throw VideoTooLargeException()
+        require(preview.size in 1..MAX_PREVIEW && durationMillis > 0) { "invalid video" }
+        val clean = Mp4Cleaner.clean(mp4)
+        val video = Content.Video(
+            NOT_UPLOADED, ByteArray(0), ByteArray(0), clean.size, width, height, durationMillis, preview, timer(to), replyTo,
+        )
+        return sendAttachment(to, clean, video)
+    }
+
+    /** Ob die Datei schon auf dem Handy liegt. */
+    fun hasAttachment(message: StoredMessage): Boolean = images.exists(imageName(message.chat, message.outgoing, message.id))
 
     /** Hochgeladen wird erst beim Senden, deshalb fehlt in [content] die Kennung noch. */
     private fun sendAttachment(to: String, data: ByteArray, content: Content.Attachment): String {
@@ -892,7 +911,8 @@ class KumpelfunkClient(
             } else {
                 val message = receive(frame)
                 api.send(ClientFrame.Ack(frame.from, frame.id))
-                if (message?.content is Content.Attachment) {
+                // Videos sind groß. Die lädt erst der Chat, unterwegs nur auf Antippen.
+                if (message?.content is Content.Attachment && message.content !is Content.Video) {
                     launch {
                         try {
                             work { loadAttachment(message) }
@@ -1259,6 +1279,10 @@ class KumpelfunkClient(
 
         /** Muss mit Verschlüsselung und Kodierung in einen Umschlag von 64 KB passen. */
         const val MAX_PICTURE = 40 * 1024
+
+        /** Mit der Verschlüsselung noch unter der Grenze des Servers. */
+        const val MAX_VIDEO = 29 * 1024 * 1024
+        const val MAX_PREVIEW = 20 * 1024
         private const val HELD = "?"
         private const val MAX_HELD = 100
         private const val MAX_ID = 64

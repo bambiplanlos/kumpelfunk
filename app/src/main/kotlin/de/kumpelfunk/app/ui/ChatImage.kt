@@ -42,8 +42,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.images.decodeForDisplay
@@ -107,7 +105,7 @@ private fun ImageViewer(container: AppContainer, message: StoredMessage, onClose
     val loaded by produceState<Loaded?>(null, message.id) { value = load(container, message, 2048) }
     var zoom by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
-    Dialog(onClose, DialogProperties(usePlatformDefaultWidth = false)) {
+    FullScreenDialog(onClose) {
         Box(
             Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) {
                 detectTransformGestures { _, pan, change, _ ->

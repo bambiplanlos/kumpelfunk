@@ -98,6 +98,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.core.content.FileProvider
+import java.io.File
+import java.util.UUID
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import de.kumpelfunk.app.security.HiddenDoor
+import de.kumpelfunk.app.video.RecordVideo
+import de.kumpelfunk.app.video.VideoPreparer
+import de.kumpelfunk.app.video.VideoSender
 
 private const val MAX_TEXT = 10_000
 private const val FOLLOW_MILLIS = 5 * 60_000L
@@ -132,9 +145,46 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     val imageTask = viewModel<TaskViewModel>(key = "image/$username")
     val imageState by imageTask.state.collectAsStateWithLifecycle()
     val resolver = LocalContext.current.applicationContext.contentResolver
+    val context = LocalContext.current.applicationContext
+    val videos = remember { VideoPreparer(context) }
+    val videoSender = viewModel<VideoSender>(key = "video/$username")
+    val videoError by videoSender.failed.collectAsStateWithLifecycle()
+    var recordingFile by rememberSaveable { mutableStateOf<String?>(null) }
+    var cameraError by rememberSaveable { mutableStateOf<Int?>(null) }
+    val camera = rememberLauncherForActivityResult(RecordVideo()) {
+        container.door.onPicked()
+        // Manche Kameras melden einen Abbruch, obwohl der Film da ist. Es zählt die Datei.
+        val file = recordingFile?.let { File(VideoPreparer.folder(context), it) }
+        recordingFile = null
+        if (file != null && file.length() > 0) videoSender.open(videos, Uri.fromFile(file), file) else file?.delete()
+    }
+    val record = {
+        val file = File(VideoPreparer.folder(context), UUID.randomUUID().toString() + ".mp4").apply { createNewFile() }
+        recordingFile = file.name
+        container.door.onPick(HiddenDoor.RECORD_MILLIS)
+        try {
+            camera.launch(FileProvider.getUriForFile(context, context.packageName + ".files", file))
+        } catch (_: ActivityNotFoundException) {
+            container.door.onPicked()
+            recordingFile = null
+            file.delete()
+            cameraError = R.string.video_no_camera
+        }
+    }
+    val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) record() else cameraError = R.string.video_camera_denied
+    }
+    VideoDraft(videoSender, videos) {
+        val target = replyTo
+        videoSender.send(videos) {
+            container.client.sendVideo(username, it.mp4, it.width, it.height, it.durationMillis, it.preview, target)
+            replied(target)
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         container.door.onPicked()
-        if (uri != null) imageTask.start {
+        if (uri != null && resolver.getType(uri)?.startsWith("video/") == true) videoSender.open(videos, uri)
+        else if (uri != null) imageTask.start {
             val image = ImagePreparer(resolver).prepare(uri)
             val target = replyTo
             container.client.sendImage(username, image.jpeg, image.width, image.height, target).also { replied(target) }
@@ -276,7 +326,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                 BlockedBar(container, username)
                 return@Column
             }
-            imageState.error?.let {
+            (imageState.error ?: videoError ?: cameraError)?.let {
                 Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
             }
             (recording as? RecorderViewModel.State.Idle)?.error?.let {
@@ -294,10 +344,15 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                 return@Column
             }
             val pick = {
+                cameraError = null
                 container.door.onPick()
-                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             }
-            MessageInput(recorder, onPickImage = pick, imageBusy = imageState.busy, textSize, replyTo, onSend = { text ->
+            MessageInput(recorder, onPick = pick, onRecord = {
+                cameraError = null
+                if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) record()
+                else cameraPermission.launch(Manifest.permission.CAMERA)
+            }, imageBusy = imageState.busy, textSize, replyTo, onSend = { text ->
                 val target = replyTo
                 replyTo = null
                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.sendText(username, text, target) }
@@ -321,7 +376,7 @@ private fun BlockedBar(container: AppContainer, username: String) {
 
 @Composable
 private fun MessageInput(
-    recorder: RecorderViewModel, onPickImage: () -> Unit, imageBusy: Boolean, textSize: TextSize, replyTo: String?, onSend: (String) -> Unit,
+    recorder: RecorderViewModel, onPick: () -> Unit, onRecord: () -> Unit, imageBusy: Boolean, textSize: TextSize, replyTo: String?, onSend: (String) -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     val focus = remember { FocusRequester() }
@@ -336,8 +391,15 @@ private fun MessageInput(
             )
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onPickImage, enabled = !imageBusy) {
-                Icon(Icons.Default.Add, stringResource(R.string.image_send))
+            Box {
+                var menu by remember { mutableStateOf(false) }
+                IconButton({ menu = true }, enabled = !imageBusy) {
+                    Icon(Icons.Default.Add, stringResource(R.string.media_send))
+                }
+                DropdownMenu(menu, { menu = false }) {
+                    DropdownMenuItem({ Text(stringResource(R.string.media_pick)) }, { menu = false; onPick() })
+                    DropdownMenuItem({ Text(stringResource(R.string.media_record)) }, { menu = false; onRecord() })
+                }
             }
             TextField(
                 text, { text = it }, Modifier.weight(1f).focusRequester(focus).testTag("message"),
@@ -475,6 +537,7 @@ private fun MessageContent(container: AppContainer, player: VoicePlayer, message
     when (val content = message.content) {
         is Content.Text -> Text(content.text)
         is Content.Image -> ChatImage(container, message, content, onLongPress)
+        is Content.Video -> ChatVideo(container, message, content, onLongPress)
         is Content.Voice -> VoiceMessage(container, player, message, content)
         // Steht als Hinweis ohne Sprechblase im Chat.
         is Content.Timer, is Content.Reaction, is Content.GroupNotice, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> Unit

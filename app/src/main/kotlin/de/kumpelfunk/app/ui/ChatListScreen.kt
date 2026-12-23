@@ -287,6 +287,7 @@ fun VerifiedIcon() {
 private fun previewText(message: StoredMessage?): String = when (val content = message?.content) {
     is Content.Text -> own(message, content.text)
     is Content.Image -> own(message, stringResource(R.string.chats_photo))
+    is Content.Video -> own(message, stringResource(R.string.chats_video))
     is Content.Voice -> own(message, stringResource(R.string.chats_voice))
     is Content.Timer -> timerNotice(LocalContext.current, displayName(message.chat), message.outgoing, content.seconds)
     // Reaktionen stehen nie als eigene Nachricht im Verlauf.

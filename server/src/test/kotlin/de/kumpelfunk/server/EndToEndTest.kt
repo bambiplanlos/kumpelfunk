@@ -65,6 +65,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
+import de.kumpelfunk.core.media.UncleanVideoException
+import de.kumpelfunk.core.client.VideoTooLargeException
 
 class EndToEndTest {
     /** Echte Verbindung, in die sich Störungen einbauen lassen. */
@@ -1163,6 +1165,49 @@ class EndToEndTest {
         carl.start(scope)
         eventually("carl hat es") { photo(carl) != null }
         assertContentEquals(byteArrayOf(1, 2, 3), carl.client.loadAttachment(photo(carl)!!))
+    }
+
+    /** Kleinstes MP4, das der Reiniger annimmt, mit [secret] als versteckter Angabe und [size] Bytes Bilddaten. */
+    private fun mp4(secret: String, size: Int = 10): ByteArray {
+        fun box(type: String, vararg parts: ByteArray): ByteArray {
+            val body = parts.fold(ByteArray(0)) { all, part -> all + part }
+            return java.nio.ByteBuffer.allocate(8).putInt(8 + body.size).put(type.toByteArray()).array() + body
+        }
+        val handler = box("hdlr", ByteArray(8), "vide".toByteArray(), ByteArray(13))
+        return box("moov", box("udta", secret.toByteArray()), box("trak", box("mdia", handler))) + box("mdat", ByteArray(size) { 7 })
+    }
+
+    @Test
+    fun videoKommtOhneVersteckteAngabenAnUndFehltInDerSicherung() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val chat = anna.client.createGroup("Filme", listOf("bob", "carl"))
+        eventually("Gruppe") { bob.group(chat) != null && carl.group(chat) != null }
+        val original = mp4("GEHEIMER ORT", 11 * 1024 * 1024)
+        anna.client.sendVideo(chat, original, 720, 1280, 61_000, byteArrayOf(4, 5))
+        fun video(device: Device) = device.store.messages(chat).firstOrNull { it.content is Content.Video }
+        for (device in listOf(bob, carl)) {
+            eventually("Video bei ${device.name}") { video(device) != null }
+            delay(500) // Genug Zeit für einen Abruf, den es nicht geben darf.
+            assertFalse(device.client.hasAttachment(video(device)!!))
+            val data = device.client.loadAttachment(video(device)!!)
+            assertTrue(device.client.hasAttachment(video(device)!!))
+            assertEquals(original.size, data.size)
+            assertFalse(String(data, 0, 200, Charsets.ISO_8859_1).contains("GEHEIM"))
+            val content = video(device)!!.content as Content.Video
+            assertEquals(61_000, content.durationMillis)
+            assertContentEquals(byteArrayOf(4, 5), content.preview)
+        }
+        assertEquals(1, blobs(this), "nur einmal hochgeladen")
+        assertTrue(bob.backup().size < 1024 * 1024, "Video steckt in der Sicherung")
+    }
+
+    @Test
+    fun unlesbaresOderZuGrossesVideoWirdNichtGesendet() = e2e { scope ->
+        val (anna) = people(scope, "anna", "bob")
+        assertFailsWith<UncleanVideoException> { anna.client.sendVideo("bob", ByteArray(100), 1, 1, 1, byteArrayOf(1)) }
+        assertFailsWith<VideoTooLargeException> { anna.client.sendVideo("bob", ByteArray(29 * 1024 * 1024 + 1), 1, 1, 1, byteArrayOf(1)) }
+        assertTrue(anna.store.messages("bob").isEmpty())
+        assertTrue(anna.store.outbox().isEmpty())
     }
 
     @Test

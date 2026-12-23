@@ -167,3 +167,13 @@ fun SemanticsNodeInteraction.press() = assertIsEnabled().performSemanticsAction(
 
 fun ComposeContentTestRule.count(text: String) = onAllNodesWithText(text).fetchSemanticsNodes().size
 fun ComposeContentTestRule.await(text: String) = waitUntil(WAIT) { count(text) > 0 }
+
+/** Ob der ganze Knopf auf dem Bildschirm liegt. Ein Fenster kann über den Rand ragen, ohne dass Compose es merkt. */
+fun SemanticsNodeInteraction.assertOnScreen() {
+    val node = fetchSemanticsNode()
+    val display = android.util.DisplayMetrics()
+    @Suppress("DEPRECATION")
+    ApplicationProvider.getApplicationContext<Context>().getSystemService(android.view.WindowManager::class.java).defaultDisplay.getRealMetrics(display)
+    val top = node.positionOnScreen.y
+    check(top >= 0 && top + node.size.height <= display.heightPixels) { "von $top bis ${top + node.size.height}, Bildschirm ${display.heightPixels}" }
+}

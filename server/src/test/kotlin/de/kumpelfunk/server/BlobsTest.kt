@@ -16,7 +16,7 @@ import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
 
 class BlobsTest {
-    private val limit = 10 * 1024 * 1024 + 16 * 1024
+    private val limit = 30 * 1024 * 1024
 
     private suspend fun ServerTest.upload(data: ByteArray, token: String?): HttpResponse =
         http.post("/v1/blobs") { token?.let { bearerAuth(it) }; setBody(data) }

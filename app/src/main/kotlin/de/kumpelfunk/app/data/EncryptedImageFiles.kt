@@ -11,6 +11,7 @@ class EncryptedImageFiles(private val dir: File, private val key: ByteArray) : I
         File(dir, name).writeAtomically(BlobCipher.encrypt(key, jpeg))
     }
 
+    override fun exists(name: String) = File(dir, name).exists()
     override fun delete(name: String) { File(dir, name).delete() }
     override fun clear() { dir.deleteRecursively() }
 

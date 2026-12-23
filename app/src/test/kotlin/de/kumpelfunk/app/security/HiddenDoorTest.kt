@@ -38,6 +38,17 @@ class HiddenDoorTest {
     }
 
     @Test
+    fun filmenLaesstFuenfMinutenOffen() {
+        door.open()
+        door.onPick(HiddenDoor.RECORD_MILLIS)
+        assertEquals(true, away(299))
+        assertEquals(false, away(300))
+        door.open()
+        door.onPick()
+        assertEquals(false, away(60))
+    }
+
+    @Test
     fun auswahlOhneOffeneTuerOeffnetNichts() {
         door.onPick()
         assertEquals(false, away(1))

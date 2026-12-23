@@ -79,7 +79,7 @@ class VoicePlayer(application: Application) : AndroidViewModel(application) {
             player.setOnCompletionListener { done.complete(Unit) }
             player.setOnErrorListener { _, _, _ -> done.completeExceptionally(PlaybackException()); true }
             try {
-                player.setDataSource(Memory(audio))
+                player.setDataSource(MemorySource(audio))
                 withContext(Dispatchers.IO) { player.prepare() }
             } catch (_: IOException) {
                 throw PlaybackException()
@@ -106,15 +106,16 @@ class VoicePlayer(application: Application) : AndroidViewModel(application) {
     }
 
     private class PlaybackException : Exception()
+}
 
-    private class Memory(private val data: ByteArray) : MediaDataSource() {
-        override fun getSize() = data.size.toLong()
-        override fun close() = Unit
-        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-            if (position >= data.size) return -1
-            val count = minOf(size, data.size - position.toInt())
-            data.copyInto(buffer, offset, position.toInt(), position.toInt() + count)
-            return count
-        }
+/** Spielt aus dem Arbeitsspeicher ab, damit nie eine unverschlüsselte Datei entsteht. */
+class MemorySource(private val data: ByteArray) : MediaDataSource() {
+    override fun getSize() = data.size.toLong()
+    override fun close() = Unit
+    override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+        if (position >= data.size) return -1
+        val count = minOf(size, data.size - position.toInt())
+        data.copyInto(buffer, offset, position.toInt(), position.toInt() + count)
+        return count
     }
 }

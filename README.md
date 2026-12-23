@@ -40,7 +40,7 @@ In `local.properties` stehen `kumpelfunk.firebase` (Pfad zu `google-services.jso
 - Handy verloren heißt Chats verloren. Eine Sicherung gibt es noch nicht.
 - Der Server sieht, wer wem wann schreibt, aber nicht den Inhalt. Er löscht das nach der Zustellung.
 - Google sieht, dass und wann ein Handy geweckt wird, aber weder Absender noch Text.
-- Nicht abgeholte Nachrichten, Bilder und Sprachnachrichten verfallen nach 30 Tagen.
+- Nicht abgeholte Nachrichten, Bilder, Videos und Sprachnachrichten verfallen nach 30 Tagen.
 - Selbstlöschende Nachrichten verhindern keine Screenshots und wirken erst ab Version 1.2 auf beiden Seiten.
 - Wer sicher sein will, wirklich mit der richtigen Person zu schreiben, muss den QR-Code prüfen.
 

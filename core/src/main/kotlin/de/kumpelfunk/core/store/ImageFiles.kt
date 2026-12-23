@@ -7,6 +7,7 @@ import java.util.concurrent.ConcurrentHashMap
 interface ImageFiles {
     fun write(name: String, jpeg: ByteArray)
     fun read(name: String): ByteArray?
+    fun exists(name: String): Boolean
     fun delete(name: String)
     fun clear()
 }
@@ -20,6 +21,7 @@ class InMemoryImageFiles : ImageFiles {
     private val files = ConcurrentHashMap<String, ByteArray>()
     override fun write(name: String, jpeg: ByteArray) { files[name] = jpeg }
     override fun read(name: String) = files[name]
+    override fun exists(name: String) = files.containsKey(name)
     override fun delete(name: String) { files.remove(name) }
     override fun clear() = files.clear()
 }

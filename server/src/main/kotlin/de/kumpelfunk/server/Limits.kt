@@ -8,7 +8,8 @@ import java.net.InetAddress
 /** Schützt den Server davor, dass ein einzelnes Konto ihn vollschreibt. */
 data class Limits(
     val waitingPerRecipient: Int = 1_000,
-    val blobBytesPerAccount: Long = 200L * 1024 * 1024,
+    /** Was an Gruppen geht, bleibt 30 Tage liegen, also Platz für einige Videos. */
+    val blobBytesPerAccount: Long = 500L * 1024 * 1024,
     /** Eine Nachricht an eine volle Gruppe sind 49 Umschläge. */
     val messagesPerMinute: Int = 1_500,
 )

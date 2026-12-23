@@ -81,6 +81,7 @@ class Notifier(
     private fun text(message: StoredMessage): String = when (val content = message.content) {
         is Content.Text -> content.text.take(MAX_TEXT)
         is Content.Image -> context.getString(R.string.chats_photo)
+        is Content.Video -> context.getString(R.string.chats_video)
         is Content.Voice -> context.getString(R.string.chats_voice)
         is Content.Timer -> timerNotice(context, title(message.chat), message.outgoing, content.seconds)
         is Content.Reaction -> context.getString(R.string.reacted, content.emoji.orEmpty())

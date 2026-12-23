@@ -37,6 +37,9 @@ import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import de.kumpelfunk.app.data.Wallpapers
+import de.kumpelfunk.app.video.VideoPreparer
+import de.kumpelfunk.app.video.VideoSender
+import de.kumpelfunk.app.video.writeTestVideo
 
 /** Bilder für den Play Store mit erfundenen Chats. Läuft nur mit „-e screenshots ja“. */
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -285,6 +288,43 @@ class StoreScreenshots {
         compose.onNodeWithText("Code vergessen").press()
         compose.await("Alles Versteckte löschen?")
         save("k6_loeschen", compose.onNode(isDialog()))
+    }
+
+    @Test
+    fun video() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val file = File(context.cacheDir, "test-video-bild.mp4")
+        try {
+            writeTestVideo(file, 720, 1280)
+            val preparer = VideoPreparer(context)
+            val sender = VideoSender()
+            val film = kotlinx.coroutines.runBlocking { preparer.prepare(android.net.Uri.fromFile(file), 0, 3_000) }
+            container.store.saveContact(Contact("kathrin", "acc", ByteArray(33), true))
+            say("kathrin", "Moin! Schick mal das Video von gestern.", false, 14)
+            kotlinx.coroutines.runBlocking { container.client.sendVideo("kathrin", film.mp4, film.width, film.height, film.durationMillis, film.preview) }
+            screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container); VideoDraft(sender, preparer) { } } } }
+            compose.await("kathrin")
+            compose.onNodeWithText("kathrin").performClick()
+            compose.await("Moin! Schick mal das Video von gestern.")
+            save("m1_chat")
+            compose.onNodeWithContentDescription("Foto oder Video senden").performClick()
+            compose.await("Video aufnehmen")
+            save("m2_menue", compose.onNode(androidx.compose.ui.test.isPopup()))
+            compose.onNodeWithText("Video aufnehmen").assertExists()
+            androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+            compose.runOnUiThread { sender.open(preparer, android.net.Uri.fromFile(file)) }
+            compose.await("0:00 bis 0:03 (Länge 0:03)")
+            Thread.sleep(500)
+            save("m3_auswahl", compose.onNode(isDialog()))
+            compose.runOnUiThread { sender.close() }
+            compose.waitUntil(WAIT) { compose.count("Senden") == 0 }
+            compose.onNodeWithContentDescription("Video").performClick()
+            compose.waitUntil(15_000) { compose.count("Speichern") == 1 }
+            Thread.sleep(1_000)
+            save("m4_abspielen", compose.onNode(isDialog()))
+        } finally {
+            file.delete()
+        }
     }
 
     @Test
