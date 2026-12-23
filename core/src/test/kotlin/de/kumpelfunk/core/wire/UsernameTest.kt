@@ -25,18 +25,9 @@ class UsernameTest {
     }
 
     @Test
-    fun vorschlaegeSindGueltigUndVerschieden() {
-        for (name in listOf("thomas", "abc", "a".repeat(24), "thomas_47", "_12", "___", "123", "anna_", "a".repeat(18) + "_bcdef")) repeat(50) {
-            val names = Username.suggestions(name)
-            assertEquals(3, names.toSet().size)
-            for (suggestion in names) assertEquals(suggestion, Username.normalize(suggestion), "aus $name")
-        }
-    }
-
-    @Test
-    fun vorschlagHaengtKeineZweiteZahlAn() {
-        for (name in listOf("thomas", "thomas_47")) {
-            for (suggestion in Username.suggestions(name)) assert(Regex("thomas_[0-9]{2,4}").matches(suggestion)) { suggestion }
-        }
+    fun zufaelligeKennungenSindGueltigUndVerschieden() {
+        val names = List(500) { Username.random() }
+        assertEquals(500, names.toSet().size)
+        for (name in names) assertEquals(name, Username.normalize(name))
     }
 }

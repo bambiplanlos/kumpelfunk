@@ -64,6 +64,7 @@ import de.kumpelfunk.core.store.StoredMessage
 import de.kumpelfunk.core.store.Group as ChatGroup
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import de.kumpelfunk.core.store.ownTitle
 import de.kumpelfunk.core.store.title
 
 /** Satz im Verlauf einer Gruppe. */
@@ -95,7 +96,7 @@ private fun PersonRow(contact: Contact, note: String?, modifier: Modifier, end: 
             Text(contact.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (contact.verified) VerifiedIcon()
         }
-        val small = listOfNotNull(contact.username.takeIf { contact.nickname != null }, note)
+        val small = listOfNotNull(contact.ownTitle.takeIf { contact.nickname != null }, note)
         if (small.isNotEmpty()) Text(small.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     end()
@@ -239,7 +240,7 @@ fun GroupScreen(
                     GroupDivider()
                 }
                 for (name in current.members) {
-                    val contact = people.firstOrNull { it.username == name } ?: Contact(name)
+                    val contact = people.firstOrNull { it.username == name } ?: Contact(name, name = displayName(name))
                     val notes = listOfNotNull(
                         if (name == own) stringResource(R.string.you) else null,
                         if (name == current.admin) stringResource(R.string.group_admin) else null,
@@ -295,7 +296,7 @@ fun GroupScreen(
             ) { task.start { container.deleteChat(current.chat); "gone" } }
             question?.startsWith("remove/") == true -> question.removePrefix("remove/").let { name ->
                 ConfirmDialog(
-                    stringResource(R.string.group_remove_question, name), stringResource(R.string.group_remove_explain),
+                    stringResource(R.string.group_remove_question, displayName(name)), stringResource(R.string.group_remove_explain),
                     R.string.group_remove_confirm, { asking = null },
                 ) { task.start { container.client.removeMember(id, name); "" } }
             }

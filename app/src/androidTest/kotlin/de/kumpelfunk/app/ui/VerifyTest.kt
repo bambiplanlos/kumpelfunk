@@ -1,14 +1,17 @@
 package de.kumpelfunk.app.ui
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
 import com.google.zxing.MultiFormatReader
@@ -72,7 +75,7 @@ class VerifyTest {
     fun passenderCodeErgibtGeprueft() {
         openVerify()
         compose.onNodeWithText("bob ist noch nicht geprüft.").assertIsDisplayed()
-        scanNow(ContactCode.encode("bob", bobKey))
+        scanNow(ContactCode.encode("bob", bobKey, "Bob"))
         compose.await("bob ist geprüft.")
         assertTrue(contact()!!.verified)
     }
@@ -80,47 +83,62 @@ class VerifyTest {
     @Test
     fun falscherFremderUndVertauschterCode() {
         openVerify()
-        scanNow(ContactCode.encode("bob", api.addUser("eve")))
+        scanNow(ContactCode.encode("bob", api.addUser("eve"), "Bob"))
         compose.await("Achtung: Der Schlüssel passt nicht zu bob.")
         scanNow("https://example.org")
         compose.await("Das ist kein Kumpelfunk-Code.")
-        scanNow(ContactCode.encode("eve", bobKey))
-        compose.await("Dieser Code gehört zu eve, nicht zu bob.")
+        scanNow(ContactCode.encode("eve", bobKey, "Bob"))
+        compose.await("Dieser Code gehört zu jemand anderem, nicht zu bob.")
         assertFalse(contact()!!.verified)
     }
 
     @Test
     fun hinzufuegenPerCodeGiltAlsGeprueft() {
-        scan = ScanResult.Code(ContactCode.encode("bob", bobKey))
+        scan = ScanResult.Code(ContactCode.encode("bob", bobKey, "Bob"))
         show()
         compose.await("Noch keine Chats")
         compose.onNodeWithText("Neuer Chat").performClick()
         compose.onNodeWithText("Code scannen").performClick()
         compose.waitUntil(WAIT) { contact()?.verified == true }
+        compose.await("Bob")
+        assertEquals("Bob", contact()!!.name)
     }
 
     @Test
     fun hinzufuegenMitFalschemSchluesselWarnt() {
-        scan = ScanResult.Code(ContactCode.encode("bob", api.addUser("eve")))
+        scan = ScanResult.Code(ContactCode.encode("bob", api.addUser("eve"), "Bob"))
         show()
         compose.await("Noch keine Chats")
         compose.onNodeWithText("Neuer Chat").performClick()
         compose.onNodeWithText("Code scannen").performClick()
-        compose.await("Achtung: Der Schlüssel passt nicht zu diesem Namen.")
+        compose.await("Achtung: Dieser Code passt nicht zum Schlüssel dieser Person.")
         assertNull(contact())
     }
 
     @Test
-    fun ohneKameraGehtHinzufuegenPerName() {
+    fun ohneKameraHilftEinBild() {
         scan = ScanResult.CameraDenied
         show()
         compose.await("Noch keine Chats")
         compose.onNodeWithText("Neuer Chat").performClick()
         compose.onNodeWithText("Code scannen").performClick()
-        compose.await("Kumpelfunk darf die Kamera nicht benutzen. Du kannst den Namen eintippen.")
-        compose.onNodeWithTag("contact").performTextInput("bob")
-        compose.onNodeWithText("Hinzufügen").performClick()
-        compose.waitUntil(WAIT) { contact() != null }
+        compose.await("Kumpelfunk darf die Kamera nicht benutzen. Du kannst dir den Code als Bild schicken lassen.")
+        compose.onNodeWithText("Bild mit Code öffnen").assertIsEnabled()
+    }
+
+    @Test
+    fun codeAufEinemBildWirdErkannt() {
+        val text = ContactCode.encode("k".repeat(24), bobKey, "ß".repeat(40))
+        val code = qrBitmap(text)
+        assertEquals(text, readQr(code))
+        // Wie auf einem Bildschirmfoto: kleiner, versetzt, mit Farbe drumherum.
+        val photo = Bitmap.createBitmap(1080, 2340, Bitmap.Config.ARGB_8888)
+        Canvas(photo).apply {
+            drawColor(Color.rgb(200, 120, 60))
+            drawBitmap(code, null, Rect(240, 900, 840, 1500), null)
+        }
+        assertEquals(text, readQr(photo))
+        assertNull(readQr(Bitmap.createBitmap(300, 300, Bitmap.Config.ARGB_8888)))
     }
 
     private fun changeKey(): ByteArray {
@@ -156,17 +174,17 @@ class VerifyTest {
         val newKey = changeKey()
         compose.onNodeWithText("Neu prüfen").performClick()
         compose.await("Code von bob scannen")
-        scanNow(ContactCode.encode("bob", bobKey))
+        scanNow(ContactCode.encode("bob", bobKey, "Bob"))
         compose.await("Achtung: Der Schlüssel passt nicht zu bob.")
         assertNotNull(contact()!!.pendingIdentityKey)
-        scanNow(ContactCode.encode("bob", newKey))
+        scanNow(ContactCode.encode("bob", newKey, "Bob"))
         compose.await("bob ist geprüft.")
         assertNull(contact()!!.pendingIdentityKey)
     }
 
     @Test
     fun eigenerCodeIstLesbar() {
-        val text = ContactCode.encode("anna", bobKey)
+        val text = ContactCode.encode("anna", bobKey, "Anna")
         val bitmap = qrBitmap(text)
         val pixels = IntArray(bitmap.width * bitmap.height)
         bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)

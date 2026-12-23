@@ -74,6 +74,14 @@ class Notifier(
     @SuppressLint("MissingPermission")
     fun showGeneric() { if (allowed()) manager.notify(null, MESSAGE_ID, base(null, null).build()) }
 
+    /** Wer es ist, steht erst in der App: Den Namen hat sich jemand Unbekanntes ausgesucht. */
+    @SuppressLint("MissingPermission")
+    fun showRequest(username: String) {
+        if (allowed()) manager.notify(username, REQUEST_ID, base(null, null).setContentText(context.getString(R.string.request_notification)).build())
+    }
+
+    fun clearRequest(username: String) = manager.cancel(username, REQUEST_ID)
+
     fun clearGeneric() = manager.cancel(null, MESSAGE_ID)
 
     fun clearAll() = manager.cancelAll()
@@ -107,6 +115,7 @@ class Notifier(
 
     companion object {
         const val MESSAGE_ID = 2
+        const val REQUEST_ID = 3
         private const val CHANNEL = "messages"
         private const val MAX_LINES = 6
         private const val MAX_TEXT = 500

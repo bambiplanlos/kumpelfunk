@@ -87,6 +87,18 @@ class NotifierTest {
     }
 
     @Test
+    fun anfrageNenntKeinenNamen() {
+        notifier.showRequest("bob")
+        Thread.sleep(500)
+        fun requests() = manager.activeNotifications.filter { it.id == Notifier.REQUEST_ID }
+        val text = everything(requests().single().notification)
+        assertTrue("Neue Kontaktanfrage" in text && "bob" !in text, text)
+        notifier.clearRequest("bob")
+        Thread.sleep(500)
+        assertTrue(requests().isEmpty())
+    }
+
+    @Test
     fun versteckterChatVerraetNichts() {
         var hidden = false
         val named = Notifier(context, revealingLockScreen = { false }, hidden = { hidden }, detail = { detail })

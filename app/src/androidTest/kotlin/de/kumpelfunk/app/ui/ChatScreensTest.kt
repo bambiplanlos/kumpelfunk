@@ -2,6 +2,7 @@ package de.kumpelfunk.app.ui
 
 import android.view.KeyEvent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ComposeTimeoutException
@@ -239,7 +240,7 @@ class ChatScreensTest {
         InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(KeyEvent.KEYCODE_BACK)
         compose.await("Neuer Chat")
         compose.onNodeWithTag("tab/settings").performClick()
-        compose.await("Angemeldet als anna")
+        compose.await("Kennung deines Kontos: anna")
         compose.onNodeWithTag("tab/contacts").performClick()
         compose.await("Blockiert")
         compose.onNodeWithText("bob").performClick()
@@ -332,22 +333,70 @@ class ChatScreensTest {
         compose.onNodeWithTag("message").assertTextContains("halb fertig")
     }
 
+    private fun request(name: String = "Uwe") {
+        container.store.saveContact(Contact("fremd", name = name, request = true))
+        container.store.saveMessage(message("r", "Kauf das!", MessageState.RECEIVED, chat = "fremd"))
+        container.store.savePicture("fremd", byteArrayOf(1))
+    }
+
     @Test
-    fun kontaktHinzufuegen() {
-        api.addUser("bob")
+    fun anfrageZeigtNichtsBisZumAnnehmen() {
+        request()
+        show()
+        compose.await("Uwe möchte dir schreiben")
+        assertEquals(0, compose.count("Kauf das!") + compose.count("Noch keine Chats"))
+        compose.onNodeWithTag("tab/contacts").performClick()
+        compose.await("Noch keine Kontakte")
+        compose.onNodeWithTag("tab/chats").performClick()
+        compose.onNodeWithText("Annehmen").press()
+        compose.await("Kauf das!")
+        assertEquals(0, compose.count("Uwe möchte dir schreiben"))
+    }
+
+    @Test
+    fun ablehnenBlockiertUndLoescht() {
+        request()
+        show()
+        compose.await("Uwe möchte dir schreiben")
+        compose.onNodeWithText("Ablehnen").press()
+        compose.await("Noch keine Chats")
+        assertEquals(listOf("fremd" to true), api.blocks.toList())
+        assertEquals(emptyList(), container.store.messages("fremd"))
+        assertEquals(null, container.store.picture("fremd"))
+    }
+
+    @Test
+    fun chatEinerAnfrageVerraetNichts() {
+        request()
+        val open = mutableStateOf<String?>("fremd")
+        screen.show { KumpelfunkTheme { KumpelfunkRoot(container, openChat = open) } }
+        compose.waitUntil(WAIT) { open.value == null }
+        compose.await("Uwe möchte dir schreiben")
+        assertEquals(0, compose.count("Kauf das!") + compose.count("Nachricht"))
+        assertEquals(false, container.store.messages("fremd").single().read)
+        compose.onNodeWithText("Annehmen").press()
+        compose.await("Kauf das!")
+    }
+
+    @Test
+    fun zweiGleicheNamenBleibenZweiChats() {
+        for (id in listOf("eins", "zwei")) container.store.saveContact(Contact(id, name = "Uwe"))
+        show()
+        compose.waitUntil(WAIT) { compose.count("Uwe") == 2 }
+    }
+
+    @Test
+    fun eigenenNamenAendern() {
         show()
         compose.await("Noch keine Chats")
-        compose.onNodeWithText("Neuer Chat").performClick()
-        compose.onNodeWithTag("contact").performTextInput("niemand")
-        compose.onNodeWithText("Hinzufügen").performClick()
-        compose.await("Diesen Benutzer gibt es nicht.")
-        compose.onNodeWithTag("contact").performTextReplacement("anna")
-        compose.onNodeWithText("Hinzufügen").performClick()
-        compose.await("Das bist du selbst.")
-        compose.onNodeWithTag("contact").performTextReplacement("Bob")
-        compose.onNodeWithText("Hinzufügen").performClick()
-        compose.waitUntil(WAIT) { described("Sprachnachricht aufnehmen") == 1 }
-        compose.onNodeWithText("bob").assertIsDisplayed()
+        compose.onNodeWithTag("tab/settings").performClick()
+        compose.await("Name ändern")
+        compose.onNodeWithText("Name ändern").press()
+        compose.onNodeWithTag("rename").performTextReplacement("Uwe")
+        compose.onNodeWithText("Umbenennen").press()
+        compose.await("Uwe")
+        assertEquals("Uwe", container.store.displayName())
+        assertEquals("anna", container.store.username())
     }
 
     @Test

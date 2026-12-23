@@ -25,7 +25,7 @@ fun signalAddress(username: String) = SignalProtocolAddress(username, 1)
  * die Regeln für Signal-Schlüssel stehen einmalig hier.
  */
 abstract class KumpelfunkStore : SignalProtocolStore {
-    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode" }
+    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName" }
 
     protected enum class Kind { LOCAL, SESSION, PRE_KEY, SIGNED_PRE_KEY, KYBER_PRE_KEY, USED_BASE_KEY }
 
@@ -104,6 +104,10 @@ abstract class KumpelfunkStore : SignalProtocolStore {
 
     fun username(): String? = get(Kind.LOCAL, "username")?.decodeToString()
     fun accountId(): String? = get(Kind.LOCAL, "accountId")?.decodeToString()
+
+    /** Der frei gewählte eigene Name. Er muss nicht einmalig sein. Konten bis Version 1.10 heißen wie ihre Kennung. */
+    fun displayName(): String? = get(Kind.LOCAL, NAME)?.decodeToString() ?: username()
+    fun saveDisplayName(name: String) = put(Kind.LOCAL, NAME, name.toByteArray())
 
     fun saveAccount(username: String, accountId: String) = transaction {
         put(Kind.LOCAL, "username", username.toByteArray())

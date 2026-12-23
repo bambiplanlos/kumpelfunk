@@ -17,6 +17,8 @@ import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import androidx.compose.runtime.CompositionLocalProvider
+import de.kumpelfunk.core.crypto.ContactCode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
@@ -31,6 +33,7 @@ class HiddenChatsTest {
     private val api = FakeServerApi()
     private val container = testContainer(api)
     private val store = container.store
+    private var scan: ScanResult = ScanResult.Cancelled
     private val openChat = mutableStateOf<String?>(null)
     private val group = Group("0123456789abcdef", "Wandern", listOf("anna", "bob", "carla"), "carla", 1)
 
@@ -42,7 +45,11 @@ class HiddenChatsTest {
         store.saveGroup(group)
         store.saveMessage(message("1", "Treffen am Hafen", MessageState.RECEIVED))
         store.saveMessage(message("2", "Hafen ist schön", MessageState.RECEIVED, chat = "carla"))
-        screen.show { KumpelfunkTheme { KumpelfunkRoot(container, openChat = openChat) } }
+        screen.show {
+            CompositionLocalProvider(LocalQrScanner provides { onResult -> { onResult(scan) } }) {
+                KumpelfunkTheme { KumpelfunkRoot(container, openChat = openChat) }
+            }
+        }
         compose.await("carla")
     }
 
@@ -151,14 +158,14 @@ class HiddenChatsTest {
         start()
         store.setHidden("bob", true)
         gone("bob")
-        // Eine alte Mitteilung, und jemand gibt den Namen als neuen Kontakt ein.
+        // Eine alte Mitteilung, und jemand scannt den Code noch einmal.
         compose.runOnIdle { openChat.value = "bob" }
         compose.waitUntil(WAIT) { openChat.value == null }
         list()
         assertEquals(0, compose.count("Treffen am Hafen"))
         compose.onNodeWithText("Neuer Chat").performClick()
-        compose.onNodeWithTag("contact").performTextInput("bob")
-        compose.onNodeWithText("Hinzufügen").press()
+        scan = ScanResult.Code(ContactCode.encode("bob", ByteArray(33), "Bob"))
+        compose.onNodeWithText("Code scannen").press()
         list()
         assertEquals(0, compose.count("Treffen am Hafen"))
         // Aus der gemeinsamen Gruppe heraus.

@@ -2,6 +2,7 @@ package de.kumpelfunk.core.client
 
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.BlobCipher
+import de.kumpelfunk.core.crypto.ScannedCode
 import de.kumpelfunk.core.crypto.Ciphertext
 import de.kumpelfunk.core.crypto.CryptoEngine
 import de.kumpelfunk.core.crypto.IdentityChangedException
@@ -96,6 +97,11 @@ class KumpelfunkClient(
     private val incomingMessages = MutableSharedFlow<StoredMessage>(extraBufferCapacity = 64)
     val incoming: SharedFlow<StoredMessage> = incomingMessages.asSharedFlow()
 
+    private val requestEvents = MutableSharedFlow<String>(extraBufferCapacity = 64)
+
+    /** Jemand Unbekanntes hat sich zum ersten Mal gemeldet. */
+    val requests: SharedFlow<String> = requestEvents.asSharedFlow()
+
     private val outboxWake = Channel<Unit>(Channel.CONFLATED)
     private val imageLoading = Mutex()
 
@@ -124,7 +130,24 @@ class KumpelfunkClient(
     /** Chats, in denen gerade eine Nachricht unterwegs ist oder der Server um Geduld bittet. */
     private val occupied: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    suspend fun register(inviteCode: String, username: String) {
+    /** Legt ein Konto mit zufälliger Kennung an. [name] darf es beliebig oft geben. */
+    suspend fun signUp(inviteCode: String, name: String) {
+        val chosen = cleanNickname(name) ?: throw ContactException(ContactException.Reason.INVALID_NAME)
+        // Nach einer verlorenen Antwort gehört die angefangene Kennung vielleicht schon zu diesem Konto.
+        val pending = pendingUsername()
+        try {
+            register(inviteCode, pending ?: Username.random(), chosen)
+        } catch (e: ApiRejected) {
+            // Bis Version 1.10 suchte man die Kennung selbst aus, und die kann vergeben sein.
+            if (pending == null || e.code != ErrorCodes.NAME_TAKEN) throw e
+            register(inviteCode, Username.random(), chosen)
+        }
+    }
+
+    private fun pendingUsername() = store.pendingRegistration()
+        ?.let { WireJson.decodeFromString(RegisterRequest.serializer(), it.decodeToString()).username }
+
+    suspend fun register(inviteCode: String, username: String, displayName: String? = null) {
         check(store.username() == null) { "already registered" }
         val name = Username.normalize(username) ?: throw ContactException(ContactException.Reason.INVALID_NAME)
         // Ging nur die Antwort verloren, kennt der Server das Konto schon. Dann zählen dieselben Schlüssel.
@@ -143,6 +166,7 @@ class KumpelfunkClient(
         store.transaction {
             pendingRestore()?.let { startOver(it.username, name) }
             store.saveAccount(name, account)
+            displayName?.let(store::saveDisplayName)
         }
     }
 
@@ -195,7 +219,7 @@ class KumpelfunkClient(
     /** Neues Konto über den Chats aus einer Sicherung: Die Gruppen kennen den neuen Namen nicht. */
     private fun startOver(before: String, name: String) {
         for (group in store.groups()) if (group.status in PRESENT) store.saveGroup(group.copy(status = GroupStatus.REMOVED))
-        for (contact in store.contacts()) store.saveContact(contact.copy(hasPicture = false))
+        for (contact in store.contacts()) store.saveContact(contact.copy(hasPicture = false, knowsName = false))
         if (before != name) {
             store.picture(before)?.let { store.savePicture(name, it) }
             store.savePicture(before, null)
@@ -210,7 +234,17 @@ class KumpelfunkClient(
         Unit
     }
 
-    suspend fun addContact(username: String, scannedKey: ByteArray? = null): Contact {
+    /** Ein gescannter Code. Das Gegenüber erfährt davon und kann annehmen oder ablehnen. Hebt eine Blockierung auf. */
+    suspend fun addContact(code: ScannedCode): Contact {
+        val contact = addContact(code.username, code.identityKey, code.name)
+        if (!contact.blocked) return contact
+        setBlocked(code.username, false)
+        store.transaction { tellName(code.username) }
+        outboxWake.trySend(Unit)
+        return store.contact(code.username)!!
+    }
+
+    suspend fun addContact(username: String, scannedKey: ByteArray? = null, displayName: String? = null): Contact {
         val name = Username.normalize(username) ?: throw ContactException(ContactException.Reason.INVALID_NAME)
         if (name == store.username()) throw ContactException(ContactException.Reason.OWN_NAME)
         if (store.contact(name)?.identityKey == null) {
@@ -230,7 +264,35 @@ class KumpelfunkClient(
         if (scannedKey != null && !verifyScan(name, scannedKey)) {
             throw ContactException(ContactException.Reason.KEY_MISMATCH)
         }
-        return store.transaction { store.contact(name)!!.copy(listed = true).also(store::saveContact) }
+        val contact = store.transaction {
+            val before = store.contact(name)!!
+            store.saveContact(before.copy(listed = true, request = false, name = before.name ?: displayName?.let(::cleanNickname)))
+            tellName(name)
+            store.contact(name)!!
+        }
+        outboxWake.trySend(Unit)
+        return contact
+    }
+
+    // --- Anfragen ---
+
+    fun acceptRequest(username: String) {
+        store.transaction {
+            val contact = store.contact(username)?.takeIf { it.request } ?: return@transaction
+            store.saveContact(contact.copy(request = false))
+            tellName(username)
+        }
+        outboxWake.trySend(Unit)
+    }
+
+    /** Blockiert und vergisst alles. Wer die Person später doch will, scannt ihren Code. */
+    suspend fun declineRequest(username: String) {
+        setBlocked(username, true)
+        deleteChat(username)
+        store.transaction {
+            store.savePicture(username, null)
+            store.contact(username)?.let { store.saveContact(it.copy(listed = false, request = false)) }
+        }
     }
 
     /** true und „geprüft“, wenn der gescannte Schlüssel der aktuell verwendete ist. */
@@ -271,7 +333,7 @@ class KumpelfunkClient(
                 bundle.identityKey.contentEquals(pending) -> {
                     crypto.acceptIdentity(username, pending)
                     // Ein neues Handy hat das Profilbild nicht mehr. Es geht mit der nächsten Nachricht mit.
-                    store.saveContact(store.contact(username)!!.copy(hasPicture = false))
+                    store.saveContact(store.contact(username)!!.copy(hasPicture = false, knowsName = false))
                     if (!crypto.hasSession(username)) crypto.startSession(username, bundle)
                     store.saveContact(store.contact(username)!!.copy(accountId = bundle.accountId))
                 }
@@ -523,8 +585,8 @@ class KumpelfunkClient(
     private fun payload(item: OutboxItem): Content {
         val content = outgoing(item).content!!
         val delivery = store.delivery(item.messageId) ?: return content
-        if (delivery.chat == PICTURE || delivery.chat == HELLO) return content
-        return Content.InGroup(delivery.chat.substring(1), delivery.messageId, content)
+        if (delivery.chat == PICTURE || delivery.chat == HELLO || delivery.chat == NAME) return content
+        return Content.InGroup(delivery.chat.substring(1), delivery.messageId, content, store.displayName())
     }
 
     private fun mark(item: OutboxItem, state: MessageState) {
@@ -549,13 +611,47 @@ class KumpelfunkClient(
         Group.idOf(to)?.let { return enqueueGroup(to, checkNotNull(store.group(it)).let(::others), content, id) }
         store.transaction {
             // Wer jemandem aus einer Gruppe direkt schreibt, hat ihn ab dann als Kontakt.
-            store.contact(to)?.takeIf { !it.listed }?.let { store.saveContact(it.copy(listed = true)) }
+            store.contact(to)?.takeIf { !it.listed || it.request }?.let { store.saveContact(it.copy(listed = true, request = false)) }
+            // Vor der Nachricht, damit das Gegenüber gleich sieht, von wem sie ist.
+            tellName(to)
             store.saveMessage(StoredMessage(id, to, true, content, MessageState.WAITING, clock.millis(), read = true))
             store.putOutbox(OutboxItem(id, to, null))
             if (store.contact(to)?.hasPicture == false) store.picture(store.username()!!)?.let { sendPicture(it, listOf(to)) }
         }
         outboxWake.trySend(Unit)
         return id
+    }
+
+    // --- eigener Name ---
+
+    fun setDisplayName(name: String) {
+        val chosen = requireNotNull(cleanNickname(name)) { "invalid name" }
+        store.transaction {
+            if (chosen == store.displayName()) return@transaction
+            store.saveDisplayName(chosen)
+            // Was noch vom alten Namen unterwegs ist, braucht niemand mehr.
+            store.deleteMessages(NAME)
+            for (contact in store.contacts()) {
+                if (contact.knowsName) store.saveContact(contact.copy(knowsName = false))
+                // Auch wer den alten Namen nie bekam: Bis Version 1.10 gab es nur die Kennung.
+                if (contact.listed && !contact.blocked && !contact.request) tellName(contact.username)
+            }
+        }
+        outboxWake.trySend(Unit)
+    }
+
+    /** Einmal je Kontakt, bis sich der Name ändert. Nur in einer Transaktion. */
+    private fun tellName(to: String) {
+        val name = store.displayName() ?: return
+        val contact = store.contact(to) ?: return
+        if (contact.knowsName || contact.blocked) return
+        store.saveContact(contact.copy(knowsName = true))
+        enqueueGroup(NAME, listOf(to), Content.Reaction("", null, name = name))
+    }
+
+    private fun receiveName(from: String, name: String?) {
+        val clean = name?.let(::cleanNickname) ?: return
+        store.contact(from)?.takeIf { it.name != clean }?.let { store.saveContact(it.copy(name = clean)) }
     }
 
     // --- Profilbild ---
@@ -909,10 +1005,11 @@ class KumpelfunkClient(
                     }
                 }
             } else {
+                val requested = isRequest(frame.from)
                 val message = receive(frame)
                 api.send(ClientFrame.Ack(frame.from, frame.id))
-                // Videos sind groß. Die lädt erst der Chat, unterwegs nur auf Antippen.
-                if (message?.content is Content.Attachment && message.content !is Content.Video) {
+                // Videos sind groß. Die lädt erst der Chat, unterwegs nur auf Antippen. Von Unbekannten kommt gar nichts ungefragt.
+                if (message?.content is Content.Attachment && message.content !is Content.Video && !isRequest(message.chat)) {
                     launch {
                         try {
                             work { loadAttachment(message) }
@@ -923,6 +1020,7 @@ class KumpelfunkClient(
                         }
                     }
                 }
+                if (!requested && isRequest(frame.from)) requestEvents.tryEmit(frame.from)
                 if (message != null) {
                     incomingMessages.tryEmit(message)
                     outboxWake.trySend(Unit)
@@ -971,6 +1069,8 @@ class KumpelfunkClient(
         }
     }
 
+    private fun isRequest(chat: String) = store.contact(chat)?.request == true
+
     private fun release(messageId: String): InFlight? =
         inFlight.remove(messageId)?.also { occupied -= it.chat }
 
@@ -984,9 +1084,12 @@ class KumpelfunkClient(
     /** Entschlüsselt und speichert in einer Transaktion. null, wenn die Nachricht schon da ist. */
     private fun receive(frame: ServerFrame.Deliver): StoredMessage? {
         if (store.hasIncoming(frame.from, frame.id) || store.wasSeen(frame.from, frame.id)) return null
-        val known = store.contact(frame.from)?.listed == true
         return try {
             store.transaction {
+                // Erst hier fragen: Scannen sich zwei gleichzeitig, darf das eigene Hinzufügen nicht verloren gehen.
+                val listed = store.contact(frame.from)?.listed == true
+                // Eine offene Anfrage zählt noch nicht: Sie bringt niemanden ungefragt in eine Gruppe.
+                val known = listed && !isRequest(frame.from)
                 val deviceBefore = crypto.sessionDevice(frame.from)
                 val plain = crypto.decrypt(frame.from, Ciphertext(frame.type, frame.body))
                 val content = try {
@@ -1006,16 +1109,22 @@ class KumpelfunkClient(
                 }
                 if (content is Content.InGroup) {
                     store.markSeen(frame.from, frame.id, clock.millis())
-                    if (!known) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
+                    if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
+                    receiveName(frame.from, content.name)
                     return@transaction receiveInGroup(frame.from, content, known)
                 }
                 if (content is Content.Reaction && content.picture != null) {
                     store.markSeen(frame.from, frame.id, clock.millis())
-                    if (!known) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
-                    receivePicture(frame.from, content.picture, known)
+                    if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
+                    receivePicture(frame.from, content.picture, listed)
                     return@transaction null
                 }
-                if (!known) store.saveContact(store.contact(frame.from)!!.copy(listed = true))
+                if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = true, request = true))
+                if (content is Content.Reaction && content.name != null) {
+                    store.markSeen(frame.from, frame.id, clock.millis())
+                    receiveName(frame.from, content.name)
+                    return@transaction null
+                }
                 if (content is Content.Timer) {
                     store.saveContact(store.contact(frame.from)!!.copy(timer = content.seconds?.takeIf { it > 0 }))
                 }
@@ -1023,7 +1132,8 @@ class KumpelfunkClient(
             }
         } catch (_: UndecryptableException) {
             store.transaction {
-                store.saveContact((store.contact(frame.from) ?: Contact(frame.from)).copy(listed = true))
+                val contact = store.contact(frame.from) ?: Contact(frame.from)
+                store.saveContact(contact.copy(listed = true, request = contact.request || store.contact(frame.from)?.listed != true))
                 save(frame, null, MessageState.UNDECRYPTABLE)
             }
         }
@@ -1111,7 +1221,7 @@ class KumpelfunkClient(
     }
 
     private fun requireContacts(names: Collection<String>) =
-        require(names.all { name -> store.contact(name)?.let { it.listed && !it.blocked } == true }) { "not a contact" }
+        require(names.all { name -> store.contact(name)?.let { it.listed && !it.blocked && !it.request } == true }) { "not a contact" }
 
     private fun groupName(name: String) =
         name.trim().also { require(it.isNotEmpty() && it.length <= Group.MAX_NAME) { "invalid group name" } }
@@ -1140,8 +1250,10 @@ class KumpelfunkClient(
     }
 
     private fun announce(group: Group, to: List<String>) {
+        // Nur wie sich jemand selbst nennt. Eigene Namen für Kontakte bleiben auf diesem Handy.
+        val names = group.members.mapNotNull { member -> store.contact(member)?.name?.let { member to it } }.toMap()
         enqueueGroup(
-            CONTROL + group.id, to, Content.GroupState(group.name, group.members, group.admin, group.revision, group.timer),
+            CONTROL + group.id, to, Content.GroupState(group.name, group.members, group.admin, group.revision, group.timer, names),
         )
     }
 
@@ -1232,7 +1344,7 @@ class KumpelfunkClient(
             if (state.admin != from || me !in state.members) return null
             val status = if (known) GroupStatus.ACTIVE else GroupStatus.INVITED
             val group = Group(id, state.name, state.members, state.admin, state.revision, state.timer, status, before?.muted == true, before?.hidden == true)
-            save(group)
+            save(group, state.names)
             val joined = notice(group.chat, Content.GroupNotice(Content.GroupChange.JOINED), from)
             return releaseHeld(group) ?: joined
         }
@@ -1247,14 +1359,18 @@ class KumpelfunkClient(
             store.deleteGroup(id)
             return null
         }
-        save(after)
+        save(after, state.names)
         val change = notices(before, after, from)
         return releaseHeld(after) ?: change
     }
 
-    private fun save(group: Group) {
+    private fun save(group: Group, names: Map<String, String>) {
         val me = store.username()
-        for (name in group.members) if (name != me && store.contact(name) == null) store.saveContact(Contact(name, listed = false))
+        for (member in group.members) if (member != me) {
+            val contact = store.contact(member) ?: Contact(member, listed = false).also(store::saveContact)
+            // Was jemand selbst über sich sagt, geht vor.
+            if (contact.name == null) names[member]?.let(::cleanNickname)?.let { store.saveContact(contact.copy(name = it)) }
+        }
         store.saveGroup(group)
     }
 
@@ -1276,6 +1392,7 @@ class KumpelfunkClient(
         private const val CONTROL = "!"
         private const val PICTURE = CONTROL + "picture"
         private const val HELLO = CONTROL + "hello"
+        private const val NAME = CONTROL + "name"
 
         /** Muss mit Verschlüsselung und Kodierung in einen Umschlag von 64 KB passen. */
         const val MAX_PICTURE = 40 * 1024

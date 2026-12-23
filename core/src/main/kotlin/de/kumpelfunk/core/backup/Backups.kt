@@ -29,13 +29,15 @@ private class Head(
     val username: String, val created: Long, val identity: Bytes, val nextKeyId: Int,
     /** Fehlt bis Version 1.7, ebenso [ContactRow.hidden] und [GroupRow.hidden]. */
     val hiddenCode: Bytes? = null,
+    /** Fehlt bis Version 1.10, ebenso die letzten drei Felder von [ContactRow]. */
+    val name: String? = null,
 )
 
 @Serializable
 private class ContactRow(
     val username: String, val accountId: String?, val identityKey: Bytes?, val verified: Boolean, val pending: Bytes?,
     val blocked: Boolean, val timer: Int?, val listed: Boolean, val hasPicture: Boolean, val nickname: String?,
-    val hidden: Boolean = false,
+    val hidden: Boolean = false, val name: String? = null, val request: Boolean = false, val knowsName: Boolean = false,
 )
 
 @Serializable
@@ -87,11 +89,11 @@ class Backups(
 
     private fun collect(attachments: MutableList<String>): List<(DataOutputStream) -> Unit> = buildList {
         val me = checkNotNull(store.username()) { "not registered" }
-        val head = Head(me, clock.millis(), store.identityKeyPair.serialize(), store.lastKeyId(), store.hiddenCode())
+        val head = Head(me, clock.millis(), store.identityKeyPair.serialize(), store.lastKeyId(), store.hiddenCode(), store.displayName())
         add { it.json(HEAD, Head.serializer(), head) }
         val contacts = store.contacts()
         for (c in contacts) {
-            val row = ContactRow(c.username, c.accountId, c.identityKey, c.verified, c.pendingIdentityKey, c.blocked, c.timer, c.listed, c.hasPicture, c.nickname, c.hidden)
+            val row = ContactRow(c.username, c.accountId, c.identityKey, c.verified, c.pendingIdentityKey, c.blocked, c.timer, c.listed, c.hasPicture, c.nickname, c.hidden, c.name, c.request, c.knowsName)
             add { it.json(CONTACT, ContactRow.serializer(), row) }
         }
         val groups = store.groups()
@@ -150,6 +152,7 @@ class Backups(
                             Contact(
                                 record.username, record.accountId, record.identityKey, record.verified, record.pending, record.blocked,
                                 record.timer, record.listed, record.hasPicture, record.nickname, record.hidden,
+                                record.name, record.request, record.knowsName,
                             ),
                         )
                         is GroupRow -> store.saveGroup(
@@ -183,6 +186,7 @@ class Backups(
                 crypto.restoreAccountKeys(head.username, head.identity, head.nextKeyId, clock.millis())
                 store.saveBackupCode(code)
                 head.hiddenCode?.let(store::saveSealedHiddenCode)
+                head.name?.let(store::saveDisplayName)
                 info
             }
         } catch (e: Exception) {

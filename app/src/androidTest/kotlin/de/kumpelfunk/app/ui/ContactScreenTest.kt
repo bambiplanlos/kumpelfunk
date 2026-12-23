@@ -155,7 +155,7 @@ class ContactScreenTest {
     @Test
     fun meldungEnthaeltNamenAberKeineNachrichten() {
         container.store.saveMessage(message("1", "GEHEIM", MessageState.RECEIVED))
-        val uri = reportUri("bob", "anna").toString()
+        val uri = reportUri("Bob", "bob", "anna").toString()
         assertTrue(uri.startsWith("mailto:kontakt.kumpelfunk@gmail.com?"), uri)
         assertTrue("bob" in uri && "anna" in uri)
         assertFalse("GEHEIM" in uri)

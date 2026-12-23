@@ -12,6 +12,7 @@ import de.kumpelfunk.core.client.ContactException
 import de.kumpelfunk.core.client.ImageTooLargeException
 import de.kumpelfunk.core.client.KumpelfunkClient
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.crypto.ContactCode
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.HttpServerApi
@@ -26,6 +27,7 @@ import de.kumpelfunk.core.store.OutboxItem
 import de.kumpelfunk.core.store.Reactions
 import de.kumpelfunk.core.store.StoredMessage
 import de.kumpelfunk.core.store.currentReactions
+import de.kumpelfunk.core.store.title
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.ErrorCodes
 import de.kumpelfunk.core.wire.KeyBundle
@@ -270,9 +272,9 @@ class EndToEndTest {
     fun kaputterUmschlagErgibtPlatzhalterUndNaechsterGeht() = e2e { scope ->
         val anna = device("anna").start(scope)
         val bob = device("bob")
-        var broken = 1
+        var delivered = 0
         bob.api.onIncoming = {
-            if (it is ServerFrame.Deliver && broken-- > 0) {
+            if (it is ServerFrame.Deliver && ++delivered == 2) {
                 ServerFrame.Deliver(it.id, it.from, it.fromAccountId, it.type, byteArrayOf(1, 2, 3))
             } else it
         }
@@ -555,6 +557,7 @@ class EndToEndTest {
         val anna = device("anna").start(scope)
         val bob = device("bob")
         anna.client.addContact("bob")
+        bob.client.addContact("anna")
         anna.client.sendText("bob", "eins")
         anna.client.sendImage("bob", ByteArray(300_000) { 7 }, 1, 1)
         eventually("gesendet") { states(anna.sent("bob")) == setOf(MessageState.SENT) }
@@ -696,10 +699,12 @@ class EndToEndTest {
     fun chatLoeschenWaehrendDesSendensBlockiertIhnNicht() = e2e { scope ->
         val anna = device("anna")
         val bob = device("bob").start(scope)
-        var hold = true
+        var hold = false
         anna.api.onIncoming = { while (hold && it is ServerFrame.Accepted) delay(20); it }
         anna.start(scope)
         anna.client.addContact("bob")
+        eventually("Name da") { anna.store.outbox().isEmpty() }
+        hold = true
         anna.client.sendText("bob", "eins")
         eventually("eins da") { bob.texts("anna").size == 1 }
         anna.client.deleteChat("bob")
@@ -720,7 +725,7 @@ class EndToEndTest {
         val newAnna = device("anna").start(scope)
         newAnna.client.addContact("bob")
         newAnna.client.sendText("bob", "hallo")
-        eventually("liegt bereit") { count("envelopes") == 1 }
+        eventually("liegt bereit") { count("envelopes") == 2 }
         newAnna.stop()
         Accounts(db, clock, NameHash.load(dir)).revoke("anna")
         assertTrue(bob.client.fetchOnce(5.seconds))
@@ -770,6 +775,7 @@ class EndToEndTest {
         val anna = device("anna").start(scope)
         val bob = device("bob")
         anna.client.addContact("bob")
+        bob.client.addContact("anna")
         val jpeg = Random(7).nextBytes(500_000)
         anna.client.sendImage("bob", jpeg, 2048, 1536)
         eventually("gesendet") { states(anna.sent("bob")) == setOf(MessageState.SENT) }
@@ -791,6 +797,7 @@ class EndToEndTest {
         val anna = device("anna").start(scope)
         val bob = device("bob")
         anna.client.addContact("bob")
+        bob.client.addContact("anna")
         val audio = Random(8).nextBytes(60_000)
         anna.client.sendVoice("bob", audio, 12_300)
         eventually("gesendet") { states(anna.sent("bob")) == setOf(MessageState.SENT) }
@@ -838,6 +845,7 @@ class EndToEndTest {
         val anna = device("anna").start(scope)
         val bob = device("bob").start(scope)
         anna.client.addContact("bob")
+        bob.client.addContact("anna")
         anna.client.sendText("bob", "bleibt")
         anna.client.setTimer("bob", day)
         anna.client.setTimer("bob", day)
@@ -940,6 +948,7 @@ class EndToEndTest {
         val anna = device("anna").start(scope)
         val bob = device("bob").start(scope)
         anna.client.addContact("bob")
+        bob.client.addContact("anna")
         anna.client.setTimer("bob", 60)
         val id = anna.client.sendText("bob", "vergeht")
         eventually("da") { bob.texts("anna").contains("vergeht") }
@@ -1031,6 +1040,154 @@ class EndToEndTest {
         assertFalse(anna.store.isHidden("bob"))
     }
 
+    // --- freie Namen und Anfragen ---
+
+    private suspend fun ServerTest.named(scope: CoroutineScope, name: String) =
+        Device(this, name).also { it.client.signUp(invite(), name) }.start(scope)
+    private val Device.id get() = store.username()!!
+    private val Device.card
+        get() = ContactCode.decode(ContactCode.encode(id, store.identityKeyPair.publicKey.serialize(), store.displayName()!!))!!
+
+    @Test
+    fun gleicheNamenUndAnfrageAnnehmen() = e2e { scope ->
+        val all = List(3) { named(scope, " Uwe ") }
+        assertEquals(3, all.map { it.id }.toSet().size)
+        val (anna, bob, carl) = all
+        val contact = anna.client.addContact(bob.card)
+        assertTrue(contact.verified && !contact.request)
+        assertEquals("Uwe", contact.title)
+        // Schon der Scan meldet sich, ganz ohne Nachricht.
+        eventually("Anfrage da") { bob.store.contact(anna.id)?.let { it.request && it.name == "Uwe" } == true }
+        assertTrue(bob.store.messages(anna.id).isEmpty() && bob.store.reactions(anna.id).isEmpty())
+        carl.client.addContact(bob.card)
+        carl.client.sendText(bob.id, "Hier ist der andere")
+        eventually("zweite Anfrage") { bob.store.contact(carl.id)?.request == true && bob.texts(carl.id).size == 1 }
+
+        bob.client.acceptRequest(anna.id)
+        assertFalse(bob.store.contact(anna.id)!!.request)
+        assertTrue(bob.store.contact(carl.id)!!.request)
+        bob.client.sendText(anna.id, "Moin")
+        eventually("Moin da") { anna.texts(bob.id) == listOf<String?>("Moin") }
+        assertFalse(anna.store.contact(bob.id)!!.request)
+        // Antworten heißt auch annehmen.
+        bob.client.sendText(carl.id, "Ach du")
+        assertFalse(bob.store.contact(carl.id)!!.request)
+        eventually("leer") { all.all { it.store.outbox().isEmpty() } }
+    }
+
+    @Test
+    fun gleichzeitigesScannenErgibtNieEineAnfrage() = e2e { scope ->
+        repeat(10) {
+            clock.advance(Duration.ofMinutes(1)) // Sonst bremst der Server die vielen Anmeldungen.
+            val (anna, bob) = List(2) { n -> named(scope, "Person $n") }
+            val cards = anna.card to bob.card
+            listOf(
+                scope.async(Dispatchers.Default) { anna.client.addContact(cards.second) },
+                scope.async(Dispatchers.Default) { bob.client.addContact(cards.first) },
+            ).awaitAll()
+            eventually("ausgetauscht") { anna.store.outbox().isEmpty() && bob.store.outbox().isEmpty() }
+            assertFalse(anna.store.contact(bob.id)!!.request || bob.store.contact(anna.id)!!.request)
+            anna.stop()
+            bob.stop()
+        }
+    }
+
+    @Test
+    fun abgelehntUndSpaeterDochGescannt() = e2e { scope ->
+        val (anna, bob) = List(2) { named(scope, "Person $it") }
+        anna.client.addContact(bob.card)
+        anna.client.sendImage(bob.id, ByteArray(2_000), 10, 10)
+        eventually("Bild gemeldet") { bob.received(anna.id).size == 1 }
+        eventually("zugestellt") { states(anna.sent(bob.id)) == setOf(MessageState.DELIVERED) }
+        delay(500)
+        // Von Unbekannten wird nichts ungefragt geladen.
+        assertFalse(bob.client.hasAttachment(bob.received(anna.id).single()))
+
+        bob.client.declineRequest(anna.id)
+        assertTrue(bob.store.messages(anna.id).isEmpty())
+        val declined = bob.store.contact(anna.id)!!
+        assertTrue(declined.blocked && !declined.listed && !declined.request)
+        val id = anna.client.sendText(bob.id, "Bitte")
+        eventually("abgeschickt") { anna.store.outgoing(id)!!.state == MessageState.SENT }
+        delay(300)
+        assertTrue(bob.received(anna.id).isEmpty())
+
+        val back = bob.client.addContact(anna.card)
+        assertTrue(back.listed && back.verified && !back.blocked && !back.request)
+        anna.client.sendText(bob.id, "Danke")
+        eventually("wieder da") { "Danke" in bob.texts(anna.id) }
+        assertFalse(bob.store.contact(anna.id)!!.request)
+    }
+
+    @Test
+    fun umbenennenErreichtKontakteUndGruppen() = e2e { scope ->
+        val (anna, bob, carl) = listOf("Anna", "Bob", "Carl").map { named(scope, it) }
+        for (other in listOf(bob, carl)) {
+            anna.client.addContact(other.card)
+            other.client.addContact(anna.card)
+        }
+        anna.client.setNickname(bob.id, "Geheimer Spitzname")
+        val chat = anna.client.createGroup("Runde", listOf(bob.id, carl.id))
+        eventually("Gruppe") { carl.group(chat)?.status == GroupStatus.ACTIVE }
+        // Carl kennt Bob nur aus der Gruppe, und nur unter dem Namen, den Bob sich selbst gab.
+        assertEquals("Bob", carl.store.contact(bob.id)!!.title)
+
+        bob.client.setDisplayName("Bobby\u202E ")
+        eventually("bei Anna") { anna.store.contact(bob.id)!!.name == "Bobby" }
+        assertEquals("Geheimer Spitzname", anna.store.contact(bob.id)!!.title)
+        bob.client.sendText(chat, "Hallo")
+        eventually("bei Carl") { carl.store.contact(bob.id)!!.title == "Bobby" }
+        assertFalse(carl.store.contact(bob.id)!!.listed)
+        assertFailsWith<IllegalArgumentException> { bob.client.setDisplayName(" \u202E ") }
+    }
+
+    /** Bis Version 1.10 hat niemand vermerkt, wer den Namen schon kennt. */
+    @Test
+    fun umbenennenErreichtAuchKontakteVonFrueher() = e2e { scope ->
+        val (anna, bob, eva) = people(scope, "anna", "bob", "eva")
+        eventually("leer") { anna.store.outbox().isEmpty() }
+        for (contact in anna.store.contacts()) anna.store.saveContact(contact.copy(knowsName = false, blocked = contact.username == "eva"))
+        anna.client.setDisplayName("Uwe")
+        eventually("bei Bob") { bob.store.contact("anna")!!.title == "Uwe" }
+        eventually("leer") { anna.store.outbox().isEmpty() }
+        assertEquals("anna", eva.store.contact("anna")!!.title)
+        assertTrue(bob.store.messages("anna").isEmpty())
+    }
+
+    @Test
+    fun anfrageBringtNiemandenUngefragtInEineGruppe() = e2e { scope ->
+        val (anna, bob) = List(2) { named(scope, "Person $it") }
+        anna.client.addContact(bob.card)
+        val chat = anna.client.createGroup("Werbung", listOf(bob.id))
+        eventually("Einladung") { bob.group(chat)?.status == GroupStatus.INVITED }
+        assertTrue(bob.store.contact(anna.id)!!.request)
+        assertFailsWith<IllegalArgumentException> { bob.client.createGroup("Meine", listOf(anna.id)) }
+    }
+
+    @Test
+    fun namenUndAnfragenZiehenMitUm() = e2e { scope ->
+        val (anna, bob) = List(2) { named(scope, "Uwe") }
+        bob.client.addContact(anna.card)
+        eventually("Anfrage") { anna.store.contact(bob.id)?.request == true }
+        val file = anna.backup()
+        val phone = empty("neu").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertTrue(phone.client.restoreAccount())
+        assertEquals("Uwe", phone.store.displayName())
+        assertEquals("Uwe" to true, phone.store.contact(bob.id)!!.let { it.name to it.request })
+    }
+
+    @Test
+    fun verloreneAntwortBeimAnmeldenBehaeltDieKennung() = e2e { _ ->
+        val code = invite()
+        val anna = Device(this, "anna")
+        anna.api.afterRegister = { throw IOException("weg") }
+        assertFailsWith<IOException> { anna.client.signUp(code, "Uwe") }
+        anna.api.afterRegister = {}
+        anna.client.signUp(code, "Uwe")
+        assertEquals("Uwe", anna.store.displayName())
+        assertEquals(1, count("accounts"))
+    }
+
     // --- Profilbild ---
 
     @Test
@@ -1074,7 +1231,7 @@ class EndToEndTest {
         val anna = device("anna").start(scope)
         val bob = device("bob").start(scope)
         val eva = device("eva").start(scope)
-        eva.client.addContact("anna")
+        eva.store.saveContact(Contact("anna"))
         eva.store.saveMessage(
             StoredMessage("p", "anna", true, Content.Reaction("", null, Content.Picture(byteArrayOf(9))), MessageState.WAITING, 1, true),
         )
@@ -1313,7 +1470,7 @@ class EndToEndTest {
     fun nachrichtUeberholtDieEinladungUndGehtNichtVerloren() = e2e { scope ->
         val (anna, bob) = people(scope, "anna", "bob")
         val carl = device("carl").start(scope)
-        carl.client.addContact("anna")
+        carl.store.saveContact(Contact("anna"))
         // Anna erreicht Carl vorerst nicht.
         anna.store.saveContact(Contact("carl"))
         anna.api.onBundle = { bundle -> if (bundle.accountId == carl.store.accountId()) throw IllegalStateException("gestört") else bundle }
@@ -1689,7 +1846,7 @@ class EndToEndTest {
             val bob = device("bob")
             anna.client.addContact("bob")
             anna.client.sendText("bob", probe)
-            eventually("liegt auf dem Server") { count("envelopes") == 1 }
+            eventually("liegt auf dem Server") { count("envelopes") == 2 }
             val searched = listOf(probe, Base64.getEncoder().encodeToString(probe.toByteArray()).dropLast(4))
             val files = dir.walk().filter { it.isRegularFile() }.toList()
             assertTrue(files.any { it.fileName.toString() == "kumpelfunk.db" })

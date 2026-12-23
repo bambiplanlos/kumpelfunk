@@ -50,6 +50,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import de.kumpelfunk.core.store.MAX_NICKNAME
+import de.kumpelfunk.core.store.cleanNickname
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -61,6 +67,7 @@ fun SettingsScreen(
     val lock by settings.lockEnabled.collectAsStateWithLifecycle()
     val screenshots by settings.allowScreenshots.collectAsStateWithLifecycle()
     val username by produceState("") { value = withContext(Dispatchers.IO) { container.store.username().orEmpty() } }
+    val name by remember { container.store.observeDisplayName() }.collectAsStateWithLifecycle(null)
     MainScaffold(topBar = {
         TopAppBar({ Text(stringResource(R.string.settings_title), fontWeight = FontWeight.Bold) }, colors = mainTopBarColors())
     }, bottomBar = bottomBar) { padding ->
@@ -70,8 +77,9 @@ fun SettingsScreen(
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Avatar(username, 64.dp)
-                Text(stringResource(R.string.settings_account, username), style = MaterialTheme.typography.titleMedium)
+                Text(name.orEmpty(), style = MaterialTheme.typography.titleMedium)
             }
+            Group { DisplayNameSettings(container, name.orEmpty()) }
             ProfilePictureSettings(container, username)
             AppearanceSettings(container, onWallpaper, onAppWallpaper)
             Group(stringResource(R.string.settings_security)) {
@@ -94,12 +102,34 @@ fun SettingsScreen(
             }
             if (BuildConfig.DEBUG) ServerAddress(container)
             Group(stringResource(R.string.settings_more)) { Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { LegalLinks() } }
-            DeleteAccount(container, username)
+            DeleteAccount(container, name.orEmpty())
+            SelectionContainer {
+                Text(
+                    stringResource(R.string.settings_id, username),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Text(
                 stringResource(R.string.settings_about, BuildConfig.VERSION_NAME),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+    }
+}
+
+@Composable
+private fun DisplayNameSettings(container: AppContainer, name: String) {
+    val task = viewModel<TaskViewModel>(key = "displayName")
+    val state by task.state.collectAsStateWithLifecycle()
+    var editing by rememberSaveable { mutableStateOf(false) }
+    ActionRow(
+        rememberVectorPainter(Icons.Default.Edit), stringResource(R.string.settings_name), stringResource(R.string.settings_name_hint),
+        enabled = !state.busy && name.isNotEmpty(),
+    ) { editing = true }
+    state.error?.let { Text(stringResource(it), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
+    if (editing) RenameDialog(stringResource(R.string.settings_name), name, MAX_NICKNAME, { editing = false }) {
+        // Nur unsichtbare Zeichen sind kein Name.
+        if (cleanNickname(it) != null) task.start { container.client.setDisplayName(it); "" }
     }
 }
 

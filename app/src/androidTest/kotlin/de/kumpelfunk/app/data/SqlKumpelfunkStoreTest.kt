@@ -359,11 +359,20 @@ class SqlKumpelfunkStoreTest {
         open().use { store ->
             store.saveContact(Contact("bob", nickname = "Zacharias"))
             store.saveContact(Contact("carl"))
+            store.saveContact(Contact("fremd", name = "Uwe", request = true, knowsName = true))
+            store.savePicture("fremd", byteArrayOf(1))
+            store.saveMessage(text("9", "Werbung", chat = "fremd"))
         }
         open().use { store ->
+            val stranger = store.contact("fremd")!!
+            assertEquals(listOf("Uwe", true, true), listOf(stranger.name, stranger.request, stranger.knowsName))
+            assertEquals(listOf("fremd"), store.observeRequests().first().map { it.username })
+            assertEquals(emptyList(), store.search("Werbung"))
+            assertEquals(emptyList(), store.observeMessages("fremd").first())
+            assertEquals(emptyMap(), store.observePictures().first())
             assertEquals("Zacharias", store.contact("bob")!!.nickname)
             assertEquals(listOf("carl", "bob"), store.observeContacts().first().map { it.username })
-            assertEquals(mapOf("bob" to "Zacharias"), store.observeNicknames().first())
+            assertEquals(mapOf("bob" to "Zacharias", "fremd" to "Uwe"), store.observeNames().first())
             assertEquals(setOf("Zacharias", "carl"), store.observeChats().first().map { it.title }.toSet())
         }
     }

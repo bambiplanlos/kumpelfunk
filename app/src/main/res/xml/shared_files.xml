@@ -1,3 +1,3 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Nur dieser Ordner, und nur für die Kamera während einer Aufnahme. -->
-<paths><cache-path name="video" path="video/" /></paths>
+<!-- Nur diese Ordner: für die Kamera während einer Aufnahme und für den eigenen Code beim Teilen. -->
+<paths><cache-path name="video" path="video/" /><cache-path name="code" path="code/" /></paths>

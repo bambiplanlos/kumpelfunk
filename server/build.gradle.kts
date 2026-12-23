@@ -32,3 +32,10 @@ tasks.register<JavaExec>("sendTool") {
     mainClass = "de.kumpelfunk.server.SendToolKt"
     workingDir = rootDir
 }
+
+// Spielt jemand Unbekanntes am Test-Server: gradlew :server:strangerTool --args="<Einladung> <Empfänger> <Codedatei> <Textdatei>"
+tasks.register<JavaExec>("strangerTool") {
+    classpath = sourceSets.test.get().runtimeClasspath
+    mainClass = "de.kumpelfunk.server.StrangerToolKt"
+    workingDir = rootDir
+}

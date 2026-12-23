@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.core.store.ownTitle
 import de.kumpelfunk.core.store.title
 
 /** Die Leiste unten auf den drei Hauptseiten. */
@@ -86,7 +87,7 @@ fun ContactsScreen(container: AppContainer, bottomBar: @Composable () -> Unit, o
                                 if (contact.verified) VerifiedIcon()
                             }
                             if (contact.nickname != null) {
-                                Text(contact.username, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(contact.ownTitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             if (contact.blocked) {
                                 Text(stringResource(R.string.contact_blocked), style = MaterialTheme.typography.bodySmall,

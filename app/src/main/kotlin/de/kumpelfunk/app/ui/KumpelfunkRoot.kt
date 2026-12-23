@@ -113,7 +113,7 @@ fun KumpelfunkRoot(
     }
     BackHandler(enabled = current !in setOf(CHATS, REGISTER, WELCOME, RESTORE), onBack = back)
     val versions by remember { container.store.observePictures() }.collectAsStateWithLifecycle(emptyMap())
-    val names by remember { container.store.observeNicknames() }.collectAsStateWithLifecycle(emptyMap())
+    val names by remember { container.store.observeNames() }.collectAsStateWithLifecycle(emptyMap())
     val cache = remember { LruCache<String, Bitmap>(80) }
     val pictures = remember(versions) { Pictures(versions, cache, container.store::picture) }
     val bottomBar = @Composable { BottomBar(current) { route = it } }

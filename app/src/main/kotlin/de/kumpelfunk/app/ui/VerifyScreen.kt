@@ -34,6 +34,7 @@ import de.kumpelfunk.core.crypto.ContactCode
 @Composable
 fun VerifyScreen(container: AppContainer, username: String, onBack: () -> Unit) {
     val contact by remember(username) { container.store.observeContact(username) }.collectAsStateWithLifecycle(null)
+    val title = displayName(username)
     val task = viewModel<TaskViewModel>(key = "verify/$username")
     val state by task.state.collectAsStateWithLifecycle()
     val context = LocalContext.current.applicationContext
@@ -45,14 +46,14 @@ fun VerifyScreen(container: AppContainer, username: String, onBack: () -> Unit) 
             is ScanResult.Code -> task.start {
                 val (name, key) = ContactCode.decode(result.text)
                     ?: return@start context.getString(R.string.scan_not_kumpelfunk)
-                if (name != username) return@start context.getString(R.string.scan_other_user, name, username)
-                if (container.client.verifyScan(username, key)) "" else context.getString(R.string.verify_mismatch, username)
+                if (name != username) return@start context.getString(R.string.scan_other_user, title)
+                if (container.client.verifyScan(username, key)) "" else context.getString(R.string.verify_mismatch, title)
             }
         }
     }
 
     Scaffold(topBar = {
-        TopAppBar({ Text(stringResource(R.string.verify_title, username)) }, navigationIcon = { BackButton(onBack) })
+        TopAppBar({ Text(stringResource(R.string.verify_title, title)) }, navigationIcon = { BackButton(onBack) })
     }) { padding ->
         Column(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(24.dp).fillMaxWidth(),
@@ -60,16 +61,16 @@ fun VerifyScreen(container: AppContainer, username: String, onBack: () -> Unit) 
         ) {
             val verified = contact?.verified == true
             Text(
-                stringResource(if (verified) R.string.verify_done else R.string.verify_open, username),
+                stringResource(if (verified) R.string.verify_done else R.string.verify_open, title),
                 style = MaterialTheme.typography.titleMedium,
                 color = if (verified) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
             )
-            Text(stringResource(R.string.verify_explain, username))
+            Text(stringResource(R.string.verify_explain, title))
             OwnCode(container)
             val message = state.error?.let { stringResource(it) } ?: state.result.orEmpty()
             if (message.isNotEmpty()) Text(message, color = MaterialTheme.colorScheme.error)
             Button({ container.door.onPick(); scan() }, Modifier.fillMaxWidth(), enabled = !state.busy) {
-                Text(stringResource(R.string.verify_scan, username))
+                Text(stringResource(R.string.verify_scan, title))
             }
         }
     }
@@ -85,7 +86,7 @@ fun KeyChangeCard(container: AppContainer, username: String, onVerify: () -> Uni
         colors = CardDefaults.cardColors(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer),
     ) {
         Column(Modifier.padding(16.dp)) {
-            Text(stringResource(R.string.key_changed, username))
+            Text(stringResource(R.string.key_changed, displayName(username)))
             state.error?.let { Text(stringResource(it), Modifier.padding(top = 8.dp)) }
             Row(Modifier.align(Alignment.End)) {
                 TextButton({ task.start { container.client.confirmNewKey(username); "" } }, enabled = !state.busy) {

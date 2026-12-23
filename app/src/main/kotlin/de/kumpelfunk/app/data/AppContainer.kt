@@ -16,6 +16,8 @@ import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.net.ServerApi
+import de.kumpelfunk.core.crypto.ScannedCode
+import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Group
 import java.io.File
 import java.io.IOException
@@ -81,10 +83,12 @@ class AppContainer(
         scope.launch {
             // Schon gelesen ist zum Beispiel eine zurückgenommene Reaktion. Dafür soll es nicht noch einmal klingeln.
             client.incoming.collect {
+                if (store.contact(it.chat)?.request == true) return@collect
                 val muted = Group.idOf(it.chat)?.let(store::group)?.muted == true
                 if (it.chat != visibleChat && !muted) notifier.update(it.chat, unread(it.chat), silent = it.read)
             }
         }
+        scope.launch { client.requests.collect(notifier::showRequest) }
         scope.launch {
             client.connection.collect { if (it == ConnectionState.ONLINE) uploadPushToken() }
         }
@@ -130,6 +134,20 @@ class AppContainer(
         client.deleteChat(chat)
         Group.idOf(chat)?.let { if (store.group(it) == null) wallpapers.set(chat, null) }
         notifier.update(chat, emptyList())
+    }
+
+    // --- Anfragen ---
+
+    suspend fun addContact(code: ScannedCode): Contact = client.addContact(code).also { notifier.clearRequest(it.username) }
+
+    fun acceptRequest(username: String) {
+        client.acceptRequest(username)
+        notifier.clearRequest(username)
+    }
+
+    suspend fun declineRequest(username: String) {
+        client.declineRequest(username)
+        notifier.clearRequest(username)
     }
 
     // --- versteckte Chats ---

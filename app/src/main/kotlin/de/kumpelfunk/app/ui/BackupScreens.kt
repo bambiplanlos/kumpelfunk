@@ -67,7 +67,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.core.backup.BackupCode
-import de.kumpelfunk.core.wire.Username
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import de.kumpelfunk.core.store.MAX_NICKNAME
+import de.kumpelfunk.core.store.cleanNickname
 import java.io.FileNotFoundException
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -278,7 +280,7 @@ fun RestoreScreen(container: AppContainer, onBack: () -> Unit, onDone: () -> Uni
     val context = LocalContext.current.applicationContext
     var noPicker by rememberSaveable { mutableStateOf(false) }
     var stopping by rememberSaveable { mutableStateOf(false) }
-    LaunchedEffect(Unit) { if (!state.busy) draft.account = withContext(Dispatchers.IO) { container.client.restoring() } }
+    LaunchedEffect(Unit) { if (!state.busy) draft.account = withContext(Dispatchers.IO) { restoringName(container) } }
     LaunchedEffect(state.result) {
         when (state.result) {
             "done" -> onDone()
@@ -336,7 +338,7 @@ fun RestoreScreen(container: AppContainer, onBack: () -> Unit, onDone: () -> Uni
         } else if (draft.gone) NewAccount(container, account, task, state) else Text(stringResource(R.string.restore_half, account))
 
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        state.error?.takeIf { it != R.string.error_name_taken }?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+        state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         if (account == null) {
             Button(
                 {
@@ -344,7 +346,7 @@ fun RestoreScreen(container: AppContainer, onBack: () -> Unit, onDone: () -> Uni
                     val code = draft.code
                     task.start {
                         container.restore(code) { context.contentResolver.openInputStream(uri) ?: throw FileNotFoundException() }
-                        draft.account = container.client.restoring()
+                        draft.account = restoringName(container)
                         if (container.client.restoreAccount()) "done" else {
                             draft.gone = true
                             ""
@@ -366,25 +368,26 @@ fun RestoreScreen(container: AppContainer, onBack: () -> Unit, onDone: () -> Uni
     ) { task.start { container.cancelRestore(); "stopped" } }
 }
 
+/** Sicherungen bis Version 1.10 kennen nur die Kennung. */
+private fun restoringName(container: AppContainer) = container.client.restoring()?.let { container.store.displayName() ?: it }
+
 @Composable
 private fun NewAccount(container: AppContainer, before: String, task: TaskViewModel, state: TaskViewModel.State) {
     var invite by rememberSaveable { mutableStateOf("") }
-    var username by rememberSaveable { mutableStateOf("") }
-    var asked by rememberSaveable { mutableStateOf("") }
+    var name by rememberSaveable { mutableStateOf(before) }
     Text(stringResource(R.string.restore_gone, before))
     OutlinedTextField(
         invite, { invite = it }, Modifier.fillMaxWidth().testTag("invite"),
         label = { Text(stringResource(R.string.register_invite)) }, singleLine = true, keyboardOptions = plainInput,
     )
     OutlinedTextField(
-        username, { username = it }, Modifier.fillMaxWidth().testTag("username"),
-        label = { Text(stringResource(R.string.register_username)) }, singleLine = true,
-        supportingText = { Text(stringResource(R.string.register_username_hint)) },
-        isError = username.length >= 3 && Username.normalize(username) == null, keyboardOptions = plainInput,
+        name, { name = it.take(MAX_NICKNAME) }, Modifier.fillMaxWidth().testTag("name"),
+        label = { Text(stringResource(R.string.register_name)) }, singleLine = true,
+        supportingText = { Text(stringResource(R.string.register_name_hint)) },
+        keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words, autoCorrectEnabled = false),
     )
-    if (state.error == R.string.error_name_taken) NameTaken(asked) { username = it; task.reset() }
     Button(
-        { asked = username; task.start { container.client.register(invite, username); "done" } }, Modifier.fillMaxWidth(),
-        enabled = invite.isNotBlank() && Username.normalize(username) != null && !state.busy,
+        { task.start { container.client.signUp(invite, name); "done" } }, Modifier.fillMaxWidth(),
+        enabled = invite.isNotBlank() && cleanNickname(name) != null && !state.busy,
     ) { Text(stringResource(R.string.register_submit)) }
 }

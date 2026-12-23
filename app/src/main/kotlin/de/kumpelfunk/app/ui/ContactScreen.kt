@@ -39,19 +39,19 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
-import de.kumpelfunk.core.wire.Username
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.Edit
 import de.kumpelfunk.core.store.MAX_NICKNAME
+import de.kumpelfunk.core.store.ownTitle
 import de.kumpelfunk.core.store.title
 
 const val CONTACT_MAIL = "kontakt.kumpelfunk@gmail.com"
 
-/** Nur die beiden Namen. Was passiert ist, schreibt man selbst dazu, Nachrichten gehen nie automatisch mit. */
-fun reportUri(username: String, own: String): Uri = Uri.parse(
-    "mailto:$CONTACT_MAIL?subject=" + Uri.encode("Kumpelfunk: Kontakt $username melden") + "&body=" +
-        Uri.encode("Ich möchte den Kontakt „$username“ melden.\nMein Benutzername: $own\n\nWas ist passiert?\n\n"),
+/** Nur Name und Kennungen, denn gleiche Namen gibt es öfter. Was passiert ist, schreibt man selbst dazu, Nachrichten gehen nie automatisch mit. */
+fun reportUri(name: String, username: String, own: String): Uri = Uri.parse(
+    "mailto:$CONTACT_MAIL?subject=" + Uri.encode("Kumpelfunk: Kontakt melden") + "&body=" +
+        Uri.encode("Ich möchte den Kontakt „$name“ melden.\nKennung: $username\nMeine Kennung: $own\n\nWas ist passiert?\n\n"),
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -66,6 +66,8 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
     var noMail by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val blocked = contact?.blocked == true
+    val title = contact?.title ?: username
+    val ownTitle = contact?.ownTitle ?: username
 
     Scaffold(topBar = { TopAppBar({ Text(stringResource(R.string.contact_title)) }, navigationIcon = { BackButton(onBack) }) }) { padding ->
         Column(
@@ -74,10 +76,10 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
         ) {
             Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
                 Avatar(username, 88.dp)
-                Text(contact?.title ?: username, style = MaterialTheme.typography.titleLarge)
-                if (contact?.nickname != null) Text(username, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                if (contact?.nickname != null) Text(ownTitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    stringResource(if (contact?.verified == true) R.string.verify_done else R.string.verify_open, username),
+                    stringResource(if (contact?.verified == true) R.string.verify_done else R.string.verify_open, title),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
@@ -112,7 +114,7 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
                 GroupDivider()
                 ActionRow(painterResource(R.drawable.ic_flag), stringResource(R.string.report)) {
                     try {
-                        context.startActivity(Intent(Intent.ACTION_SENDTO, reportUri(username, own)))
+                        context.startActivity(Intent(Intent.ACTION_SENDTO, reportUri(title, username, own)))
                     } catch (_: ActivityNotFoundException) {
                         noMail = true
                     }
@@ -130,18 +132,18 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
     when (asking) {
         "nickname" -> RenameDialog(
             stringResource(R.string.nickname), contact?.nickname.orEmpty(), MAX_NICKNAME, { asking = null },
-            stringResource(R.string.nickname_hint, username),
+            stringResource(R.string.nickname_hint, ownTitle),
         ) { task.start { container.client.setNickname(username, it); "" } }
         "timer" -> TimerDialog(contact?.timer, { asking = null }) { seconds ->
             task.start { container.client.setTimer(username, seconds); "" }
         }
-        "block" -> ConfirmDialog(stringResource(R.string.block_question, username), stringResource(R.string.block_explain), R.string.block_confirm, { asking = null }) {
+        "block" -> ConfirmDialog(stringResource(R.string.block_question, title), stringResource(R.string.block_explain), R.string.block_confirm, { asking = null }) {
             task.start { container.client.setBlocked(username, true); "" }
         }
-        "unblock" -> ConfirmDialog(stringResource(R.string.unblock_question, username), stringResource(R.string.unblock_explain), R.string.unblock, { asking = null }) {
+        "unblock" -> ConfirmDialog(stringResource(R.string.unblock_question, title), stringResource(R.string.unblock_explain), R.string.unblock, { asking = null }) {
             task.start { container.client.setBlocked(username, false); "" }
         }
-        "delete" -> ConfirmDialog(stringResource(R.string.delete_chat_question, username), stringResource(R.string.delete_chat_explain), R.string.delete, { asking = null }) {
+        "delete" -> ConfirmDialog(stringResource(R.string.delete_chat_question, title), stringResource(R.string.delete_chat_explain), R.string.delete, { asking = null }) {
             task.start { container.deleteChat(username); "" }
         }
     }
@@ -162,7 +164,7 @@ fun ConfirmDialog(
                 if (typedName != null) {
                     OutlinedTextField(
                         typed, { typed = it }, Modifier.testTag("confirmName"), singleLine = true,
-                        label = { Text(stringResource(R.string.register_username)) },
+                        label = { Text(stringResource(R.string.register_name)) },
                     )
                 }
             }
@@ -170,7 +172,7 @@ fun ConfirmDialog(
         confirmButton = {
             TextButton(
                 { onDismiss(); onConfirm() }, Modifier.testTag("confirm"),
-                enabled = typedName == null || Username.normalize(typed) == typedName,
+                enabled = typedName == null || typed.trim().equals(typedName, ignoreCase = true),
             ) { Text(stringResource(action), color = MaterialTheme.colorScheme.error) }
         },
         dismissButton = { TextButton(onDismiss) { Text(stringResource(R.string.cancel)) } },

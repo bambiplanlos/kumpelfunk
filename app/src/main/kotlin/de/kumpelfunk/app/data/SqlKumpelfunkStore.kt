@@ -60,7 +60,8 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         if (version < 5) for (sql in VERSION_5) db.execSQL(sql)
         if (version < 6) for (sql in VERSION_6) db.execSQL(sql)
         if (version < 7) for (sql in VERSION_7) db.execSQL(sql)
-        if (version < 7) db.execSQL("PRAGMA user_version = 7")
+        if (version < 8) for (sql in VERSION_8) db.execSQL(sql)
+        if (version < 8) db.execSQL("PRAGMA user_version = 8")
     }
 
     override fun <T> transaction(block: () -> T): T {
@@ -122,15 +123,17 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     override fun saveContact(contact: Contact) {
         execute(
-            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             contact.username, contact.accountId, contact.identityKey, contact.verified, contact.pendingIdentityKey,
             contact.blocked, contact.timer, contact.listed, contact.hasPicture, contact.nickname, contact.hidden,
+            contact.name, contact.request, contact.knowsName,
         )
     }
 
     private fun readContact(row: Cursor) = Contact(
         row.getString(0), row.getString(1), row.getBlob(2), row.getInt(3) == 1, row.getBlob(4), row.getInt(5) == 1,
         if (row.isNull(6)) null else row.getInt(6), row.getInt(7) == 1, row.getInt(8) == 1, row.getString(9), row.getInt(10) == 1,
+        row.getString(11), row.getInt(12) == 1, row.getInt(13) == 1,
     )
 
     // --- Nachrichten ---
@@ -223,8 +226,9 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         }
     }
 
+    /** Ohne Bilder von Unbekannten, die noch nicht angenommen sind. */
     fun observePictures(): Flow<Map<String, Long>> = changes
-        .map { query("SELECT username, version FROM pictures") { it.getString(0) to it.getLong(1) }.toMap() }
+        .map { query("SELECT username, version FROM pictures WHERE username NOT IN (SELECT username FROM contacts WHERE request = 1)") { it.getString(0) to it.getLong(1) }.toMap() }
         .distinctUntilChanged().flowOn(Dispatchers.IO)
 
     // --- Gruppen ---
@@ -303,12 +307,22 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     fun observeChats(hidden: Boolean = false): Flow<List<ChatPreview>> = changes.map { chats(hidden) }.flowOn(Dispatchers.IO)
 
     fun observeContacts(): Flow<List<Contact>> = changes
-        .map { query("SELECT $CONTACT FROM contacts WHERE listed = 1 AND hidden = 0", read = ::readContact).sortedBy { it.title.lowercase() } }.flowOn(Dispatchers.IO)
+        .map { query("SELECT $CONTACT FROM contacts WHERE listed = 1 AND hidden = 0 AND request = 0", read = ::readContact).sortedBy { it.title.lowercase() } }.flowOn(Dispatchers.IO)
 
-    /** Selbst vergebene Namen nach Benutzername. */
-    fun observeNicknames(): Flow<Map<String, String>> = changes
-        .map { query("SELECT username, nickname FROM contacts WHERE nickname IS NOT NULL") { it.getString(0) to it.getString(1) }.toMap() }
-        .distinctUntilChanged().flowOn(Dispatchers.IO)
+    /** Wer sich gemeldet hat und noch auf eine Antwort wartet. */
+    fun observeRequests(): Flow<List<Contact>> = changes
+        .map { query("SELECT $CONTACT FROM contacts WHERE request = 1 AND blocked = 0 ORDER BY rowid", read = ::readContact) }.flowOn(Dispatchers.IO)
+
+    /** Was statt der Kennung zu zeigen ist, auch für einen selbst. */
+    fun observeNames(): Flow<Map<String, String>> = changes
+        .map {
+            val names = query("SELECT username, COALESCE(nickname, name) FROM contacts WHERE COALESCE(nickname, name) IS NOT NULL") {
+                it.getString(0) to it.getString(1)
+            }.toMap()
+            username()?.let { names + (it to displayName()!!) } ?: names
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    fun observeDisplayName(): Flow<String?> = changes.map { displayName() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     fun observeHidden(): Flow<Set<String>> = changes.map { hidden() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
@@ -326,15 +340,16 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     /** Textnachrichten mit [text], neueste zuerst, ohne versteckte Chats. Sucht nur auf dem Handy und nimmt jedes Zeichen wörtlich. */
     fun search(text: String): List<StoredMessage> =
         if (text.isBlank()) emptyList()
-        else hidden().let { hidden -> query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL AND substr(chat, 1, 1) <> '?' ORDER BY seq DESC", read = ::readMessage)
+        else (hidden() + query("SELECT username FROM contacts WHERE request = 1") { it.getString(0) }).let { hidden -> query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL AND substr(chat, 1, 1) <> '?' ORDER BY seq DESC", read = ::readMessage)
             .filter { it.chat !in hidden && (it.content as? Content.Text)?.text?.contains(text.trim(), ignoreCase = true) == true }
             .take(SEARCH_LIMIT) }
 
+    /** Von einer offenen Anfrage ist nichts zu sehen. */
     fun observeMessages(chat: String): Flow<List<StoredMessage>> =
-        changes.map { messages(chat) }.flowOn(Dispatchers.IO)
+        changes.map { if (contact(chat)?.request == true) emptyList() else messages(chat) }.flowOn(Dispatchers.IO)
 
     fun observeReactions(chat: String): Flow<List<StoredMessage>> =
-        changes.map { reactions(chat) }.flowOn(Dispatchers.IO)
+        changes.map { if (contact(chat)?.request == true) emptyList() else reactions(chat) }.flowOn(Dispatchers.IO)
 
     fun observeContact(username: String): Flow<Contact?> = changes.map { contact(username) }.flowOn(Dispatchers.IO)
 
@@ -353,7 +368,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         val unread = query("SELECT chat, count(*) FROM messages WHERE read = 0 AND target IS NULL GROUP BY chat") {
             it.getString(0) to it.getInt(1)
         }.toMap()
-        val people = query("SELECT $CONTACT FROM contacts WHERE listed = 1 ORDER BY username", read = ::readContact).filter { it.hidden == hidden }
+        val people = query("SELECT $CONTACT FROM contacts WHERE listed = 1 AND request = 0 ORDER BY username", read = ::readContact).filter { it.hidden == hidden }
             .map { ChatPreview(it.username, it.verified, last[it.username], unread[it.username] ?: 0, it.title) }
         val groups = groups().filter { it.hidden == hidden }.map { ChatPreview(it.chat, false, last[it.chat], unread[it.chat] ?: 0, it.name) }
         return (people + groups)
@@ -362,7 +377,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     private companion object {
         const val SEARCH_LIMIT = 100
-        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname, hidden"
+        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname, hidden, name, request, knows_name"
         const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at, sender"
         const val GROUP = "id, name, members, admin, revision, timer, status, muted, hidden"
         const val DELIVERY = "envelope_id, chat, message_id, member, state"
@@ -400,6 +415,12 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         val VERSION_7 = listOf(
             "ALTER TABLE contacts ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE chat_groups ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0",
+        )
+
+        val VERSION_8 = listOf(
+            "ALTER TABLE contacts ADD COLUMN name TEXT",
+            "ALTER TABLE contacts ADD COLUMN request INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE contacts ADD COLUMN knows_name INTEGER NOT NULL DEFAULT 0",
         )
 
         /** Nur bei Reaktionen gesetzt. Solche Zeilen sind keine eigenen Nachrichten. */

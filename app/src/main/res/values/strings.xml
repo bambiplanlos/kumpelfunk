@@ -6,8 +6,8 @@
     <string name="register_title">Willkommen bei Kumpelfunk</string>
     <string name="register_intro">Du brauchst nur einen Einladungscode und einen Namen. Keine Telefonnummer, keine E-Mail.</string>
     <string name="register_invite">Einladungscode</string>
-    <string name="register_username">Benutzername</string>
-    <string name="register_username_hint">3 bis 24 Zeichen: a–z, 0–9 und _</string>
+    <string name="register_name">Dein Name</string>
+    <string name="register_name_hint">So sehen dich deine Kontakte. Andere dürfen genauso heißen.</string>
     <string name="register_advanced">Erweitert</string>
     <string name="register_server">Serveradresse</string>
     <string name="register_submit">Loslegen</string>
@@ -15,11 +15,9 @@
 
     <string name="error_offline">Keine Verbindung zum Server.</string>
     <string name="error_name_taken">Dieser Name ist schon vergeben.</string>
-    <string name="name_taken">„%1$s“ ist schon vergeben. Wie wäre es mit:</string>
-    <string name="name_taken_own">Oder häng etwas Eigenes an, zum Beispiel deinen Ort.</string>
     <string name="error_bad_invite">Einladungscode ungültig oder abgelaufen.</string>
     <string name="error_too_many">Zu viele Versuche. Bitte warte eine Minute.</string>
-    <string name="error_unknown_user">Diesen Benutzer gibt es nicht.</string>
+    <string name="error_unknown_user">Dieses Konto gibt es nicht mehr.</string>
     <string name="error_own_name">Das bist du selbst.</string>
     <string name="error_invalid_name">Dieser Name ist ungültig.</string>
     <string name="error_generic">Das hat nicht geklappt. Bitte versuche es noch einmal.</string>
@@ -113,14 +111,23 @@
     <string name="settings_more">Über Kumpelfunk</string>
 
     <string name="add_title">Kontakt hinzufügen</string>
-    <string name="error_key_mismatch">Achtung: Der Schlüssel passt nicht zu diesem Namen.</string>
-    <string name="add_name_hint">Viele Namen ähneln sich. Am sichersten findest du die richtige Person, wenn du ihren Code scannst.</string>
+    <string name="add_hint">Scanne den Code der anderen Person, oder öffne ein Bild davon, das sie dir geschickt hat.</string>
+    <string name="error_key_mismatch">Achtung: Dieser Code passt nicht zum Schlüssel dieser Person.</string>
     <string name="scan_code">Code scannen</string>
-    <string name="scan_no_camera">Kumpelfunk darf die Kamera nicht benutzen. Du kannst den Namen eintippen.</string>
+    <string name="scan_picture">Bild mit Code öffnen</string>
+    <string name="scan_no_code">Auf diesem Bild ist kein Code zu erkennen.</string>
+    <string name="scan_no_camera">Kumpelfunk darf die Kamera nicht benutzen. Du kannst dir den Code als Bild schicken lassen.</string>
     <string name="scan_not_kumpelfunk">Das ist kein Kumpelfunk-Code.</string>
-    <string name="scan_other_user">Dieser Code gehört zu %1$s, nicht zu %2$s.</string>
+    <string name="scan_other_user">Dieser Code gehört zu jemand anderem, nicht zu %1$s.</string>
     <string name="own_code">Dein Code</string>
     <string name="own_code_hint">Dein Code zum Scannen für andere:</string>
+    <string name="own_code_share">Meinen Code als Bild teilen</string>
+    <string name="own_code_share_hint">Schick ihn nur Leuten, die dir schreiben dürfen. In dem Bild stehen dein Name und dein öffentlicher Schlüssel.</string>
+    <string name="request_text">%1$s möchte dir schreiben</string>
+    <string name="request_hint">Den Namen hat sich die Person selbst gegeben. Beim Ablehnen wird sie blockiert und erfährt nichts davon.</string>
+    <string name="request_accept">Annehmen</string>
+    <string name="request_report">Melden</string>
+    <string name="request_notification">Neue Kontaktanfrage</string>
 
     <string name="verify_title">%1$s prüfen</string>
     <string name="verify_open">%1$s ist noch nicht geprüft.</string>
@@ -132,12 +139,13 @@
     <string name="key_verify_again">Neu prüfen</string>
     <string name="key_send_anyway">Trotzdem senden</string>
 
-    <string name="add_submit">Hinzufügen</string>
 
     <string name="lock_title">Kumpelfunk ist gesperrt</string>
     <string name="lock_unlock">Entsperren</string>
     <string name="settings_title">Einstellungen</string>
-    <string name="settings_account">Angemeldet als %1$s</string>
+    <string name="settings_name">Name ändern</string>
+    <string name="settings_name_hint">Deine Kontakte sehen den neuen Namen</string>
+    <string name="settings_id">Kennung deines Kontos: %1$s</string>
     <string name="settings_lock">App-Sperre</string>
     <string name="settings_lock_hint">Fingerabdruck oder Geräte-PIN beim Öffnen und nach einer Minute im Hintergrund.</string>
     <string name="settings_lock_missing">Richte zuerst in Android eine Bildschirmsperre ein.</string>
@@ -197,7 +205,7 @@
     <string name="delete_chat_explain">Alle Nachrichten, Bilder und Sprachnachrichten dieses Chats verschwinden von deinem Handy. Bei deinem Gegenüber bleiben sie.</string>
     <string name="delete_account">Konto löschen</string>
     <string name="delete_account_question">Konto wirklich löschen?</string>
-    <string name="delete_account_explain">Dein Konto, alle Chats, Bilder und Kontakte werden endgültig gelöscht. Schon zugestellte Nachrichten bleiben bei deinen Kontakten. Deinen Namen bekommt danach niemand mehr, auch du nicht. Tippe zur Bestätigung deinen Namen ein: %1$s</string>
+    <string name="delete_account_explain">Dein Konto, alle Chats, Bilder und Kontakte werden endgültig gelöscht. Schon zugestellte Nachrichten bleiben bei deinen Kontakten. Tippe zur Bestätigung deinen Namen ein: %1$s</string>
     <string name="reset_button">Neu anmelden</string>
     <string name="reset_question">Neu anmelden?</string>
     <string name="reset_explain">Dafür werden alle Chats und Kontakte auf diesem Handy gelöscht. Du brauchst einen neuen Einladungscode.</string>
@@ -252,7 +260,7 @@
     <string name="group_new">Neue Gruppe</string>
     <string name="group_new_hint">Mit bis zu 50 Leuten schreiben</string>
     <string name="group_name">Name der Gruppe</string>
-    <string name="group_everyone_needs">Alle brauchen mindestens Version 1.5. In der Gruppe sehen alle die Benutzernamen der anderen.</string>
+    <string name="group_everyone_needs">Alle brauchen mindestens Version 1.5. In der Gruppe sehen alle die Namen der anderen.</string>
     <string name="group_no_contacts">Keine Kontakte zum Hinzufügen</string>
     <string name="group_create">Gruppe erstellen</string>
     <string name="group_add">Leute hinzufügen</string>
@@ -282,7 +290,7 @@
     <string name="group_delete_question">%1$s löschen?</string>
     <string name="group_not_member">Du bist nicht mehr in dieser Gruppe.</string>
     <string name="group_invitation">%1$s lädt dich in die Gruppe „%2$s“ ein.</string>
-    <string name="group_invitation_hint">Diese Person ist nicht in deinen Kontakten. Alle in der Gruppe sehen deinen Benutzernamen.</string>
+    <string name="group_invitation_hint">Diese Person ist nicht in deinen Kontakten. Alle in der Gruppe sehen deinen Namen.</string>
     <string name="group_accept">Beitreten</string>
     <string name="group_decline">Ablehnen</string>
     <string name="group_key_changed">Neuer Schlüssel bei %1$s. Tippe hier, damit deine Nachrichten dort ankommen.</string>

@@ -35,7 +35,6 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
-import androidx.compose.ui.test.onAllNodesWithTag
 
 // Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -172,14 +171,12 @@ class BackupScreensTest {
         press("Weiter")
         compose.await("Loslegen")
         compose.onNodeWithTag("invite").performTextInput("code")
-        api.taken += "anna"
-        compose.onNodeWithTag("username").performTextInput("anna")
-        press("Loslegen")
-        compose.await("„anna“ ist schon vergeben. Wie wäre es mit:")
-        compose.onAllNodesWithTag("suggestion")[0].press()
+        // Der alte Name steht schon da und darf bleiben.
         press("Loslegen")
         compose.await("aus der Sicherung")
         assertEquals(api.registered.single(), phone.store.username())
+        assertEquals("anna", phone.store.displayName())
+        assertTrue(phone.store.username() != "anna")
     }
 
     @Test

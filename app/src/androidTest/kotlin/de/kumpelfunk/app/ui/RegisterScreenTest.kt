@@ -13,9 +13,9 @@ import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
-import androidx.compose.ui.test.assertCountEquals
-import androidx.compose.ui.test.onAllNodesWithTag
+import kotlin.test.assertFails
 import kotlin.test.assertTrue
+import kotlinx.coroutines.runBlocking
 
 // Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -34,29 +34,28 @@ class RegisterScreenTest {
         screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
         compose.waitUntil(WAIT) { compose.count("Loslegen") == 1 }
         compose.onNodeWithTag("invite").performTextInput("code")
-        compose.onNodeWithTag("username").performTextInput(name)
+        compose.onNodeWithTag("name").performTextInput(name)
         if (send) compose.onNodeWithText("Loslegen").press()
     }
 
     @Test
-    fun grossbuchstabenWerdenKleinUndChatlisteErscheint() {
-        submit("Anna")
+    fun freierNameUndZufaelligeKennung() {
+        submit("Uwe Müller 😁")
         compose.await("Noch keine Chats")
-        assertEquals(listOf("anna"), api.registered)
+        assertEquals("Uwe Müller 😁", container.store.displayName())
+        assertTrue(Regex("k[a-z0-9]{23}").matches(api.registered.single()))
     }
 
+    /** Bis Version 1.10 suchte man die Kennung selbst aus. Eine so angefangene Anmeldung darf nicht hängen bleiben. */
     @Test
-    fun vergebenerName() {
-        api.taken += "anna"
-        submit("Anna")
-        compose.await("„anna“ ist schon vergeben. Wie wäre es mit:")
-        val names = compose.onAllNodesWithTag("suggestion")
-        names.assertCountEquals(3)
-        names[1].press()
-        compose.waitUntil(WAIT) { compose.count("„anna“ ist schon vergeben. Wie wäre es mit:") == 0 }
-        compose.onNodeWithText("Loslegen").press()
+    fun alteAngefangeneAnmeldungBleibtNichtHaengen() {
+        api.offline = true
+        assertFails { runBlocking { container.client.register("code", "uwe") } }
+        api.offline = false
+        api.taken += "uwe"
+        submit("Uwe")
         compose.await("Noch keine Chats")
-        assertTrue(Regex("anna_[0-9]{3}").matches(api.registered.single()))
+        assertTrue(api.registered.single() != "uwe")
     }
 
     @Test
@@ -75,7 +74,7 @@ class RegisterScreenTest {
 
     @Test
     fun ungueltigerNameLaesstSichNichtAbsenden() {
-        submit("a b", send = false)
+        submit("  ", send = false)
         compose.onNodeWithText("Loslegen").assertIsNotEnabled()
         assertEquals(emptyList(), api.registered)
     }

@@ -111,6 +111,8 @@ import de.kumpelfunk.app.security.HiddenDoor
 import de.kumpelfunk.app.video.RecordVideo
 import de.kumpelfunk.app.video.VideoPreparer
 import de.kumpelfunk.app.video.VideoSender
+import de.kumpelfunk.core.store.ownTitle
+import de.kumpelfunk.core.store.title
 
 private const val MAX_TEXT = 10_000
 private const val FOLLOW_MILLIS = 5 * 60_000L
@@ -245,7 +247,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     Scaffold(topBar = {
         TopAppBar(
             title = {
-                Row(Modifier.clickable(onClick = onContact), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.clickable(enabled = contact?.request != true, onClick = onContact), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (groupId == null) Avatar(username, 38.dp) else Avatar(title, 38.dp, user = null)
                     Column {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -255,7 +257,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                             )
                             if (contact?.verified == true) VerifiedIcon()
                         }
-                        if (groupId == null && title != username) Text(username, style = MaterialTheme.typography.labelSmall)
+                        contact?.takeIf { it.nickname != null }?.let { Text(it.ownTitle, style = MaterialTheme.typography.labelSmall) }
                         group?.let {
                             Text(
                                 pluralStringResource(R.plurals.group_people, it.members.size, it.members.size),
@@ -276,10 +278,14 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()) {
             ConnectionBanner(container)
+            contact?.takeIf { it.request }?.let {
+                RequestCard(container, it)
+                return@Column
+            }
             if (contact?.pendingIdentityKey != null) KeyChangeCard(container, username, onVerify)
             if (group?.status == GroupStatus.ACTIVE) members.firstOrNull { it.pendingIdentityKey != null }?.let {
                 Text(
-                    stringResource(R.string.group_key_changed, it.username),
+                    stringResource(R.string.group_key_changed, it.title),
                     Modifier.fillMaxWidth().clickable(onClick = onContact).background(MaterialTheme.colorScheme.errorContainer)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium,
@@ -366,7 +372,7 @@ private fun BlockedBar(container: AppContainer, username: String) {
     val task = viewModel<TaskViewModel>(key = "unblock/$username")
     val state by task.state.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxWidth().padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Text(stringResource(R.string.blocked_info, username))
+        Text(stringResource(R.string.blocked_info, displayName(username)))
         state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         TextButton({ task.start { container.client.setBlocked(username, false); "" } }, enabled = !state.busy) {
             Text(stringResource(R.string.unblock))

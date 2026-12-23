@@ -66,6 +66,8 @@ import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.ChatPreview
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.store.Contact
+import androidx.compose.foundation.lazy.LazyListScope
 import de.kumpelfunk.core.store.StoredMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -80,6 +82,7 @@ fun ChatListScreen(
     onOpen: (String) -> Unit,
 ) {
     val chats by remember { container.store.observeChats() }.collectAsStateWithLifecycle(null)
+    val requests by remember { container.store.observeRequests() }.collectAsStateWithLifecycle(emptyList())
     var filter by rememberSaveable { mutableStateOf(ChatFilter.ALL) }
     // Bewusst nicht gesichert: Der Suchtext kann vertraulich sein.
     var search by remember { mutableStateOf<String?>(null) }
@@ -120,7 +123,7 @@ fun ChatListScreen(
             PushBlockedCard(container)
             BackupReminderCard(container, onBackup)
             if (list.isEmpty()) {
-                EmptyChats()
+                if (requests.isEmpty()) EmptyChats() else LazyColumn { requestCards(container, requests) }
                 return@Column
             }
             val groups = list.any { it.isGroup }
@@ -139,11 +142,15 @@ fun ChatListScreen(
             }
             // Unten Platz, damit „Neuer Chat“ den letzten Eintrag nicht verdeckt.
             LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
+                requestCards(container, requests)
                 items(visible, key = { it.username }) { ChatRow(it) { onOpen(it.username) } }
             }
         }
     }
 }
+
+private fun LazyListScope.requestCards(container: AppContainer, requests: List<Contact>) =
+    items(requests, key = { "request/${it.username}" }) { RequestCard(container, it) }
 
 @Composable
 private fun FilterRow(selected: ChatFilter, unread: Int, groups: Boolean, onSelect: (ChatFilter) -> Unit) = Row(

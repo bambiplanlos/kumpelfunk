@@ -123,6 +123,9 @@ fun BackButton(onClick: () -> Unit) = IconButton(onClick) {
     Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back))
 }
 
+/** Ein Emoji besteht aus mehreren Zeichen und darf nicht zerschnitten werden. */
+private fun firstLetter(name: String) = if (name.isEmpty()) "" else String(Character.toChars(name.codePointAt(0))).uppercase()
+
 /** [user] ist der Benutzername, dessen Bild erscheint. null bei Gruppen, denn die können heißen wie ein Kontakt. */
 @Composable
 fun Avatar(name: String, size: Dp = 46.dp, user: String? = name) = Box(
@@ -134,7 +137,7 @@ fun Avatar(name: String, size: Dp = 46.dp, user: String? = name) = Box(
         return@Box
     }
     Text(
-        (user?.let { displayName(it) } ?: name).take(1).uppercase(), color = Color.White, fontWeight = FontWeight.SemiBold,
+        firstLetter(user?.let { displayName(it) } ?: name), color = Color.White, fontWeight = FontWeight.SemiBold,
         // Wächst mit dem Kreis, nicht mit der Android-Schrift, sonst liefe der Buchstabe über den Rand.
         fontSize = with(LocalDensity.current) { (size * .42f).toSp() },
     )

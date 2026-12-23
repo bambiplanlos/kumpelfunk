@@ -29,10 +29,11 @@ sealed interface Content {
      * Reaktion auf die Nachricht [target]. null nimmt sie zurück. Erscheint nie als eigene Nachricht.
      * [picture] macht daraus das Profilbild des Absenders. Versionen ohne Profilbild übergehen so eine
      * Reaktion ohne Ziel still, einen eigenen Inhaltstyp würden sie als unlesbare Nachricht anzeigen.
+     * Ebenso nennt [name] den Namen des Absenders.
      */
     @Serializable
     @SerialName("reaction")
-    data class Reaction(val target: String, val emoji: String?, val picture: Picture? = null) : Content {
+    data class Reaction(val target: String, val emoji: String?, val picture: Picture? = null, val name: String? = null) : Content {
         override val expiresAfter: Int? get() = null
     }
 
@@ -111,18 +112,23 @@ sealed interface Content {
     /**
      * Nachricht an eine Gruppe. Jedes Mitglied bekommt einen eigenen Umschlag, [id] ist in allen gleich,
      * damit sich Antworten und Reaktionen darauf beziehen können. Der Server sieht nichts davon.
+     * [name] ist der Name des Absenders, denn nicht jedes Mitglied ist ein Kontakt.
      */
     @Serializable
     @SerialName("group")
-    data class InGroup(val group: String, val id: String, val content: Content) : Content {
+    data class InGroup(val group: String, val id: String, val content: Content, val name: String? = null) : Content {
         override val expiresAfter: Int? get() = null
     }
 
-    /** Vollständiger Stand einer Gruppe. Gilt nur vom Verwalter und mit höherer [revision] als bisher. */
+    /**
+     * Vollständiger Stand einer Gruppe. Gilt nur vom Verwalter und mit höherer [revision] als bisher.
+     * [names] sagt, wie sich die Mitglieder nennen, bis sie es selbst tun.
+     */
     @Serializable
     @SerialName("groupState")
     data class GroupState(
         val name: String, val members: List<String>, val admin: String, val revision: Int, val timer: Int? = null,
+        val names: Map<String, String> = emptyMap(),
     ) : Content {
         override val expiresAfter: Int? get() = null
     }

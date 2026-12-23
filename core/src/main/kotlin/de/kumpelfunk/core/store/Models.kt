@@ -25,10 +25,19 @@ data class Contact(
     val nickname: String? = null,
     /** Nur mit dem Geheimcode zu sehen. */
     val hidden: Boolean = false,
+    /** Wie sich der Kontakt selbst nennt. Darf mehrfach vorkommen. */
+    val name: String? = null,
+    /** Hat sich gemeldet, ist aber noch nicht angenommen. */
+    val request: Boolean = false,
+    /** Der Kontakt kennt den aktuellen eigenen Namen oder bekommt ihn gerade. */
+    val knowsName: Boolean = false,
 )
 
+/** Der Name, den der Kontakt sich selbst gegeben hat. */
+val Contact.ownTitle: String get() = name ?: username
+
 /** Was die Oberfläche zeigt. */
-val Contact.title: String get() = nickname ?: username
+val Contact.title: String get() = nickname ?: ownTitle
 
 /** null, wenn nichts Sichtbares übrig bleibt. Richtungszeichen könnten einen anderen Namen vortäuschen. */
 fun cleanNickname(text: String): String? = text
