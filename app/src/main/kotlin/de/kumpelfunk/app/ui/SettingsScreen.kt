@@ -95,7 +95,12 @@ fun SettingsScreen(
                 GroupDivider()
                 HiddenSettings(container)
             }
-            Group(stringResource(R.string.settings_notifications)) { NotificationSettings(container) }
+            Group(stringResource(R.string.settings_notifications)) {
+                NotificationSettings(container)
+                GroupDivider()
+                val callName by settings.callNameLocked.collectAsStateWithLifecycle()
+                SwitchRow(R.string.settings_call_name, R.string.settings_call_name_hint, "callName", callName, true, settings::setCallNameLocked)
+            }
             Group {
                 val last by settings.lastBackup.collectAsStateWithLifecycle()
                 ActionRow(painterResource(R.drawable.ic_backup), stringResource(R.string.backup), lastBackupText(last), onClick = onBackup)

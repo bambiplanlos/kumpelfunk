@@ -1,5 +1,8 @@
 package de.kumpelfunk.core.client
 
+import de.kumpelfunk.core.call.CallSignal
+import de.kumpelfunk.core.call.EndReason
+import de.kumpelfunk.core.call.IncomingSignal
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.BlobCipher
 import de.kumpelfunk.core.crypto.ScannedCode
@@ -29,6 +32,7 @@ import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.ErrorCodes
 import de.kumpelfunk.core.wire.ReceiptKind
 import de.kumpelfunk.core.wire.RegisterRequest
+import de.kumpelfunk.core.wire.RelayResponse
 import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.Username
 import de.kumpelfunk.core.wire.WireJson
@@ -120,6 +124,18 @@ class KumpelfunkClient(
 
     /** Jemand hat eine eigene Einladung benutzt und ist jetzt Kontakt. */
     val joined: SharedFlow<String> = joinedEvents.asSharedFlow()
+
+    private val callSignals = MutableSharedFlow<List<IncomingSignal>>(extraBufferCapacity = 64)
+
+    /**
+     * Anrufsignale von Kontakten, erst wenn nichts mehr wartet. So liegt neben einem Anruf schon sein Ende,
+     * falls er längst vorbei ist.
+     */
+    val calls: SharedFlow<List<IncomingSignal>> = callSignals.asSharedFlow()
+
+    /** Signale aus dem Rückstand. Erst wenn der Server meldet, dass nichts mehr wartet, gehen sie weiter. */
+    private val waitingSignals = mutableListOf<IncomingSignal>()
+    @Volatile private var caughtUp = false
 
     @Volatile private var justJoined: String? = null
     private val inviting = Mutex()
@@ -669,9 +685,13 @@ class KumpelfunkClient(
 
     /** Was der Empfänger dieses Umschlags zu lesen bekommt. */
     private fun payload(item: OutboxItem): Content {
-        val content = outgoing(item).content!!
+        val message = outgoing(item)
+        val content = message.content!!
         val delivery = store.delivery(item.messageId) ?: return content
-        if (delivery.chat == PICTURE || delivery.chat == HELLO || delivery.chat == NAME) return content
+        if (content is Content.Reaction && content.call != null) {
+            return content.copy(call = content.call.copy(waited = (clock.millis() - message.timestamp).coerceAtLeast(0)))
+        }
+        if (delivery.chat == PICTURE || delivery.chat == HELLO || delivery.chat == NAME || delivery.chat == CALL) return content
         return Content.InGroup(delivery.chat.substring(1), delivery.messageId, content, store.displayName())
     }
 
@@ -772,6 +792,49 @@ class KumpelfunkClient(
     private fun receivePicture(from: String, picture: Content.Picture, known: Boolean) {
         val jpeg = picture.jpeg
         if (known && (jpeg == null || jpeg.size in 1..MAX_PICTURE)) store.savePicture(from, jpeg)
+    }
+
+    // --- Anrufe ---
+
+    /** false, wenn dieser Kontakt gerade nicht angerufen werden kann. */
+    fun sendCall(to: String, signal: CallSignal): Boolean {
+        val possible = store.transaction {
+            canCall(to).also { if (it) enqueueGroup(CALL, listOf(to), Content.Reaction("", null, call = signal)) }
+        }
+        if (possible) outboxWake.trySend(Unit)
+        return possible
+    }
+
+    /** Zugang zum Vermittler, null, wenn der Server gerade keine Anrufe anbietet. */
+    suspend fun callRelay(): RelayResponse? = try {
+        authorized { api.callRelay() }
+    } catch (e: ApiRejected) {
+        // 404 kommt von einem Server, der noch keine Anrufe kennt.
+        if (e.status == 404 || e.status == 503) null else throw e
+    }
+
+    /** Eintrag im Chat. Nur ein verpasster Anruf meldet sich wie eine neue Nachricht. */
+    fun noteCall(peer: String, outgoing: Boolean, reason: EndReason, seconds: Int?) {
+        val missed = !outgoing && reason == EndReason.MISSED
+        val note = store.transaction {
+            if (store.contact(peer) == null) return@transaction null
+            val message = StoredMessage(
+                UUID.randomUUID().toString(), peer, outgoing, Content.CallNotice(reason, seconds, timer(peer)),
+                if (outgoing) MessageState.DELIVERED else MessageState.RECEIVED, clock.millis(), read = !missed,
+            )
+            (if (missed) message else startExpiry(message)).also(store::saveMessage)
+        }
+        if (missed && note != null) incomingMessages.tryEmit(note)
+    }
+
+    /** Nur angenommene Kontakte, deren Schlüssel feststeht. Gilt in beide Richtungen. */
+    fun canCall(name: String) =
+        store.contact(name)?.let { it.listed && !it.request && !it.blocked && it.pendingIdentityKey == null } == true
+
+    private fun passOnCalls() {
+        if (!caughtUp || waitingSignals.isEmpty()) return
+        callSignals.tryEmit(waitingSignals.toList())
+        waitingSignals.clear()
     }
 
     private fun others(group: Group) = group.members - store.username()!!
@@ -1019,6 +1082,7 @@ class KumpelfunkClient(
         coroutineScope {
             inFlight.clear()
             occupied.clear()
+            caughtUp = false
             reconnect.tryReceive() // Ein alter Wunsch gilt nicht für die neue Verbindung.
             api.connect(
                 onOpen = {
@@ -1098,6 +1162,7 @@ class KumpelfunkClient(
                 val requested = isRequest(frame.from)
                 val message = receive(frame)
                 api.send(ClientFrame.Ack(frame.from, frame.id))
+                passOnCalls()
                 // Videos sind groß. Die lädt erst der Chat, unterwegs nur auf Antippen. Von Unbekannten kommt gar nichts ungefragt.
                 if (message?.content is Content.Attachment && message.content !is Content.Video && !isRequest(message.chat)) {
                     launch {
@@ -1153,6 +1218,8 @@ class KumpelfunkClient(
             }
             is ServerFrame.Drained -> {
                 pushState.value = frame.pushRegistered
+                caughtUp = true
+                passOnCalls()
                 drains.value++
                 drainedEvents.tryEmit(frame.pushRegistered)
             }
@@ -1188,7 +1255,8 @@ class KumpelfunkClient(
                 val deviceBefore = crypto.sessionDevice(frame.from)
                 val plain = crypto.decrypt(frame.from, Ciphertext(frame.type, frame.body))
                 val content = try {
-                    Content.decode(plain)
+                    // Einträge über Anrufe schreibt nur das eigene Handy.
+                    Content.decode(plain).let { if (it is Content.CallNotice) Content.Unknown else it }
                 } catch (e: IllegalArgumentException) {
                     throw UndecryptableException(e)
                 }
@@ -1212,6 +1280,13 @@ class KumpelfunkClient(
                     store.markSeen(frame.from, frame.id, clock.millis())
                     if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
                     receivePicture(frame.from, content.picture, listed)
+                    return@transaction null
+                }
+                if (content is Content.Reaction && content.call != null) {
+                    store.markSeen(frame.from, frame.id, clock.millis())
+                    // Ein Anruf allein macht niemanden zur Anfrage, sonst könnte jeder Fremde so auf sich aufmerksam machen.
+                    if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
+                    if (canCall(frame.from)) waitingSignals += IncomingSignal(frame.from, content.call, content.call.waited + frame.age)
                     return@transaction null
                 }
                 if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = true, request = true))
@@ -1387,7 +1462,7 @@ class KumpelfunkClient(
         return when (val content = message.content) {
             is Content.GroupState -> if (valid(content)) applyState(from, message.group, group, content, known) else null
             Content.GroupLeave -> if (member) memberLeft(group!!, from) else null
-            is Content.InGroup, is Content.GroupNotice, is Content.Timer -> null
+            is Content.InGroup, is Content.GroupNotice, is Content.CallNotice, is Content.Timer -> null
             else -> when {
                 group == null || group.status == GroupStatus.INVITED -> hold(from, message)
                 group.status != GroupStatus.ACTIVE -> null
@@ -1493,6 +1568,7 @@ class KumpelfunkClient(
         private const val PICTURE = CONTROL + "picture"
         private const val HELLO = CONTROL + "hello"
         private const val NAME = CONTROL + "name"
+        private const val CALL = CONTROL + "call"
         private val INVITATIONS = ListSerializer(Invitation.serializer())
 
         /** Muss mit Verschlüsselung und Kodierung in einen Umschlag von 64 KB passen. */

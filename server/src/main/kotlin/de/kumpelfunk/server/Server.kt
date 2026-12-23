@@ -20,6 +20,7 @@ fun createServer(
     port: Int,
     push: PushSender? = null,
     deadAfter: Duration = 10.minutes,
+    relay: Relay? = null,
 ): EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> {
     val db = Database(dataDir.resolve("kumpelfunk.db"))
     return embeddedServer(
@@ -37,6 +38,6 @@ fun createServer(
         },
     ) {
         monitor.subscribe(ApplicationStopped) { db.close() }
-        kumpelfunkModule(db, Clock.systemUTC(), dataDir.resolve("blobs"), pushSender = push)
+        kumpelfunkModule(db, Clock.systemUTC(), dataDir.resolve("blobs"), pushSender = push, relay = relay)
     }
 }

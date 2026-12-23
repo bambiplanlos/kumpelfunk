@@ -16,15 +16,20 @@ private const val USAGE = """Aufruf:
   delete <benutzername>      Konto auf Wunsch per E-Mail löschen, der Name bleibt gesperrt
   free <benutzername>        Namen eines gelöschten Kontos wieder freigeben
 Daten liegen in ./server-data oder KUMPELFUNK_DATA.
-KUMPELFUNK_FCM: Dienstkonto-Datei von Firebase zum Wecken der Handys."""
+KUMPELFUNK_FCM: Dienstkonto-Datei von Firebase zum Wecken der Handys.
+KUMPELFUNK_TURN: Datei mit dem Geheimnis des Vermittlers für Anrufe, dazu KUMPELFUNK_TURN_URLS (mit Komma getrennt)."""
 
 fun main(args: Array<String>) {
     val dir = Files.createDirectories(Path.of(System.getenv("KUMPELFUNK_DATA") ?: "server-data"))
     when {
         args.contentEquals(arrayOf("serve")) -> {
             val push = System.getenv("KUMPELFUNK_FCM")?.let { FcmSender(Path.of(it), Clock.systemUTC()) }
-            println("Kumpelfunk-Server läuft auf 127.0.0.1:$PORT, Push ${if (push == null) "aus" else "an"}.")
-            createServer(dir, PORT, push).start(wait = true)
+            val relay = System.getenv("KUMPELFUNK_TURN")?.let { Relay.load(Path.of(it), System.getenv("KUMPELFUNK_TURN_URLS").orEmpty()) }
+            println(
+                "Kumpelfunk-Server läuft auf 127.0.0.1:$PORT, Push ${if (push == null) "aus" else "an"}, " +
+                    "Anrufe ${if (relay == null) "aus" else "an"}.",
+            )
+            createServer(dir, PORT, push, relay = relay).start(wait = true)
         }
         args.size in 1..3 && args[0] == "invite" -> {
             val uses = args.getOrElse(1) { "1" }.toIntOrNull()?.takeIf { it > 0 }

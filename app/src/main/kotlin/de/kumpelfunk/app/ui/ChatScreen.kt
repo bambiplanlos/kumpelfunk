@@ -31,6 +31,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Call
+import de.kumpelfunk.app.call.CallActivity
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -152,6 +154,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     val videoSender = viewModel<VideoSender>(key = "video/$username")
     val videoError by videoSender.failed.collectAsStateWithLifecycle()
     var recordingFile by rememberSaveable { mutableStateOf<String?>(null) }
+    var callError by rememberSaveable { mutableStateOf<Int?>(null) }
     var cameraError by rememberSaveable { mutableStateOf<Int?>(null) }
     val camera = rememberLauncherForActivityResult(RecordVideo()) {
         container.door.onPicked()
@@ -274,6 +277,10 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                 }
             },
             navigationIcon = { BackButton(onBack) },
+            actions = {
+                val reachable = contact?.let { it.listed && !it.request && !it.blocked && it.pendingIdentityKey == null } == true
+                if (groupId == null && reachable) CallButton(container, username) { callError = it }
+            },
         )
     }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()) {
@@ -309,6 +316,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                             val content = message.content
                             if (content is Content.Timer) TimerNotice(container, message, content)
                             else if (content is Content.GroupNotice) Pill(groupNotice(LocalContext.current, message, content, nameLookup()))
+                            else if (content is Content.CallNotice) Pill(callNotice(LocalContext.current, message.outgoing, content))
                             else {
                                 val answer = canAnswer(message) && contact?.blocked != true && (groupId == null || group?.status == GroupStatus.ACTIVE)
                                 MessageBubble(
@@ -332,7 +340,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                 BlockedBar(container, username)
                 return@Column
             }
-            (imageState.error ?: videoError ?: cameraError)?.let {
+            (imageState.error ?: videoError ?: cameraError ?: callError)?.let {
                 Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
             }
             (recording as? RecorderViewModel.State.Idle)?.error?.let {
@@ -365,6 +373,27 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
             })
         }
     }
+}
+
+/** Fragt beim ersten Mal nach dem Mikrofon. */
+@Composable
+private fun CallButton(container: AppContainer, username: String, onError: (Int?) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    fun call() {
+        onError(null)
+        scope.launch {
+            if (withContext(Dispatchers.IO) { container.calls.dial(username) }) context.startActivity(CallActivity.intent(context))
+            else onError(R.string.call_not_possible)
+        }
+    }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) call() else onError(R.string.voice_permission)
+    }
+    IconButton({
+        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) call()
+        else permission.launch(Manifest.permission.RECORD_AUDIO)
+    }) { Icon(Icons.Default.Call, stringResource(R.string.call)) }
 }
 
 @Composable
@@ -514,7 +543,7 @@ private fun MessageBubble(
 
 /** Schreibt dieselbe Person kurz danach weiter, rücken die Blasen zusammen. */
 private fun follows(before: StoredMessage?, message: StoredMessage) = before != null && before.outgoing == message.outgoing &&
-    before.sender == message.sender && before.content !is Content.Timer && before.content !is Content.GroupNotice && message.timestamp - before.timestamp in 0..FOLLOW_MILLIS
+    before.sender == message.sender && before.content !is Content.Timer && before.content !is Content.GroupNotice && before.content !is Content.CallNotice && message.timestamp - before.timestamp in 0..FOLLOW_MILLIS
 
 /** Hinweis mitten im Chat, auf jedem Hintergrund lesbar. */
 @Composable
@@ -546,7 +575,7 @@ private fun MessageContent(container: AppContainer, player: VoicePlayer, message
         is Content.Video -> ChatVideo(container, message, content, onLongPress)
         is Content.Voice -> VoiceMessage(container, player, message, content)
         // Steht als Hinweis ohne Sprechblase im Chat.
-        is Content.Timer, is Content.Reaction, is Content.GroupNotice, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> Unit
+        is Content.Timer, is Content.Reaction, is Content.GroupNotice, is Content.CallNotice, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> Unit
         Content.Unknown -> Text(stringResource(R.string.message_unknown), fontStyle = FontStyle.Italic)
         null -> Text(stringResource(R.string.message_undecryptable), fontStyle = FontStyle.Italic)
     }

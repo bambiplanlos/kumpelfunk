@@ -47,6 +47,7 @@ class ConnectionTest {
     override suspend fun setBlocked(username: String, blocked: Boolean) = Unit
     override suspend fun deleteAccount() = Unit
         override suspend fun createInvite(code: String) = 0L
+        override suspend fun callRelay(): de.kumpelfunk.core.wire.RelayResponse = error("nicht gebraucht")
     override suspend fun setPushToken(token: String?) = Unit
     }
 

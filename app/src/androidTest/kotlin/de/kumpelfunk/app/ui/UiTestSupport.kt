@@ -76,6 +76,7 @@ class FakeServerApi : ServerApi {
     var inviteError: Exception? = null
     val invites = java.util.concurrent.CopyOnWriteArrayList<String>()
 
+    override suspend fun callRelay(): de.kumpelfunk.core.wire.RelayResponse = error("nicht gebraucht")
     override suspend fun createInvite(code: String): Long {
         checkOnline()
         inviteError?.let { throw it }
@@ -174,6 +175,9 @@ fun message(id: String, text: String?, state: MessageState, chat: String = "bob"
  * und performClick() träfe ihn dann nicht.
  */
 fun SemanticsNodeInteraction.press() = assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+
+/** Steht über der Chatliste. In Prüf-Builds heißt die App anders. */
+val APP_NAME: String get() = ApplicationProvider.getApplicationContext<Context>().getString(de.kumpelfunk.app.R.string.app_name)
 
 fun ComposeContentTestRule.count(text: String) = onAllNodesWithText(text).fetchSemanticsNodes().size
 fun ComposeContentTestRule.await(text: String) = waitUntil(WAIT) { count(text) > 0 }

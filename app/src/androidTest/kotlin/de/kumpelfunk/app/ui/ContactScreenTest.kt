@@ -43,7 +43,7 @@ class ContactScreenTest {
         screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
         compose.await("bob")
         compose.onNodeWithText("bob").performClick()
-        compose.waitUntil(WAIT) { compose.count("bob") == 1 && compose.count("Kumpelfunk") == 0 }
+        compose.waitUntil(WAIT) { compose.count("bob") == 1 && compose.count(APP_NAME) == 0 }
     }
 
     private fun openContact() {
@@ -67,7 +67,7 @@ class ContactScreenTest {
         compose.onNodeWithContentDescription("Zurück").performClick()
         compose.waitUntil(WAIT) { compose.count("Bob Arbeit") == 1 && compose.count("bob") == 1 }
         compose.onNodeWithContentDescription("Zurück").performClick()
-        compose.await("Kumpelfunk")
+        compose.await(APP_NAME)
         compose.waitUntil(WAIT) { compose.count("Bob Arbeit") == 1 && compose.count("bob") == 0 }
         compose.onNodeWithText("Bob Arbeit").performClick()
         compose.waitUntil(WAIT) { compose.count("Bob Arbeit") == 1 && compose.count("bob") == 1 }

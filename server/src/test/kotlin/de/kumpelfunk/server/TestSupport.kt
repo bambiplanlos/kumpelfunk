@@ -121,6 +121,7 @@ fun serverTest(
     limits: Limits = Limits(),
     push: PushSender? = null,
     timings: PushTimings = PushTimings(),
+    relay: Relay? = null,
     block: suspend ServerTest.() -> Unit,
 ) {
     val dir = Files.createTempDirectory("kumpelfunk-test")
@@ -129,7 +130,7 @@ fun serverTest(
         Database(dir.resolve("kumpelfunk.db")).use { db ->
             testApplication {
                 lateinit var pusher: Push
-                application { pusher = kumpelfunkModule(db, clock, dir.resolve("blobs"), limits, push, timings) }
+                application { pusher = kumpelfunkModule(db, clock, dir.resolve("blobs"), limits, push, timings, relay = relay) }
                 startApplication()
                 ServerTest(createClient { install(WebSockets) }, db, clock, dir, pusher).block()
             }

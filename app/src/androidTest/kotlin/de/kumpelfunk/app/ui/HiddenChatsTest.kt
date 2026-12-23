@@ -54,7 +54,7 @@ class HiddenChatsTest {
     }
 
     private fun back() = compose.onNodeWithContentDescription("Zurück").performClick()
-    private fun list() = compose.await("Kumpelfunk")
+    private fun list() = compose.await(APP_NAME)
 
     private fun search(text: String) {
         compose.onNodeWithContentDescription("Suchen").performClick()
@@ -136,7 +136,7 @@ class HiddenChatsTest {
         start()
         store.saveHiddenCode("apfel77")
         compose.onNodeWithText("Wandern").performClick()
-        compose.waitUntil(WAIT) { compose.count("Kumpelfunk") == 0 }
+        compose.waitUntil(WAIT) { compose.count(APP_NAME) == 0 }
         compose.onNodeWithText("Wandern").performClick()
         compose.await("Chat verstecken")
         compose.onNodeWithText("Chat verstecken").press()
@@ -170,7 +170,7 @@ class HiddenChatsTest {
         assertEquals(0, compose.count("Treffen am Hafen"))
         // Aus der gemeinsamen Gruppe heraus.
         compose.onNodeWithText("Wandern").performClick()
-        compose.waitUntil(WAIT) { compose.count("Kumpelfunk") == 0 }
+        compose.waitUntil(WAIT) { compose.count(APP_NAME) == 0 }
         compose.onNodeWithText("Wandern").performClick()
         compose.onNodeWithTag("member/bob").press()
         compose.onNodeWithText("Nachricht schreiben").press()

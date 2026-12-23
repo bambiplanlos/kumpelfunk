@@ -13,6 +13,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.ui.MainActivity
+import de.kumpelfunk.app.ui.callNotice
 import de.kumpelfunk.app.ui.groupNotice
 import de.kumpelfunk.app.ui.timerNotice
 import de.kumpelfunk.core.content.Content
@@ -100,6 +101,7 @@ class Notifier(
         is Content.Timer -> timerNotice(context, title(message.chat), message.outgoing, content.seconds)
         is Content.Reaction -> context.getString(R.string.reacted, content.emoji.orEmpty())
         is Content.GroupNotice -> groupNotice(context, message, content, title)
+        is Content.CallNotice -> callNotice(context, message.outgoing, content)
         is Content.InGroup, is Content.GroupState, Content.GroupLeave,
         Content.Unknown -> context.getString(R.string.message_unknown)
         null -> context.getString(R.string.message_undecryptable)

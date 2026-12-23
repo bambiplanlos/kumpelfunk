@@ -120,15 +120,8 @@ fun ChatListScreen(
                 SearchResults(container, list, text, onOpen)
                 return@Column
             }
-            PushBlockedCard(container)
-            BackupReminderCard(container, onBackup)
-            if (list.isEmpty()) {
-                if (requests.isEmpty()) EmptyChats() else LazyColumn { requestCards(container, requests) }
-                return@Column
-            }
             val groups = list.any { it.isGroup }
             if (!groups && filter == ChatFilter.GROUPS) filter = ChatFilter.ALL
-            FilterRow(filter, list.count { it.unread > 0 }, groups) { filter = it }
             val visible = list.filter {
                 when (filter) {
                     ChatFilter.ALL -> true
@@ -137,12 +130,21 @@ fun ChatListScreen(
                     ChatFilter.VERIFIED -> it.verified
                 }
             }
-            if (visible.isEmpty()) {
-                Hint(stringResource(if (filter == ChatFilter.UNREAD) R.string.filter_unread_empty else R.string.filter_verified_empty))
-            }
             // Unten Platz, damit „Neuer Chat“ den letzten Eintrag nicht verdeckt.
-            LazyColumn(contentPadding = PaddingValues(bottom = 88.dp)) {
+            LazyColumn(Modifier.testTag("chatList"), contentPadding = PaddingValues(bottom = 88.dp)) {
+                // Rollt mit, sonst bleibt bei großer Schrift unter den Hinweisen kein Platz für die Chats.
+                item("top") {
+                    Column {
+                        PushBlockedCard(container)
+                        BackupReminderCard(container, onBackup)
+                        if (list.isNotEmpty()) FilterRow(filter, list.count { it.unread > 0 }, groups) { filter = it }
+                        if (list.isNotEmpty() && visible.isEmpty()) {
+                            Hint(stringResource(if (filter == ChatFilter.UNREAD) R.string.filter_unread_empty else R.string.filter_verified_empty))
+                        }
+                    }
+                }
                 requestCards(container, requests)
+                if (list.isEmpty() && requests.isEmpty()) item("empty") { EmptyChats() }
                 items(visible, key = { it.username }) { ChatRow(it) { onOpen(it.username) } }
             }
         }
@@ -237,7 +239,7 @@ private fun PushBlockedCard(container: AppContainer) {
 
 @Composable
 private fun EmptyChats() = Column(
-    Modifier.fillMaxSize().padding(32.dp),
+    Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 96.dp),
     verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
 ) {
     Text(stringResource(R.string.chats_empty_title), style = MaterialTheme.typography.titleLarge)
@@ -299,6 +301,7 @@ private fun previewText(message: StoredMessage?): String = when (val content = m
     is Content.Timer -> timerNotice(LocalContext.current, displayName(message.chat), message.outgoing, content.seconds)
     // Reaktionen stehen nie als eigene Nachricht im Verlauf.
     is Content.GroupNotice -> groupNotice(LocalContext.current, message, content, nameLookup())
+    is Content.CallNotice -> callNotice(LocalContext.current, message.outgoing, content)
     Content.Unknown, is Content.Reaction, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> stringResource(R.string.message_unknown)
     null -> stringResource(if (message == null) R.string.chats_no_messages else R.string.message_undecryptable)
 }

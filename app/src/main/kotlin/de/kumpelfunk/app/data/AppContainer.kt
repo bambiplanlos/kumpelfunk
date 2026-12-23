@@ -1,15 +1,24 @@
 package de.kumpelfunk.app.data
 
+import android.app.KeyguardManager
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import androidx.core.content.ContextCompat
+import de.kumpelfunk.app.call.CallAudio
+import de.kumpelfunk.app.call.CallNotifications
+import de.kumpelfunk.app.call.CallRoute
 import de.kumpelfunk.app.service.ExpiryWorker
 import de.kumpelfunk.app.service.FetchWorker
+import de.kumpelfunk.app.service.NotificationDetail
 import de.kumpelfunk.app.service.Notifier
+import de.kumpelfunk.core.call.CallState
+import de.kumpelfunk.core.call.Calls
 import de.kumpelfunk.core.client.ConnectionState
 import de.kumpelfunk.core.client.KumpelfunkClient
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
@@ -32,6 +41,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.dropWhile
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -52,6 +65,7 @@ class AppContainer(
     context: Context, api: ServerApi? = null, name: String = "main",
     val door: HiddenDoor = HiddenDoor(SystemClock::elapsedRealtime),
 ) {
+    private val appContext = context.applicationContext
     private val dir = File(context.noBackupFilesDir, name).apply { mkdirs() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var connection: Job? = null
@@ -64,6 +78,40 @@ class AppContainer(
     private val images = EncryptedImageFiles(File(dir, "images"), vault.key("images"))
     private val backups = Backups(store, crypto, images, Clock.systemUTC())
     val client = KumpelfunkClient(store, crypto, api ?: HttpServerApi.create { settings.serverUrl }, images, Clock.systemUTC())
+
+    val calls = Calls(
+        client, scope, { relay, events -> CallAudio(context, relay, events) },
+        SystemClock::elapsedRealtime, ::phoneBusy,
+    )
+    val callRoute = CallRoute(context.applicationContext, calls)
+
+    /** Zeigt einen Anruf an und hält die App dafür am Leben. Nur die echte App setzt das, Tests nicht. */
+    var showCall: (CallState.Call) -> Unit = {}
+
+    @Volatile private var callEnded = 0L
+
+    /** Wer anruft, oder null, wenn es an dieser Stelle niemand sehen soll. */
+    fun callName(
+        call: CallState.Call, forNotification: Boolean = false,
+        deviceLocked: Boolean = appContext.getSystemService(KeyguardManager::class.java).isDeviceLocked,
+    ): String? {
+        val contact = store.contact(call.peer)
+        val secret = store.isHidden(call.peer) && (forNotification || deviceLocked || call is CallState.Incoming)
+        // Die Mitteilung zum laufenden Gespräch bleibt stehen, auch wenn das Handy erst später gesperrt wird.
+        val later = forNotification && call !is CallState.Incoming && !settings.callNameLocked.value
+        val quiet = later || forNotification && settings.notificationDetail.value == NotificationDetail.NONE
+        if (contact == null || secret || quiet || deviceLocked && !settings.callNameLocked.value) return null
+        return contact.title
+    }
+
+    /** Nach dem eigenen Auflegen meldet Android noch kurz ein Gespräch. */
+    private fun phoneBusy(): Boolean = when (appContext.getSystemService(AudioManager::class.java).mode) {
+        AudioManager.MODE_IN_CALL -> true
+        AudioManager.MODE_IN_COMMUNICATION -> SystemClock.elapsedRealtime() - callEnded > 5_000
+        else -> false
+    }
+
+    private fun calling(state: CallState = calls.state.value) = state is CallState.Call && state !is CallState.Ended
 
     val notifier = Notifier(context, title = { chat ->
         Group.idOf(chat)?.let(store::group)?.name ?: store.contact(chat)?.title ?: chat
@@ -78,7 +126,6 @@ class AppContainer(
     /** Die eigene Einladung ist gerade zu sehen. Dann geht es ohne Mitteilung in den Chat. */
     @Volatile var showsInvitation = false
 
-    private val appContext = context.applicationContext
     private val pushUpload = Mutex()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var leaving: Job? = null
@@ -93,6 +140,24 @@ class AppContainer(
             }
         }
         scope.launch { client.requests.collect(notifier::showRequest) }
+        scope.launch {
+            // Beim Annehmen noch einmal, denn erst dann darf der Dienst ans Mikrofon.
+            calls.state.distinctUntilChangedBy { if (it is CallState.Call && calling(it)) it.id to (it is CallState.Incoming) else null }
+                .dropWhile { !calling(it) }.collect {
+                    // Ohne Dienst steht die Mitteilung für sich, dann hört sie nur so auf zu klingeln.
+                    if (it !is CallState.Incoming) appContext.getSystemService(NotificationManager::class.java).cancel(CallNotifications.RINGING_ID)
+                    if (it !is CallState.Call || !calling(it)) return@collect onCallOver()
+                    holdForCall()
+                    showCall(it)
+                }
+        }
+        scope.launch {
+            calls.state.collectLatest {
+                if (it !is CallState.Ended) return@collectLatest
+                delay(if (it.rang) 4_000 else 10_000)
+                calls.dismiss()
+            }
+        }
         scope.launch { client.joined.collect { if (showsInvitation) notifier.clearRequest(it) else notifier.showJoined(it) } }
         scope.launch {
             client.connection.collect { if (it == ConnectionState.ONLINE) uploadPushToken() }
@@ -292,9 +357,26 @@ class AppContainer(
         }.also(manager::registerDefaultNetworkCallback)
     }
 
+    /** Während eines Anrufs bleibt die Verbindung bestehen, auch wenn man die App nicht sieht. */
+    @Synchronized
+    private fun holdForCall() {
+        leaving?.cancel()
+        watchNetwork(true)
+        connect()
+    }
+
+    @Synchronized
+    private fun onCallOver() {
+        callEnded = SystemClock.elapsedRealtime()
+        if (!appVisible) setVisible(false)
+    }
+
+    @Volatile private var appVisible = false
+
     /** Verbunden bleibt die App nur, solange man sie sieht und kurz danach. Den Rest erledigt der Weckruf. */
     @Synchronized
     fun setVisible(visible: Boolean, lingerMillis: Long = 30_000) {
+        appVisible = visible
         leaving?.cancel()
         leaving = scope.launch {
             if (visible) {
@@ -303,8 +385,13 @@ class AppContainer(
                 return@launch connect()
             }
             delay(lingerMillis)
-            watchNetwork(false)
-            disconnect()
+            calls.state.first { !calling(it) }
+            synchronized(this@AppContainer) {
+                // Gerade in diesem Augenblick kann ein Anruf begonnen haben.
+                if (calling()) return@launch
+                watchNetwork(false)
+                disconnect()
+            }
             if (store.outbox().isNotEmpty()) FetchWorker.schedule(appContext)
         }
     }

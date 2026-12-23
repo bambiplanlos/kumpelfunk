@@ -37,6 +37,15 @@ class Settings(context: Context, name: String = "main") {
         detailState.value = value
     }
 
+    private val callNameState = MutableStateFlow(preferences.getBoolean("callNameLocked", false))
+    /** Ob auf dem Sperrbildschirm steht, wer anruft. */
+    val callNameLocked: StateFlow<Boolean> = callNameState.asStateFlow()
+
+    fun setCallNameLocked(value: Boolean) {
+        preferences.edit { putBoolean("callNameLocked", value) }
+        callNameState.value = value
+    }
+
     private val themeState = MutableStateFlow(stored("theme", ThemeMode.AUTO))
     private val accentState = MutableStateFlow(stored("accent", Accent.COPPER))
     private val backgroundState = MutableStateFlow(stored("chatBackground", ChatBackground.PLAIN))

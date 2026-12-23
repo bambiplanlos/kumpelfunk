@@ -116,6 +116,7 @@ fun Application.kumpelfunkModule(
     pushSender: PushSender? = null,
     pushTimings: PushTimings = PushTimings(),
     names: NameHash = NameHash.load(blobDir.toAbsolutePath().parent),
+    relay: Relay? = null,
 ): Push {
     val services = Services(db, clock, blobDir, limits, Push(db, pushSender, pushTimings, this), names)
     val accounts = services.accounts
@@ -209,6 +210,12 @@ fun Application.kumpelfunkModule(
                 is Invited.Limit -> throw ApiException(HttpStatusCode.TooManyRequests, ErrorCodes.INVITE_LIMIT, result.until)
                 Invited.Off -> throw ApiException(HttpStatusCode.Forbidden, ErrorCodes.INVITES_OFF)
             }
+        }
+        post("/v1/calls/credentials") {
+            val session = services.session(call)
+            if (relay == null) throw ApiException(HttpStatusCode.ServiceUnavailable)
+            services.limit("calls:" + session.accountId, 10)
+            call.respondJson(HttpStatusCode.OK, relay.access(clock))
         }
         get("/v1/keys/{username}") {
             val session = services.session(call)

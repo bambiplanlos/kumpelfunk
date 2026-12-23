@@ -1,0 +1,217 @@
+package de.kumpelfunk.core.call
+
+sealed interface CallState {
+    data object Idle : CallState
+
+    /** Ein Gespräch, das gerade entsteht, läuft oder eben zu Ende ging. */
+    sealed interface Call : CallState {
+        val peer: String
+        val id: String
+        val outgoing: Boolean
+    }
+
+    /** Wir rufen an. [offered], sobald das Gegenüber davon wissen kann, [ringing], wenn es dort klingelt. */
+    data class Calling(
+        override val peer: String, override val id: String, val since: Long, val offered: Boolean = false, val ringing: Boolean = false,
+    ) : Call {
+        override val outgoing get() = true
+    }
+
+    data class Incoming(override val peer: String, override val id: String, val since: Long, val offer: String) : Call {
+        override val outgoing get() = false
+    }
+
+    /** Angenommen, aber noch ohne Ton. */
+    data class Connecting(override val peer: String, override val id: String, override val outgoing: Boolean, val since: Long) : Call
+
+    /** [lostAt] ist gesetzt, solange die Verbindung weg ist. */
+    data class Active(
+        override val peer: String, override val id: String, override val outgoing: Boolean, val since: Long, val lostAt: Long? = null,
+    ) : Call
+
+    /** [seconds] nur nach einem Gespräch. [rang] ist false, wenn das andere Handy nie geklingelt hat. */
+    data class Ended(
+        override val peer: String, override val id: String, override val outgoing: Boolean,
+        val reason: EndReason, val seconds: Int? = null, val rang: Boolean = true,
+    ) : Call
+}
+
+sealed interface CallEvent {
+    data class Dial(val peer: String, val id: String) : CallEvent
+    /** Mit Kennung: Wer annimmt, meint den Anruf, den er gesehen hat, und nicht einen, der gerade erst kam. */
+    data class Accept(val id: String) : CallEvent
+
+    /** Auflegen, abbrechen oder ablehnen, je nachdem, was gerade läuft. */
+    data class HangUp(val id: String) : CallEvent
+
+    /** Den beendeten Anruf vom Bildschirm nehmen. */
+    data object Dismiss : CallEvent
+
+    /** [phoneBusy], wenn über das normale Telefon oder eine andere App gesprochen wird. */
+    data class Signals(val signals: List<IncomingSignal>, val phoneBusy: Boolean = false) : CallEvent
+    data class OfferReady(val id: String, val sdp: String) : CallEvent
+    data class AnswerReady(val id: String, val sdp: String) : CallEvent
+    data class AudioConnected(val id: String) : CallEvent
+    data class AudioLost(val id: String) : CallEvent
+    data class Failed(val id: String) : CallEvent
+
+    /** Mindestens jede Sekunde, solange ein Anruf besteht. */
+    data object Tick : CallEvent
+}
+
+sealed interface CallAction {
+    data class Send(val to: String, val signal: CallSignal) : CallAction
+    data class CreateOffer(val id: String) : CallAction
+    data class CreateAnswer(val id: String, val offer: String) : CallAction
+    data class AcceptAnswer(val id: String, val answer: String) : CallAction
+    data class CloseAudio(val id: String) : CallAction
+
+    /** Eintrag im Chat. [seconds] nur, wenn wirklich gesprochen wurde. */
+    data class Log(val peer: String, val id: String, val outgoing: Boolean, val reason: EndReason, val seconds: Int?) : CallAction
+}
+
+/**
+ * Der Ablauf eines Anrufs, ohne Android und ohne Ton. Nicht für mehrere Threads gedacht.
+ * [elapsed] ist eine Uhr in Millisekunden, die niemand verstellen kann.
+ */
+class CallMachine(private val elapsed: () -> Long) {
+    var state: CallState = CallState.Idle
+        private set
+
+    /** Angebote, die schon einmal da waren, und Anrufe, deren Ende schon gemeldet ist. */
+    private val seen = Recent()
+    private val over = Recent()
+
+    fun on(event: CallEvent): List<CallAction> = buildList {
+        when (event) {
+            is CallEvent.Dial -> if (state is CallState.Idle || state is CallState.Ended) {
+                state = CallState.Calling(event.peer, event.id, elapsed())
+                add(CallAction.CreateOffer(event.id))
+            }
+            is CallEvent.Accept -> (state as? CallState.Incoming)?.takeIf { it.id == event.id }?.let { answer(it.peer, it.id, it.offer) }
+            is CallEvent.HangUp -> if ((state as? CallState.Call)?.id == event.id) finish(if (state is CallState.Incoming) EndReason.DECLINED else EndReason.HANGUP)
+            CallEvent.Dismiss -> if (state is CallState.Ended) state = CallState.Idle
+            is CallEvent.Signals -> {
+                // Erst alle Enden: Ein Anruf, der im selben Schwung wieder endet, darf nicht klingeln.
+                for ((from, signal) in event.signals) if (signal.kind == CallSignal.Kind.END) over.add(from, signal.id)
+                for (incoming in event.signals) receive(incoming, event.phoneBusy)
+            }
+            is CallEvent.OfferReady -> (state as? CallState.Calling)?.takeIf { it.id == event.id && !it.offered }?.let {
+                state = it.copy(offered = true)
+                send(it.peer, it.id, CallSignal.Kind.OFFER, event.sdp)
+            }
+            is CallEvent.AnswerReady -> (state as? CallState.Connecting)?.takeIf { it.id == event.id && !it.outgoing }?.let {
+                send(it.peer, it.id, CallSignal.Kind.ANSWER, event.sdp)
+            }
+            is CallEvent.AudioConnected -> when (val now = state) {
+                is CallState.Connecting -> if (now.id == event.id) state = CallState.Active(now.peer, now.id, now.outgoing, elapsed())
+                is CallState.Active -> if (now.id == event.id) state = now.copy(lostAt = null)
+                else -> Unit
+            }
+            is CallEvent.AudioLost -> (state as? CallState.Active)?.takeIf { it.id == event.id && it.lostAt == null }?.let {
+                state = it.copy(lostAt = elapsed())
+            }
+            is CallEvent.Failed -> if ((state as? CallState.Call)?.id == event.id) finish(EndReason.FAILED)
+            CallEvent.Tick -> checkTime()
+        }
+    }
+
+    private fun MutableList<CallAction>.receive(incoming: IncomingSignal, phoneBusy: Boolean) {
+        val (from, signal) = incoming
+        if (signal.kind == CallSignal.Kind.OFFER) return receiveOffer(from, signal, incoming.age, phoneBusy)
+        val now = state as? CallState.Call ?: return
+        if (now.peer != from || now.id != signal.id) return
+        when (signal.kind) {
+            CallSignal.Kind.RINGING -> if (now is CallState.Calling) state = now.copy(ringing = true)
+            CallSignal.Kind.ANSWER -> if (now is CallState.Calling) {
+                state = CallState.Connecting(now.peer, now.id, true, elapsed())
+                if (signal.sdp == null) finish(EndReason.FAILED) else add(CallAction.AcceptAnswer(now.id, signal.sdp))
+            }
+            CallSignal.Kind.END -> finish(
+                if (now is CallState.Incoming) EndReason.MISSED else signal.reason ?: EndReason.HANGUP, tell = false,
+            )
+            CallSignal.Kind.OFFER, CallSignal.Kind.UNKNOWN -> Unit
+        }
+    }
+
+    private fun MutableList<CallAction>.receiveOffer(from: String, signal: CallSignal, age: Long, phoneBusy: Boolean) {
+        if (signal.sdp == null || !seen.add(from, signal.id)) return
+        val missed = CallAction.Log(from, signal.id, false, EndReason.MISSED, null)
+        if (over.contains(from, signal.id) || age > MAX_AGE) {
+            add(missed)
+            return
+        }
+        val now = state
+        if (now is CallState.Calling && now.peer == from) {
+            // Beide rufen gleichzeitig an. Beide Handys kennen beide Kennungen und wählen dieselbe.
+            if (signal.id < now.id) {
+                add(CallAction.CloseAudio(now.id))
+                answer(from, signal.id, signal.sdp)
+            }
+            return
+        }
+        // Wer neu anruft, während sein voriger Anruf noch klingelt, dessen App wurde wohl beendet.
+        if (now is CallState.Incoming && now.peer == from) finish(EndReason.MISSED, tell = false)
+        val free = state is CallState.Idle || state is CallState.Ended
+        if (!free || phoneBusy) {
+            send(from, signal.id, CallSignal.Kind.END, reason = EndReason.BUSY)
+            add(missed)
+            return
+        }
+        state = CallState.Incoming(from, signal.id, elapsed(), signal.sdp)
+        send(from, signal.id, CallSignal.Kind.RINGING)
+    }
+
+    private fun MutableList<CallAction>.answer(peer: String, id: String, offer: String) {
+        state = CallState.Connecting(peer, id, false, elapsed())
+        add(CallAction.CreateAnswer(id, offer))
+    }
+
+    private fun MutableList<CallAction>.checkTime() {
+        val time = elapsed()
+        when (val now = state) {
+            is CallState.Calling -> if (time - now.since >= RING_TIME) finish(EndReason.MISSED)
+            // Das Ende kam nicht an. Der Anrufer hat längst aufgegeben und braucht keine Nachricht mehr.
+            is CallState.Incoming -> if (time - now.since >= RING_TIME) finish(EndReason.MISSED, tell = false)
+            is CallState.Connecting -> if (time - now.since >= CONNECT_TIME) finish(EndReason.FAILED)
+            is CallState.Active -> if (now.lostAt != null && time - now.lostAt >= LOST_TIME) finish(EndReason.FAILED)
+            is CallState.Ended, CallState.Idle -> Unit
+        }
+    }
+
+    /** Beendet, was gerade läuft. Mit [tell] erfährt es auch das Gegenüber. */
+    private fun MutableList<CallAction>.finish(reason: EndReason, tell: Boolean = true) {
+        val now = state as? CallState.Call ?: return
+        if (now is CallState.Ended) return
+        val seconds = (now as? CallState.Active)?.let { ((elapsed() - it.since) / 1000).toInt() }
+        if (now !is CallState.Incoming) add(CallAction.CloseAudio(now.id))
+        if (tell && (now !is CallState.Calling || now.offered)) send(now.peer, now.id, CallSignal.Kind.END, reason = reason)
+        add(CallAction.Log(now.peer, now.id, now.outgoing, reason, seconds))
+        state = if (now is CallState.Incoming) CallState.Idle else
+            CallState.Ended(now.peer, now.id, now.outgoing, reason, seconds, rang = now !is CallState.Calling || now.ringing)
+    }
+
+    private fun MutableList<CallAction>.send(
+        to: String, id: String, kind: CallSignal.Kind, sdp: String? = null, reason: EndReason? = null,
+    ) { add(CallAction.Send(to, CallSignal(id, kind, sdp = sdp, reason = reason))) }
+
+    /** Merkt sich nur die letzten Anrufe, damit niemand den Speicher füllen kann. */
+    private class Recent {
+        private val keys = LinkedHashSet<Pair<String, String>>()
+
+        fun contains(from: String, id: String) = (from to id) in keys
+
+        fun add(from: String, id: String): Boolean {
+            val new = keys.add(from to id)
+            if (keys.size > 200) keys.remove(keys.first())
+            return new
+        }
+    }
+
+    private companion object {
+        const val RING_TIME = 60_000L
+        const val CONNECT_TIME = 30_000L
+        const val LOST_TIME = 15_000L
+        const val MAX_AGE = 90_000L
+    }
+}

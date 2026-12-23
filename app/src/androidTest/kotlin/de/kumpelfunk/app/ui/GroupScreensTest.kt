@@ -72,7 +72,7 @@ class GroupScreensTest {
         show()
         compose.await("Wandern")
         compose.onNodeWithText("Wandern").performClick()
-        compose.waitUntil(WAIT) { compose.count("Kumpelfunk") == 0 }
+        compose.waitUntil(WAIT) { compose.count(APP_NAME) == 0 }
     }
 
     private fun openInfo() {

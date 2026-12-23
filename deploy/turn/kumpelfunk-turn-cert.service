@@ -1,0 +1,6 @@
+[Unit]
+Description=Zertifikat für den Vermittler übernehmen
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/kumpelfunk-turn-cert

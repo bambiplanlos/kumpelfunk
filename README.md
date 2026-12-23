@@ -20,6 +20,17 @@ ssh kumpelfunk kumpelfunk unlimited KENNUNG on # Dieses Konto lädt ohne Grenze 
 ssh kumpelfunk kumpelfunk revoke <name>    # Konto sperren, Name wird frei
 ```
 
+### Sprachanrufe
+
+Gespräche laufen über [coturn](https://github.com/coturn/coturn) auf demselben Rechner, die Vorlagen liegen in `deploy/turn`.
+`deploy.sh` richtet das nicht ein. Ohne `calls.conf` läuft der Server normal, nur Anrufe sind aus.
+
+1. coturn installieren, `turnserver.conf` nach `/etc/turnserver.conf`, darin `{{IP}}`, `{{IP6}}` und `{{GEHEIMNIS}}` ersetzen.
+   Das Geheimnis (mindestens 32 Zeichen) steht auch in `/etc/kumpelfunk/turn.secret`.
+2. `turn-cert.sh` und den Timer einrichten, die übernehmen das Zertifikat von Caddy.
+3. In der Firewall 3478 (UDP und TCP) und 5349 (TCP) öffnen. Der Bereich 49160–49559 bleibt zu.
+4. `calls.conf` nach `/etc/systemd/system/kumpelfunk.service.d/` und den Server neu starten.
+
 ## App
 
 ```bash
@@ -39,8 +50,9 @@ In `local.properties` stehen `kumpelfunk.firebase` (Pfad zu `google-services.jso
 
 ## Grenzen
 
-- Handy verloren heißt Chats verloren. Eine Sicherung gibt es noch nicht.
+- Handy verloren heißt Chats verloren, außer du hast vorher in der App eine Sicherungsdatei erstellt und kennst ihren Code.
 - Der Server sieht, wer wem wann schreibt, aber nicht den Inhalt. Er löscht das nach der Zustellung.
+- Anrufe laufen immer über den Vermittler. Er kennt während des Gesprächs beide IP-Adressen, aber nicht den Inhalt.
 - Google sieht, dass und wann ein Handy geweckt wird, aber weder Absender noch Text.
 - Nicht abgeholte Nachrichten, Bilder, Videos und Sprachnachrichten verfallen nach 30 Tagen.
 - Selbstlöschende Nachrichten verhindern keine Screenshots und wirken erst ab Version 1.2 auf beiden Seiten.

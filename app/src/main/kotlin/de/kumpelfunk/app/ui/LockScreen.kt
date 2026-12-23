@@ -57,11 +57,14 @@ fun AppGate(
     }
 
     val states = rememberSaveableStateHolder()
-    if (locked && enabled && deviceSecure) {
-        LockScreen { authenticate(lock::onUnlocked) }
-    } else {
-        // Beim Sperren gehen weder der offene Chat noch ein Entwurf verloren.
-        states.SaveableStateProvider("app") { KumpelfunkRoot(container, deviceSecure, openChat) }
+    Column {
+        CallBanner(container)
+        if (locked && enabled && deviceSecure) {
+            LockScreen { authenticate(lock::onUnlocked) }
+        } else {
+            // Beim Sperren gehen weder der offene Chat noch ein Entwurf verloren.
+            states.SaveableStateProvider("app") { KumpelfunkRoot(container, deviceSecure, openChat) }
+        }
     }
 }
 

@@ -4,6 +4,9 @@ import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import de.kumpelfunk.core.backup.BackupCode
+import de.kumpelfunk.core.call.CallSignal
+import de.kumpelfunk.core.call.EndReason
+import de.kumpelfunk.core.call.IncomingSignal
 import de.kumpelfunk.core.backup.BackupUnreadableException
 import de.kumpelfunk.core.backup.Backups
 import de.kumpelfunk.core.client.AttachmentUnavailableException
@@ -1495,6 +1498,7 @@ class EndToEndTest {
     @Test
     fun unlesbaresOderZuGrossesVideoWirdNichtGesendet() = e2e { scope ->
         val (anna) = people(scope, "anna", "bob")
+        eventually("Name verschickt") { anna.store.outbox().isEmpty() }
         assertFailsWith<UncleanVideoException> { anna.client.sendVideo("bob", ByteArray(100), 1, 1, 1, byteArrayOf(1)) }
         assertFailsWith<VideoTooLargeException> { anna.client.sendVideo("bob", ByteArray(29 * 1024 * 1024 + 1), 1, 1, 1, byteArrayOf(1)) }
         assertTrue(anna.store.messages("bob").isEmpty())
@@ -1967,6 +1971,93 @@ class EndToEndTest {
         anna.client.confirmNewKey("bob")
         eventually("da") { newBob.received("anna").size == 1 }
         assertContentEquals(byteArrayOf(4, 5), newBob.client.loadAttachment(newBob.received("anna").single()))
+    }
+
+    // --- Anrufe ---
+
+    private fun offer(id: String = "ruf") = CallSignal(id, CallSignal.Kind.OFFER, sdp = "ton")
+
+    private fun CoroutineScope.signals(device: Device): MutableList<List<IncomingSignal>> {
+        val seen = java.util.Collections.synchronizedList(mutableListOf<List<IncomingSignal>>())
+        launch(Dispatchers.Unconfined) { device.client.calls.collect { seen += it } }
+        return seen
+    }
+
+    @Test
+    fun anrufsignalKommtAnUndHinterlaesstNichts() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        anna.client.addContact("bob")
+        bob.client.addContact("anna")
+        val seen = scope.signals(bob)
+        assertTrue(anna.client.sendCall("bob", offer()))
+        eventually("klingelt") { seen.flatten() == listOf(IncomingSignal("anna", offer())) }
+        eventually("Server leer") { count("envelopes") == 0 }
+        eventually("Postausgang leer") { anna.store.outbox().isEmpty() }
+        assertEquals(emptyList(), bob.store.messages("anna") + bob.store.reactions("anna"))
+        assertEquals(emptyList(), anna.store.messages("bob") + anna.store.reactions("bob"))
+        assertEquals(emptyList(), anna.store.messages("!call") + anna.store.reactions("!call"))
+    }
+
+    @Test
+    fun wartendeSignaleKommenGemeinsamAn() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob")
+        anna.client.addContact("bob")
+        bob.client.addContact("anna")
+        val seen = scope.signals(bob)
+        val end = CallSignal("ruf", CallSignal.Kind.END, reason = EndReason.MISSED)
+        anna.client.sendCall("bob", offer())
+        anna.client.sendCall("bob", end)
+        eventually("liegt beim Server") { count("envelopes") >= 2 && anna.store.outbox().isEmpty() }
+        clock.advance(Duration.ofSeconds(95))
+        bob.start(scope)
+        eventually("da") { seen.isNotEmpty() }
+        // Wie lange es her ist, sagt der Server. Auf die Uhr des Anrufers kommt es nicht an.
+        assertEquals(listOf(listOf(IncomingSignal("anna", offer(), 95_000), IncomingSignal("anna", end, 95_000))), seen.toList())
+    }
+
+    @Test
+    fun nurKontakteKoennenAnrufen() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        anna.client.addContact("bob")
+        val seen = scope.signals(bob)
+        anna.client.sendCall("bob", offer("fremd"))
+        eventually("abgeholt") { count("envelopes") == 0 && anna.store.outbox().isEmpty() }
+        assertTrue(bob.store.contacts().none { it.username == "anna" && it.listed && !it.request })
+        anna.client.sendText("bob", "hallo")
+        eventually("Anfrage") { bob.store.contact("anna")?.request == true }
+        anna.client.sendCall("bob", offer("anfrage"))
+        eventually("abgeholt") { count("envelopes") == 0 && anna.store.outbox().isEmpty() }
+        bob.client.acceptRequest("anna")
+        anna.client.sendCall("bob", offer("kontakt"))
+        eventually("klingelt") { seen.flatten().isNotEmpty() }
+        assertEquals(listOf("kontakt"), seen.flatten().map { it.signal.id })
+        bob.client.setBlocked("anna", true)
+        anna.client.sendCall("bob", offer("blockiert"))
+        eventually("verschickt") { anna.store.outbox().isEmpty() }
+        delay(300)
+        assertEquals(listOf("kontakt"), seen.flatten().map { it.signal.id })
+        assertFalse(bob.client.sendCall("anna", offer("zurueck")))
+    }
+
+    @Test
+    fun geaenderterSchluesselVerhindertAnrufe() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        device("bob")
+        anna.client.addContact("bob")
+        eventually("Name verschickt") { anna.store.outbox().isEmpty() }
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
+        val newBob = device("bob").start(scope)
+        newBob.client.addContact("anna")
+        val seen = scope.signals(anna)
+        newBob.client.sendCall("anna", offer("neu"))
+        eventually("Schlüssel fällt auf") { anna.store.contact("bob")?.pendingIdentityKey != null }
+        eventually("abgeholt") { count("envelopes") == 0 }
+        assertEquals(emptyList(), seen.flatten())
+        assertFalse(anna.client.sendCall("bob", offer()))
+        assertEquals(emptyList(), anna.store.outbox())
     }
 
     @Test

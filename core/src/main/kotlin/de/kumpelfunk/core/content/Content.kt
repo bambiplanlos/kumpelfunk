@@ -1,5 +1,7 @@
 package de.kumpelfunk.core.content
 
+import de.kumpelfunk.core.call.CallSignal
+import de.kumpelfunk.core.call.EndReason
 import de.kumpelfunk.core.wire.Bytes
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -30,11 +32,13 @@ sealed interface Content {
      * [picture] macht daraus das Profilbild des Absenders. Versionen ohne Profilbild übergehen so eine
      * Reaktion ohne Ziel still, einen eigenen Inhaltstyp würden sie als unlesbare Nachricht anzeigen.
      * Ebenso nennt [name] den Namen des Absenders, und [invite] beweist, dass er eine Einladung des Empfängers hatte.
+     * [call] gehört zu einem Anruf.
      */
     @Serializable
     @SerialName("reaction")
     data class Reaction(
         val target: String, val emoji: String?, val picture: Picture? = null, val name: String? = null, val invite: String? = null,
+        val call: CallSignal? = null,
     ) : Content {
         override val expiresAfter: Int? get() = null
     }
@@ -150,6 +154,11 @@ sealed interface Content {
         override val expiresAfter: Int? get() = null
     }
 
+    /** Eintrag über einen Anruf. Entsteht nur auf dem Handy und wird nie verschickt. [seconds] nur nach einem Gespräch. */
+    @Serializable
+    @SerialName("callNotice")
+    data class CallNotice(val reason: EndReason, val seconds: Int? = null, override val expiresAfter: Int? = null) : Content
+
     /** Inhaltstyp aus einer neueren App-Version. */
     @Serializable
     @SerialName("unknown")
@@ -165,6 +174,8 @@ sealed interface Content {
         private val json = Json {
             classDiscriminator = "t"
             ignoreUnknownKeys = true
+            // Unbekannte Werte aus neueren Versionen werden zum Standardwert, statt alles unlesbar zu machen.
+            coerceInputValues = true
             serializersModule = SerializersModule {
                 polymorphic(Content::class) { defaultDeserializer { Unknown.serializer() } }
             }

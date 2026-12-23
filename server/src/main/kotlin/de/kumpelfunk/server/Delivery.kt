@@ -165,12 +165,15 @@ class Delivery(
 
     private fun envelopes(accountId: String, after: Long): List<Pair<Long, ServerFrame>> = db.tx {
         query(
-            "SELECT seq, id, from_user, from_account, type, body FROM envelopes " +
+            "SELECT seq, id, from_user, from_account, type, body, created_at FROM envelopes " +
                 "WHERE to_account = ? AND seq > ? ORDER BY seq LIMIT $BATCH",
             accountId, after,
         ) {
             it.getLong(1) to
-                ServerFrame.Deliver(it.getString(2), it.getString(3), it.getString(4), it.getInt(5), it.getBytes(6))
+                ServerFrame.Deliver(
+                    it.getString(2), it.getString(3), it.getString(4), it.getInt(5), it.getBytes(6),
+                    age = (clock.millis() - it.getLong(7)).coerceAtLeast(0),
+                )
         }
     }
 

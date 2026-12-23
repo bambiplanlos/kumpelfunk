@@ -39,8 +39,8 @@ android {
         applicationId = "de.kumpelfunk.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 21
-        versionName = "1.12"
+        versionCode = 22
+        versionName = "1.13"
         for (name in listOf("FIREBASE_PROJECT", "FIREBASE_SENDER", "FIREBASE_APP", "FIREBASE_KEY")) {
             buildConfigField("String", name, "\"${firebase[name].orEmpty()}\"")
         }
@@ -109,6 +109,8 @@ dependencies {
     implementation("androidx.media3:media3-common:1.8.0")
     implementation("androidx.exifinterface:exifinterface:1.3.7")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
+    implementation("androidx.core:core-telecom:1.1.0")
     implementation("com.google.firebase:firebase-messaging:24.1.1")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
     implementation("androidx.biometric:biometric:1.1.0")

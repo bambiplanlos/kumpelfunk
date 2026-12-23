@@ -12,6 +12,7 @@ import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.PushTokenRequest
 import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.RegisterResponse
+import de.kumpelfunk.core.wire.RelayResponse
 import de.kumpelfunk.core.wire.RestoreRequest
 import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.SessionRequest
@@ -96,6 +97,8 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
 
     override suspend fun createInvite(code: String): Long =
         json<InviteResponse>(HttpMethod.Post, "/v1/invites") { body(InviteRequest(code)) }.expiresAt
+
+    override suspend fun callRelay(): RelayResponse = json(HttpMethod.Post, "/v1/calls/credentials")
 
     override suspend fun setPushToken(token: String?) {
         if (token == null) call(HttpMethod.Delete, "/v1/push-token") { }

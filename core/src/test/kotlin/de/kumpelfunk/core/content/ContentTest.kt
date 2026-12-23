@@ -1,5 +1,7 @@
 package de.kumpelfunk.core.content
 
+import de.kumpelfunk.core.call.CallSignal
+import de.kumpelfunk.core.call.EndReason
 import org.junit.jupiter.api.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -55,6 +57,21 @@ class ContentTest {
         for (emoji in Content.REACTIONS + null) {
             assertEquals(Content.Reaction("abc", emoji), Content.decode(Content.Reaction("abc", emoji).encode()))
         }
+    }
+
+    @Test
+    fun anrufsignalUeberstehtHinUndZurueckOhneZiel() {
+        for (kind in CallSignal.Kind.entries) {
+            val sent = Content.Reaction("", null, call = CallSignal("ruf", kind, 7, "ton", EndReason.BUSY))
+            assertEquals(sent, Content.decode(sent.encode()))
+        }
+        // Bis 1.12 bleibt davon eine Reaktion ohne Ziel übrig, und die übergeht die App still.
+        val sent = Content.Reaction("", null, call = CallSignal("ruf", CallSignal.Kind.OFFER, 7)).encode().decodeToString()
+        // Arten und Gründe aus späteren Versionen machen die Nachricht nicht unlesbar.
+        val newer = sent.replace("OFFER", "VIDEO").replace("\"id\":\"ruf\"", "\"id\":\"ruf\",\"reason\":\"NEU\"")
+        assertEquals(CallSignal("ruf", CallSignal.Kind.UNKNOWN, 7), (Content.decode(newer.toByteArray()) as Content.Reaction).call)
+        val old = sent.replace("\"call\"", "\"unbekannt\"").toByteArray()
+        assertEquals(Content.Reaction("", null), Content.decode(old))
     }
 
     @Test

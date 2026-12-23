@@ -102,6 +102,10 @@ data class InviteRequest(val code: String)
 @Serializable
 data class InviteResponse(val expiresAt: Long)
 
+/** Befristeter Zugang zum Vermittler, über den der Ton eines Anrufs läuft. */
+@Serializable
+data class RelayResponse(val urls: List<String>, val username: String, val password: String, val expiresAt: Long)
+
 /** [until] nur bei [ErrorCodes.INVITE_LIMIT]: Zeitpunkt, ab dem es wieder geht. */
 @Serializable
 data class ErrorResponse(val code: String, val until: Long? = null)
@@ -148,6 +152,8 @@ sealed interface ServerFrame {
         val fromAccountId: String,
         val type: Int,
         val body: Bytes,
+        /** Millisekunden, die es beim Server lag. Damit braucht niemand eine richtig gestellte Uhr. */
+        val age: Long = 0,
     ) : ServerFrame
 
     @Serializable

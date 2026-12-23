@@ -6,6 +6,7 @@ import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.RegisterResponse
+import de.kumpelfunk.core.wire.RelayResponse
 import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.SignedKeysUpload
 
@@ -35,6 +36,9 @@ interface ServerApi {
 
     /** Macht [code] für eine Person gültig und liefert, bis wann. Wiederholen zählt nicht doppelt. */
     suspend fun createInvite(code: String): Long
+
+    /** Zugang für einen Anruf. 404 oder 503, wenn der Server keine Anrufe vermittelt. */
+    suspend fun callRelay(): RelayResponse
 
     /** Kennung zum Wecken dieses Handys, null zum Abmelden. */
     suspend fun setPushToken(token: String?)

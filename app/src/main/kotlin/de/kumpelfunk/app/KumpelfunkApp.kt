@@ -2,6 +2,7 @@ package de.kumpelfunk.app
 
 import android.app.Application
 import android.os.SystemClock
+import de.kumpelfunk.app.call.CallService
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.push.Push
 import de.kumpelfunk.app.security.AppLock
@@ -14,6 +15,7 @@ class KumpelfunkApp : Application() {
     val container: AppContainer by lazy {
         AppContainer(this, door = door).apply {
             startPush = { Push.start(this@KumpelfunkApp, ::onPushToken, ::onPushUnavailable) }
+            showCall = { CallService.start(this@KumpelfunkApp, it) }
             stopPush = { Push.stop(this@KumpelfunkApp) }
         }
     }

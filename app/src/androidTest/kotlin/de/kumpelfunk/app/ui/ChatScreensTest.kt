@@ -8,6 +8,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.ComposeTimeoutException
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -36,6 +38,7 @@ import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.currentReactions
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
@@ -409,6 +412,32 @@ class ChatScreensTest {
         allowed = true
         compose.onNodeWithText("Erneut versuchen").performClick()
         compose.waitUntil(WAIT) { compose.count("Dieses Handy lässt sich nicht wecken") == 0 }
+    }
+
+    @Test
+    fun hinweisVersperrtBeiSehrGrosserSchriftNichtDieChats() {
+        container.startPush = container::onPushUnavailable
+        for (i in 1..3) container.store.saveContact(Contact("chat$i"))
+        screen.show {
+            val density = LocalDensity.current
+            // So wenig Platz hat ein kleines Handy mit größter Schrift und Anzeige.
+            CompositionLocalProvider(LocalDensity provides Density(density.density * 1.2f, 2f)) {
+                KumpelfunkTheme(container.settings) { KumpelfunkRoot(container) }
+            }
+        }
+        compose.await("Dieses Handy lässt sich nicht wecken")
+        // Mit dem Finger: performScrollToIndex() und performScrollToNode() bewegen diese Liste nicht.
+        fun swipe(up: Boolean) = compose.onNodeWithTag("chatList").performTouchInput { if (up) swipeUp() else swipeDown() }
+        var swipes = 0
+        while (!(1..3).all { compose.onNodeWithText("chat$it").isDisplayed() }) {
+            assertTrue(swipes++ < 8, "Chats nicht erreichbar")
+            swipe(up = true)
+        }
+        while (!compose.onNodeWithText("Dieses Handy lässt sich nicht wecken").isDisplayed()) {
+            assertTrue(swipes++ < 16, "Hinweis nicht mehr erreichbar")
+            swipe(up = false)
+        }
+        compose.onNodeWithText("Dieses Handy lässt sich nicht wecken").assertIsDisplayed()
     }
 
     @Test
