@@ -42,6 +42,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import android.os.SystemClock
 import de.kumpelfunk.app.security.HiddenDoor
+import de.kumpelfunk.app.ui.clearSharedCodes
 
 /** Die Datei mit der Sicherung ließ sich nicht schreiben oder lesen. */
 class BackupFileException(cause: Throwable) : Exception("backup file", cause)
@@ -74,6 +75,9 @@ class AppContainer(
     /** Der gerade sichtbare Chat, für den keine Benachrichtigung nötig ist. */
     @Volatile var visibleChat: String? = null
 
+    /** Die eigene Einladung ist gerade zu sehen. Dann geht es ohne Mitteilung in den Chat. */
+    @Volatile var showsInvitation = false
+
     private val appContext = context.applicationContext
     private val pushUpload = Mutex()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
@@ -89,6 +93,7 @@ class AppContainer(
             }
         }
         scope.launch { client.requests.collect(notifier::showRequest) }
+        scope.launch { client.joined.collect { if (showsInvitation) notifier.clearRequest(it) else notifier.showJoined(it) } }
         scope.launch {
             client.connection.collect { if (it == ConnectionState.ONLINE) uploadPushToken() }
         }
@@ -239,6 +244,7 @@ class AppContainer(
         settings.setBackupReminder(false)
         settings.setBackupSnooze(0)
         wallpapers.clear()
+        clearSharedCodes(appContext)
         stopPush()
         FetchWorker.stopPolling(appContext)
         settings.pushToken = ""

@@ -80,6 +80,12 @@ class Notifier(
         if (allowed()) manager.notify(username, REQUEST_ID, base(null, null).setContentText(context.getString(R.string.request_notification)).build())
     }
 
+    /** Ersetzt eine Anfrage derselben Person, die vielleicht noch dasteht. */
+    @SuppressLint("MissingPermission")
+    fun showJoined(username: String) {
+        if (allowed()) manager.notify(username, REQUEST_ID, base(null, null).setContentText(context.getString(R.string.joined_notification)).build())
+    }
+
     fun clearRequest(username: String) = manager.cancel(username, REQUEST_ID)
 
     fun clearGeneric() = manager.cancel(null, MESSAGE_ID)

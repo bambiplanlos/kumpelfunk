@@ -62,7 +62,7 @@ class RegisterScreenTest {
     fun ungueltigeEinladung() {
         api.registerError = ApiRejected(403, "BAD_INVITE")
         submit("anna")
-        compose.await("Einladungscode ungültig oder abgelaufen.")
+        compose.await("Diese Einladung ist ungültig, abgelaufen oder schon benutzt.")
     }
 
     @Test

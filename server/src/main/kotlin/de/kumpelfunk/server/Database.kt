@@ -58,6 +58,11 @@ class Database(file: Path) : AutoCloseable {
                 identity_key BLOB NOT NULL, registration_id INTEGER NOT NULL,
                 signed_id INTEGER NOT NULL, signed_key BLOB NOT NULL, signed_signature BLOB NOT NULL,
                 kyber_id INTEGER NOT NULL, kyber_key BLOB NOT NULL, kyber_signature BLOB NOT NULL)""",
+            """CREATE TABLE IF NOT EXISTS invite_days (
+                username TEXT NOT NULL REFERENCES accounts(username) ON DELETE CASCADE, day INTEGER NOT NULL,
+                amount INTEGER NOT NULL, PRIMARY KEY (username, day)) WITHOUT ROWID""",
+            "CREATE TABLE IF NOT EXISTS free_inviters (username TEXT PRIMARY KEY REFERENCES accounts(username) ON DELETE CASCADE)",
+            "CREATE TABLE IF NOT EXISTS settings (name TEXT PRIMARY KEY, value TEXT NOT NULL)",
             """CREATE TABLE IF NOT EXISTS one_time_keys (
                 account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
                 id INTEGER NOT NULL, public_key BLOB NOT NULL, PRIMARY KEY (account_id, id))""",

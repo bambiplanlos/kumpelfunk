@@ -60,6 +60,7 @@ import de.kumpelfunk.core.backup.NotABackupException
 import de.kumpelfunk.app.video.InvalidVideoException
 import de.kumpelfunk.core.media.UncleanVideoException
 import de.kumpelfunk.core.client.VideoTooLargeException
+import de.kumpelfunk.core.client.NoInvitationException
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.WindowManager
@@ -86,8 +87,10 @@ fun errorText(error: Exception): Int = when (error) {
         ContactException.Reason.UNKNOWN_USER -> R.string.error_unknown_user
         ContactException.Reason.KEY_MISMATCH -> R.string.error_key_mismatch
     }
+    is NoInvitationException -> R.string.invite_not_invitation
     is ApiRejected -> when {
         error.code == ErrorCodes.NAME_TAKEN -> R.string.error_name_taken
+        error.code == ErrorCodes.INVITES_OFF -> R.string.invite_off
         error.code == ErrorCodes.BAD_INVITE -> R.string.error_bad_invite
         error.status == 429 -> R.string.error_too_many
         else -> R.string.error_generic

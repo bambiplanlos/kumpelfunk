@@ -99,6 +99,15 @@ class NotifierTest {
     }
 
     @Test
+    fun angenommeneEinladungErsetztDieAnfrageUndNenntKeinenNamen() {
+        notifier.showRequest("bob")
+        notifier.showJoined("bob")
+        Thread.sleep(500)
+        val text = everything(manager.activeNotifications.single { it.id == Notifier.REQUEST_ID }.notification)
+        assertTrue("Deine Einladung wurde angenommen" in text && "bob" !in text, text)
+    }
+
+    @Test
     fun versteckterChatVerraetNichts() {
         var hidden = false
         val named = Notifier(context, revealingLockScreen = { false }, hidden = { hidden }, detail = { detail })

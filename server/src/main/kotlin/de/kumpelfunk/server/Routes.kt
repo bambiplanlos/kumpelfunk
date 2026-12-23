@@ -6,6 +6,9 @@ import de.kumpelfunk.core.wire.ChallengeRequest
 import de.kumpelfunk.core.wire.ChallengeResponse
 import de.kumpelfunk.core.wire.ErrorCodes
 import de.kumpelfunk.core.wire.ErrorResponse
+import de.kumpelfunk.core.wire.InviteCode
+import de.kumpelfunk.core.wire.InviteRequest
+import de.kumpelfunk.core.wire.InviteResponse
 import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.PushTokenRequest
@@ -57,7 +60,7 @@ private const val MAX_ONE_TIME_KEYS = 100
 private const val MAX_PUSH_TOKEN = 4_096
 
 /** Antwort mit Fehlercode, die überall in einer Route geworfen werden kann. */
-class ApiException(val status: HttpStatusCode, val code: String = "") : Exception()
+class ApiException(val status: HttpStatusCode, val code: String = "", val until: Long? = null) : Exception()
 
 private fun badRequest(): Nothing = throw ApiException(HttpStatusCode.BadRequest, ErrorCodes.BAD_REQUEST)
 
@@ -70,6 +73,7 @@ class Services(
     names: NameHash,
 ) {
     val accounts = Accounts(db, clock, names)
+    val invites = Invites(db, clock)
     val auth = Auth(accounts, clock)
     val limiter = RateLimiter(clock)
     val blobs = Blobs(blobDir, db, clock, limits.blobBytesPerAccount)
@@ -142,7 +146,7 @@ fun Application.kumpelfunkModule(
         }
     }
     install(StatusPages) {
-        exception<ApiException> { call, e -> call.respondJson(e.status, ErrorResponse(e.code)) }
+        exception<ApiException> { call, e -> call.respondJson(e.status, ErrorResponse(e.code, e.until)) }
         // Ktor würde sonst den Pfad samt Benutzernamen protokollieren.
         exception<Throwable> { call, e ->
             if (e is CancellationException) throw e
@@ -194,6 +198,17 @@ fun Application.kumpelfunkModule(
             val token = services.auth.login(request.username, request.nonce, request.signature)
                 ?: throw ApiException(HttpStatusCode.Unauthorized)
             call.respondJson(HttpStatusCode.OK, SessionResponse(token))
+        }
+        post("/v1/invites") {
+            val session = services.session(call)
+            services.limit("invites:" + session.accountId, 10)
+            val code = call.receiveJson<InviteRequest>().code
+            if (!InviteCode.isValid(code)) badRequest()
+            when (val result = services.invites.create(session.username, code)) {
+                is Invited.Ok -> call.respondJson(HttpStatusCode.Created, InviteResponse(result.expiresAt))
+                is Invited.Limit -> throw ApiException(HttpStatusCode.TooManyRequests, ErrorCodes.INVITE_LIMIT, result.until)
+                Invited.Off -> throw ApiException(HttpStatusCode.Forbidden, ErrorCodes.INVITES_OFF)
+            }
         }
         get("/v1/keys/{username}") {
             val session = services.session(call)

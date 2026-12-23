@@ -11,6 +11,8 @@ import de.kumpelfunk.core.client.ConnectionState
 import de.kumpelfunk.core.client.ContactException
 import de.kumpelfunk.core.client.ImageTooLargeException
 import de.kumpelfunk.core.client.KumpelfunkClient
+import de.kumpelfunk.core.client.InviteLimitException
+import de.kumpelfunk.core.client.NoInvitationException
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.ContactCode
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
@@ -92,6 +94,8 @@ class EndToEndTest {
         override suspend fun deleteAccount() = if (offline) throw IOException("offline") else real.deleteAccount()
 
         var afterRegister: () -> Unit = {}
+        var afterInvite: () -> Unit = {}
+        override suspend fun createInvite(code: String) = real.createInvite(code).also { afterInvite() }
         var onBundle: (KeyBundle) -> KeyBundle = { it }
 
         override suspend fun register(request: RegisterRequest) = real.register(request).also { afterRegister() }
@@ -1139,6 +1143,136 @@ class EndToEndTest {
         eventually("bei Carl") { carl.store.contact(bob.id)!!.title == "Bobby" }
         assertFalse(carl.store.contact(bob.id)!!.listed)
         assertFailsWith<IllegalArgumentException> { bob.client.setDisplayName(" \u202E ") }
+    }
+
+    private suspend fun Device.card(fresh: Boolean = false) = client.invitation(fresh).let {
+        ContactCode.decode(
+            ContactCode.encodeInvitation(store.username()!!, store.identityKeyPair.publicKey.serialize(), "Anna", it.code, it.secret),
+        )!!
+    }
+
+    @Test
+    fun einladungVerbindetBeideOhneAnfrage() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val requests = mutableListOf<String>()
+        val joined = mutableListOf<String>()
+        scope.launch(Dispatchers.Default) { anna.client.requests.collect(requests::add) }
+        scope.launch(Dispatchers.Default) { anna.client.joined.collect(joined::add) }
+        val uwe = Device(this, "uwe")
+        uwe.client.signUp(anna.card(), "Uwe")
+        val id = uwe.store.username()!!
+        uwe.start(scope)
+        assertEquals("Anna" to true, uwe.store.contact("anna")!!.let { it.title to it.verified })
+        eventually("bei Anna") { anna.store.contact(id)?.let { it.listed && !it.request && it.title == "Uwe" } == true }
+        assertFalse(anna.store.contact(id)!!.verified)
+        eventually("gemeldet") { joined == listOf(id) }
+        uwe.client.sendText("anna", "Moin")
+        anna.client.sendText(id, "Willkommen")
+        eventually("hin und her") { anna.texts(id) == listOf<String?>("Moin") && uwe.texts("anna") == listOf<String?>("Willkommen") }
+        assertEquals(emptyList(), requests)
+    }
+
+    @Test
+    fun weitergegebeneEinladungGiltNurEinmal() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val card = anna.card()
+        val uwe = Device(this, "uwe")
+        uwe.client.signUp(card, "Uwe")
+        uwe.start(scope)
+        eventually("Uwe da") { anna.store.contact(uwe.store.username()!!)?.request == false }
+        val second = Device(this, "second")
+        assertEquals(ErrorCodes.BAD_INVITE, assertFailsWith<ApiRejected> { second.client.signUp(card, "Eva") }.code)
+        // Auch wer schon ein Konto hat, kommt mit dem benutzten Bild nur bis zur Anfrage.
+        val eva = device("eva").start(scope)
+        eva.client.addContact(card)
+        eventually("Anfrage") { anna.store.contact("eva")?.request == true }
+    }
+
+    @Test
+    fun werSchonEinKontoHatVerbrauchtDieEinladungNicht() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val bob = device("bob").start(scope)
+        val card = anna.card()
+        bob.client.addContact(card)
+        eventually("verbunden") { anna.store.contact("bob")?.let { it.listed && !it.request } == true }
+        Device(this, "uwe").client.signUp(card, "Uwe")
+    }
+
+    @Test
+    fun ohneNetzNachDerAnmeldungWirdDieVerbindungNachgeholt() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val uwe = Device(this, "uwe")
+        uwe.api.onBundle = { throw IOException("weg") }
+        uwe.client.signUp(anna.card(), "Uwe")
+        assertNull(uwe.store.contact("anna"))
+        uwe.api.onBundle = { it }
+        uwe.start(scope)
+        eventually("nachgeholt") { anna.store.contact(uwe.store.username()!!)?.request == false }
+        assertTrue(uwe.store.contact("anna")!!.verified)
+    }
+
+    @Test
+    fun verloreneAntwortBeimAnmeldenBehaeltDieEinladendePerson() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val card = anna.card()
+        val uwe = Device(this, "uwe")
+        uwe.api.afterRegister = { throw IOException("weg") }
+        assertFailsWith<IOException> { uwe.client.signUp(card, "Uwe") }
+        uwe.api.afterRegister = {}
+        uwe.client.signUp(card, "Uwe")
+        assertTrue(uwe.store.contact("anna")!!.verified)
+        assertEquals(2, count("accounts"))
+    }
+
+    @Test
+    fun einladungBleibtBisSieBenutztOderAbgelaufenIst() = e2e { scope ->
+        val anna = device("anna")
+        anna.api.afterInvite = { throw IOException("weg") }
+        assertFailsWith<IOException> { anna.client.invitation() }
+        anna.api.afterInvite = {}
+        val first = anna.client.invitation()
+        assertEquals(first.code, anna.client.invitation().code)
+        assertEquals(1, count("invites"))
+        assertTrue(anna.client.invitation(fresh = true).code != first.code)
+        val newest = anna.client.invitation().code
+        clock.advance(Duration.ofDays(8))
+        assertTrue(anna.client.invitation().code != newest)
+    }
+
+    @Test
+    fun gueltigeEinladungBleibtSichtbarWennEineNeueScheitert() = e2e { scope ->
+        val anna = device("anna")
+        val valid = anna.client.invitation().code
+        anna.api.afterInvite = { throw IOException("weg") }
+        assertFailsWith<IOException> { anna.client.invitation(fresh = true) }
+        anna.api.afterInvite = {}
+        assertEquals(valid, anna.client.invitation().code)
+        repeat(4) { anna.client.invitation(fresh = true) }
+        val last = anna.client.invitation().code
+        assertFailsWith<InviteLimitException> { anna.client.invitation(fresh = true) }
+        assertEquals(last, anna.client.invitation().code)
+        Invites(db, clock).setOpen(false)
+        assertFailsWith<ApiRejected> { anna.client.invitation(fresh = true) }
+        assertEquals(last, anna.client.invitation().code)
+    }
+
+    @Test
+    fun blockiertBleibtBlockiertAuchMitEinladung() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val card = anna.card()
+        anna.client.setBlocked("bob", true)
+        bob.client.addContact(card)
+        bob.client.sendText("anna", "Hallo?")
+        delay(500)
+        assertTrue(anna.store.contact("bob")!!.blocked)
+        assertTrue(anna.texts("bob").isEmpty())
+    }
+
+    @Test
+    fun normalerCodeIstKeineEinladung() = e2e { _ ->
+        val anna = device("anna")
+        val plain = ContactCode.decode(ContactCode.encode("anna", anna.store.identityKeyPair.publicKey.serialize(), "Anna"))!!
+        assertFailsWith<NoInvitationException> { Device(this, "uwe").client.signUp(plain, "Uwe") }
     }
 
     /** Bis Version 1.10 hat niemand vermerkt, wer den Namen schon kennt. */

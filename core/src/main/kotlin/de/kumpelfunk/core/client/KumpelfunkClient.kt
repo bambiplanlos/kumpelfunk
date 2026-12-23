@@ -59,12 +59,26 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import de.kumpelfunk.core.media.Mp4Cleaner
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.Serializable
+import de.kumpelfunk.core.wire.InviteCode
+import de.kumpelfunk.core.crypto.ContactCode
 
 enum class ConnectionState { OFFLINE, CONNECTING, ONLINE, ACCOUNT_REVOKED }
 
 class ContactException(val reason: Reason) : Exception(reason.name) {
     enum class Reason { INVALID_NAME, OWN_NAME, UNKNOWN_USER, KEY_MISMATCH }
 }
+
+/** Zu viele Einladungen. Ab [until] geht es wieder. */
+class InviteLimitException(val until: Long) : Exception("invite limit")
+
+/** Der gescannte Code ist ein Kontakt, lädt aber nicht ein. */
+class NoInvitationException : Exception("not an invitation")
+
+/** Eine Einladung für eine Person. Ohne [expiresAt] hat der Server sie noch nicht bestätigt. */
+@Serializable
+class Invitation(val code: String, val secret: String, val expiresAt: Long? = null)
 
 class ImageTooLargeException : Exception("image too large")
 
@@ -102,6 +116,14 @@ class KumpelfunkClient(
     /** Jemand Unbekanntes hat sich zum ersten Mal gemeldet. */
     val requests: SharedFlow<String> = requestEvents.asSharedFlow()
 
+    private val joinedEvents = MutableSharedFlow<String>(extraBufferCapacity = 64)
+
+    /** Jemand hat eine eigene Einladung benutzt und ist jetzt Kontakt. */
+    val joined: SharedFlow<String> = joinedEvents.asSharedFlow()
+
+    @Volatile private var justJoined: String? = null
+    private val inviting = Mutex()
+    private val greeting = Mutex()
     private val outboxWake = Channel<Unit>(Channel.CONFLATED)
     private val imageLoading = Mutex()
 
@@ -131,23 +153,49 @@ class KumpelfunkClient(
     private val occupied: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Legt ein Konto mit zufälliger Kennung an. [name] darf es beliebig oft geben. */
-    suspend fun signUp(inviteCode: String, name: String) {
+    suspend fun signUp(inviteCode: String, name: String) = signUp(inviteCode, name, null)
+
+    /** Wie oben, und die einladende Person ist danach Kontakt. Fehlt dafür gerade das Netz, holt [run] es nach. */
+    suspend fun signUp(invitation: ScannedCode, name: String) {
+        val invite = invitation.invite ?: throw NoInvitationException()
+        val inviter = ContactCode.encodeInvitation(
+            invitation.username, invitation.identityKey, invitation.name.orEmpty(), invite, invitation.secret!!,
+        )
+        signUp(invite, name, inviter)
+        greetInviter()
+    }
+
+    private suspend fun greetInviter() = greeting.withLock {
+        val code = store.inviter()?.let(ContactCode::decode) ?: return@withLock
+        try {
+            work { addContact(code) }
+        } catch (_: ContactException) {
+            // Das Konto gibt es nicht mehr, oder der Schlüssel passt nicht. Daran ändert Warten nichts.
+        } catch (_: ApiRejected) {
+            return@withLock
+        } catch (_: IOException) {
+            return@withLock
+        }
+        store.saveInviter(null)
+    }
+
+    private suspend fun signUp(inviteCode: String, name: String, inviter: String?) {
         val chosen = cleanNickname(name) ?: throw ContactException(ContactException.Reason.INVALID_NAME)
         // Nach einer verlorenen Antwort gehört die angefangene Kennung vielleicht schon zu diesem Konto.
         val pending = pendingUsername()
         try {
-            register(inviteCode, pending ?: Username.random(), chosen)
+            register(inviteCode, pending ?: Username.random(), chosen, inviter)
         } catch (e: ApiRejected) {
             // Bis Version 1.10 suchte man die Kennung selbst aus, und die kann vergeben sein.
             if (pending == null || e.code != ErrorCodes.NAME_TAKEN) throw e
-            register(inviteCode, Username.random(), chosen)
+            register(inviteCode, Username.random(), chosen, inviter)
         }
     }
 
     private fun pendingUsername() = store.pendingRegistration()
         ?.let { WireJson.decodeFromString(RegisterRequest.serializer(), it.decodeToString()).username }
 
-    suspend fun register(inviteCode: String, username: String, displayName: String? = null) {
+    suspend fun register(inviteCode: String, username: String, displayName: String? = null, inviter: String? = null) {
         check(store.username() == null) { "already registered" }
         val name = Username.normalize(username) ?: throw ContactException(ContactException.Reason.INVALID_NAME)
         // Ging nur die Antwort verloren, kennt der Server das Konto schon. Dann zählen dieselben Schlüssel.
@@ -167,6 +215,7 @@ class KumpelfunkClient(
             pendingRestore()?.let { startOver(it.username, name) }
             store.saveAccount(name, account)
             displayName?.let(store::saveDisplayName)
+            inviter?.let(store::saveInviter)
         }
     }
 
@@ -226,6 +275,41 @@ class KumpelfunkClient(
         }
     }
 
+    // --- Einladungen ---
+
+    /** Die offene Einladung oder eine neue, mit [fresh] immer eine neue. */
+    suspend fun invitation(fresh: Boolean = false): Invitation = inviting.withLock {
+        val open = store.transaction { openInvitations() }
+        if (!fresh) open.lastOrNull { it.expiresAt != null }?.let { return@withLock it }
+        // Ging nur die Antwort verloren, zählt derselbe Code beim Server nicht noch einmal.
+        val next = open.lastOrNull { it.expiresAt == null } ?: Invitation(InviteCode.create(), ContactCode.newSecret()).also {
+            store.transaction { saveInvitations(openInvitations() + it) }
+        }
+        val expires = try {
+            authorized { api.createInvite(next.code) }
+        } catch (e: ApiRejected) {
+            throw if (e.code == ErrorCodes.INVITE_LIMIT) InviteLimitException(e.until ?: clock.millis()) else e
+        }
+        Invitation(next.code, next.secret, expires).also { done ->
+            store.transaction { saveInvitations(openInvitations().filter { it.code != done.code } + done) }
+        }
+    }
+
+    private fun openInvitations(): List<Invitation> =
+        store.invitations()?.let { WireJson.decodeFromString(INVITATIONS, it.decodeToString()) }.orEmpty()
+            .filter { it.expiresAt == null || it.expiresAt > clock.millis() }
+
+    private fun saveInvitations(list: List<Invitation>) =
+        store.saveInvitations(WireJson.encodeToString(INVITATIONS, list).toByteArray())
+
+    /** true, wenn [secret] zu einer eigenen Einladung gehört. Danach gilt es nicht mehr. */
+    private fun redeem(secret: String?): Boolean {
+        val open = openInvitations()
+        val used = open.firstOrNull { it.expiresAt != null && it.secret == secret } ?: return false
+        saveInvitations(open - used)
+        return true
+    }
+
     // --- Kontakte ---
 
     /** Nur auf diesem Handy. null oder leer zeigt wieder den Benutzernamen. */
@@ -236,15 +320,17 @@ class KumpelfunkClient(
 
     /** Ein gescannter Code. Das Gegenüber erfährt davon und kann annehmen oder ablehnen. Hebt eine Blockierung auf. */
     suspend fun addContact(code: ScannedCode): Contact {
-        val contact = addContact(code.username, code.identityKey, code.name)
+        val contact = addContact(code.username, code.identityKey, code.name, code.secret)
         if (!contact.blocked) return contact
         setBlocked(code.username, false)
-        store.transaction { tellName(code.username) }
+        store.transaction { tellName(code.username, code.secret) }
         outboxWake.trySend(Unit)
         return store.contact(code.username)!!
     }
 
-    suspend fun addContact(username: String, scannedKey: ByteArray? = null, displayName: String? = null): Contact {
+    suspend fun addContact(
+        username: String, scannedKey: ByteArray? = null, displayName: String? = null, secret: String? = null,
+    ): Contact {
         val name = Username.normalize(username) ?: throw ContactException(ContactException.Reason.INVALID_NAME)
         if (name == store.username()) throw ContactException(ContactException.Reason.OWN_NAME)
         if (store.contact(name)?.identityKey == null) {
@@ -267,7 +353,7 @@ class KumpelfunkClient(
         val contact = store.transaction {
             val before = store.contact(name)!!
             store.saveContact(before.copy(listed = true, request = false, name = before.name ?: displayName?.let(::cleanNickname)))
-            tellName(name)
+            tellName(name, secret)
             store.contact(name)!!
         }
         outboxWake.trySend(Unit)
@@ -640,13 +726,16 @@ class KumpelfunkClient(
         outboxWake.trySend(Unit)
     }
 
-    /** Einmal je Kontakt, bis sich der Name ändert. Nur in einer Transaktion. */
-    private fun tellName(to: String) {
+    /**
+     * Einmal je Kontakt, bis sich der Name ändert. Nur in einer Transaktion. Mit dem [secret] einer Einladung
+     * nimmt das Gegenüber einen ohne Nachfrage an.
+     */
+    private fun tellName(to: String, secret: String? = null) {
         val name = store.displayName() ?: return
         val contact = store.contact(to) ?: return
-        if (contact.knowsName || contact.blocked) return
+        if (contact.knowsName && secret == null || contact.blocked) return
         store.saveContact(contact.copy(knowsName = true))
-        enqueueGroup(NAME, listOf(to), Content.Reaction("", null, name = name))
+        enqueueGroup(NAME, listOf(to), Content.Reaction("", null, name = name, invite = secret))
     }
 
     private fun receiveName(from: String, name: String?) {
@@ -936,6 +1025,7 @@ class KumpelfunkClient(
                     connectionState.value = ConnectionState.ONLINE
                     onOnline()
                     launch { renewKeys() }
+                    launch { greetInviter() }
                     launch {
                         while (true) {
                             if (work { flushOutbox() }) launch {
@@ -1019,6 +1109,11 @@ class KumpelfunkClient(
                             // Wird beim Ansehen erneut versucht.
                         }
                     }
+                }
+                justJoined?.let {
+                    justJoined = null
+                    joinedEvents.tryEmit(it)
+                    outboxWake.trySend(Unit)
                 }
                 if (!requested && isRequest(frame.from)) requestEvents.tryEmit(frame.from)
                 if (message != null) {
@@ -1123,6 +1218,11 @@ class KumpelfunkClient(
                 if (content is Content.Reaction && content.name != null) {
                     store.markSeen(frame.from, frame.id, clock.millis())
                     receiveName(frame.from, content.name)
+                    if (isRequest(frame.from) && redeem(content.invite)) {
+                        store.saveContact(store.contact(frame.from)!!.copy(request = false))
+                        tellName(frame.from)
+                        justJoined = frame.from
+                    }
                     return@transaction null
                 }
                 if (content is Content.Timer) {
@@ -1393,6 +1493,7 @@ class KumpelfunkClient(
         private const val PICTURE = CONTROL + "picture"
         private const val HELLO = CONTROL + "hello"
         private const val NAME = CONTROL + "name"
+        private val INVITATIONS = ListSerializer(Invitation.serializer())
 
         /** Muss mit Verschlüsselung und Kodierung in einen Umschlag von 64 KB passen. */
         const val MAX_PICTURE = 40 * 1024

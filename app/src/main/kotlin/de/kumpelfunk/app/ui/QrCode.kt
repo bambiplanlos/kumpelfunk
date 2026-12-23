@@ -96,10 +96,14 @@ fun readQr(bitmap: Bitmap): String? {
     return null
 }
 
+private fun codeFolder(context: Context) = File(context.cacheDir, "code")
+
+fun clearSharedCodes(context: Context) { codeFolder(context).deleteRecursively() }
+
 /** Öffnet die Auswahl von Teilen. Die Datei enthält nur den Code. */
-fun shareCode(context: Context, text: String) {
-    val folder = File(context.cacheDir, "code").apply { mkdirs() }
-    val file = File(folder, "Kumpelfunk-Code.png")
+fun shareCode(context: Context, text: String, fileName: String = "Kumpelfunk-Code.png") {
+    val folder = codeFolder(context).apply { mkdirs() }
+    val file = File(folder, fileName)
     file.outputStream().use { qrBitmap(text).compress(Bitmap.CompressFormat.PNG, 100, it) }
     val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
     val send = Intent(Intent.ACTION_SEND).setType("image/png").putExtra(Intent.EXTRA_STREAM, uri)

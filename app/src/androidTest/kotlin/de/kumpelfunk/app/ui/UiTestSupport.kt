@@ -73,6 +73,16 @@ class FakeServerApi : ServerApi {
         return keys.identityKey
     }
 
+    var inviteError: Exception? = null
+    val invites = java.util.concurrent.CopyOnWriteArrayList<String>()
+
+    override suspend fun createInvite(code: String): Long {
+        checkOnline()
+        inviteError?.let { throw it }
+        invites += code
+        return System.currentTimeMillis() + 7L * 24 * 60 * 60 * 1000
+    }
+
     private fun checkOnline() { if (offline) throw IOException("offline") }
 
     override suspend fun register(request: RegisterRequest): RegisterResponse {

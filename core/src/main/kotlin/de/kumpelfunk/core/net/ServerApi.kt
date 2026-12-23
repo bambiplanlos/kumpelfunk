@@ -10,7 +10,7 @@ import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.SignedKeysUpload
 
 /** Der Server hat geantwortet, aber abgelehnt. */
-class ApiRejected(val status: Int, val code: String) : Exception("server rejected request: $status")
+class ApiRejected(val status: Int, val code: String, val until: Long? = null) : Exception("server rejected request: $status")
 
 /** Alle Aufrufe werfen [ApiRejected] oder bei Netzproblemen [java.io.IOException]. */
 interface ServerApi {
@@ -32,6 +32,9 @@ interface ServerApi {
     /** Ein Blockierter erfährt davon nichts. */
     suspend fun setBlocked(username: String, blocked: Boolean)
     suspend fun deleteAccount()
+
+    /** Macht [code] für eine Person gültig und liefert, bis wann. Wiederholen zählt nicht doppelt. */
+    suspend fun createInvite(code: String): Long
 
     /** Kennung zum Wecken dieses Handys, null zum Abmelden. */
     suspend fun setPushToken(token: String?)

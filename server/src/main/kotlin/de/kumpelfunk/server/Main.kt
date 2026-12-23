@@ -10,6 +10,8 @@ private const val USAGE = """Aufruf:
   serve                      Server starten (nur lokal auf Port $PORT, nach außen über Caddy)
   invite [anzahl] [tage]     Einladungscode erzeugen, ohne Angaben für 1 Person und 7 Tage
                              (statt der Tage geht auch "dauer")
+  inviting all|operator      Einladen in der App: alle (5 in 7 Tagen) oder nur Konten ohne Grenze
+  unlimited <kennung> on|off Dieses Konto darf ohne Grenze einladen
   revoke <benutzername>      Konto sperren und löschen, der Name wird frei
   delete <benutzername>      Konto auf Wunsch per E-Mail löschen, der Name bleibt gesperrt
   free <benutzername>        Namen eines gelöschten Kontos wieder freigeben
@@ -30,6 +32,16 @@ fun main(args: Array<String>) {
             if (uses == null || (days != "dauer" && (days.toIntOrNull() ?: 0) <= 0)) usage()
             withAccounts(dir) { println(createInvite(uses, days.toIntOrNull())) }
         }
+        args.size == 2 && args[0] == "inviting" && args[1] in setOf("all", "operator") ->
+            Database(dir.resolve("kumpelfunk.db")).use {
+                Invites(it, Clock.systemUTC()).setOpen(args[1] == "all")
+                println(if (args[1] == "all") "Alle dürfen einladen." else "Nur Konten ohne Grenze dürfen einladen.")
+            }
+        args.size == 3 && args[0] == "unlimited" && args[2] in setOf("on", "off") ->
+            Database(dir.resolve("kumpelfunk.db")).use {
+                val found = Invites(it, Clock.systemUTC()).setUnlimited(args[1], args[2] == "on")
+                println(if (!found) "Konto nicht gefunden." else if (args[2] == "on") "Lädt ohne Grenze ein." else "Es gilt wieder die Grenze.")
+            }
         args.size == 2 && args[0] == "revoke" -> withAccounts(dir) {
             println(if (revoke(args[1])) "Konto gesperrt, der Name ist frei." else "Konto nicht gefunden.")
         }

@@ -8,6 +8,8 @@ mkdir -p "$dir"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 sqlite3 /var/lib/kumpelfunk/kumpelfunk.db ".backup '$tmp/kumpelfunk.db'"
+# Wer wann eingeladen hat, gehört nicht in die Kopien. Die Tabelle legt der Server beim Start wieder an.
+sqlite3 "$tmp/kumpelfunk.db" "DROP TABLE IF EXISTS invite_days; VACUUM;"
 gzip "$tmp/kumpelfunk.db"
 age -R /etc/kumpelfunk/backup.pub -o "$dir/$(date +%F).db.gz.age" "$tmp/kumpelfunk.db.gz"
 # Ohne diesen Schlüssel wären nach einem Schaden alle gesperrten Namen wieder frei.

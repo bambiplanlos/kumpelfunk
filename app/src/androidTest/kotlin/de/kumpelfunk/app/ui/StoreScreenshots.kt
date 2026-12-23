@@ -328,6 +328,26 @@ class StoreScreenshots {
     }
 
     @Test
+    fun einladung() {
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        compose.await("Neuer Chat")
+        compose.onNodeWithText("Neuer Chat").performClick()
+        compose.await("Jemanden einladen")
+        save("i1_hinzufuegen")
+        compose.onNodeWithText("Jemanden einladen").performClick()
+        compose.await("Einladung als Bild teilen")
+        save("i2_einladung")
+    }
+
+    @Test
+    fun anmeldung() {
+        val fresh = testContainer(FakeServerApi(), registeredAs = null)
+        screen.show { KumpelfunkTheme(fresh.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(fresh) } } }
+        compose.await("Einladung scannen")
+        save("i3_anmeldung")
+    }
+
+    @Test
     fun anfrage() {
         container.store.saveContact(de.kumpelfunk.core.store.Contact("fremd", name = "Uwe", request = true))
         screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
@@ -337,7 +357,7 @@ class StoreScreenshots {
 
     @Test
     fun kontaktHinzufuegen() {
-        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { AddContactScreen(container, {}, {}, {}) } } }
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { AddContactScreen(container, {}, {}, {}, {}) } } }
         compose.await("Code scannen")
         save("l2_hinzufuegen")
     }

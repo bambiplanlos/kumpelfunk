@@ -4,8 +4,8 @@
     <string name="back">Zurück</string>
 
     <string name="register_title">Willkommen bei Kumpelfunk</string>
-    <string name="register_intro">Du brauchst nur einen Einladungscode und einen Namen. Keine Telefonnummer, keine E-Mail.</string>
-    <string name="register_invite">Einladungscode</string>
+    <string name="register_intro">Du brauchst nur eine Einladung und einen Namen. Keine Telefonnummer, keine E-Mail.</string>
+    <string name="register_invite">Oder Einladungscode eintippen</string>
     <string name="register_name">Dein Name</string>
     <string name="register_name_hint">So sehen dich deine Kontakte. Andere dürfen genauso heißen.</string>
     <string name="register_advanced">Erweitert</string>
@@ -15,7 +15,7 @@
 
     <string name="error_offline">Keine Verbindung zum Server.</string>
     <string name="error_name_taken">Dieser Name ist schon vergeben.</string>
-    <string name="error_bad_invite">Einladungscode ungültig oder abgelaufen.</string>
+    <string name="error_bad_invite">Diese Einladung ist ungültig, abgelaufen oder schon benutzt.</string>
     <string name="error_too_many">Zu viele Versuche. Bitte warte eine Minute.</string>
     <string name="error_unknown_user">Dieses Konto gibt es nicht mehr.</string>
     <string name="error_own_name">Das bist du selbst.</string>
@@ -123,11 +123,29 @@
     <string name="own_code_hint">Dein Code zum Scannen für andere:</string>
     <string name="own_code_share">Meinen Code als Bild teilen</string>
     <string name="own_code_share_hint">Schick ihn nur Leuten, die dir schreiben dürfen. In dem Bild stehen dein Name und dein öffentlicher Schlüssel.</string>
+    <string name="invite_title">Jemanden einladen</string>
+    <string name="invite_row_hint">Für Leute, die noch kein Kumpelfunk haben</string>
+    <string name="invite_hint">Die andere Person installiert Kumpelfunk, scannt diesen Code beim Start und ist gleich mit dir verbunden.</string>
+    <string name="invite_code">Einladung</string>
+    <string name="invite_valid">Gilt für eine Person, bis %1$s.</string>
+    <string name="invite_share">Einladung als Bild teilen</string>
+    <string name="invite_share_hint">Schick das Bild nur an die Person, die du einlädst. Wer es zuerst benutzt, wird dein Kontakt. In dem Bild steht auch dein Name.</string>
+    <string name="invite_next">Neue Einladung für jemand anderen</string>
+    <string name="invite_retry">Noch einmal versuchen</string>
+    <string name="invite_limit">Du hast in den letzten 7 Tagen schon 5 Einladungen erstellt. Die nächste geht ab %1$s.</string>
+    <string name="invite_off">Neue Einladungen sind gerade abgeschaltet.</string>
+    <string name="invite_old_server">Der Server kann noch keine Einladungen. Bitte versuche es später noch einmal.</string>
+    <string name="invite_scan">Einladung scannen</string>
+    <string name="invite_picture">Bild mit Einladung öffnen</string>
+    <string name="invite_from">Einladung von %1$s</string>
+    <string name="invite_other">Andere Einladung nehmen</string>
+    <string name="invite_not_invitation">Das ist ein Kontakt-Code, keine Einladung. Lass dir eine Einladung schicken.</string>
     <string name="request_text">%1$s möchte dir schreiben</string>
     <string name="request_hint">Den Namen hat sich die Person selbst gegeben. Beim Ablehnen wird sie blockiert und erfährt nichts davon.</string>
     <string name="request_accept">Annehmen</string>
     <string name="request_report">Melden</string>
     <string name="request_notification">Neue Kontaktanfrage</string>
+    <string name="joined_notification">Deine Einladung wurde angenommen</string>
 
     <string name="verify_title">%1$s prüfen</string>
     <string name="verify_open">%1$s ist noch nicht geprüft.</string>
@@ -208,7 +226,7 @@
     <string name="delete_account_explain">Dein Konto, alle Chats, Bilder und Kontakte werden endgültig gelöscht. Schon zugestellte Nachrichten bleiben bei deinen Kontakten. Tippe zur Bestätigung deinen Namen ein: %1$s</string>
     <string name="reset_button">Neu anmelden</string>
     <string name="reset_question">Neu anmelden?</string>
-    <string name="reset_explain">Dafür werden alle Chats und Kontakte auf diesem Handy gelöscht. Du brauchst einen neuen Einladungscode.</string>
+    <string name="reset_explain">Dafür werden alle Chats und Kontakte auf diesem Handy gelöscht. Du brauchst eine neue Einladung.</string>
     <string name="reset_confirm">Löschen und neu anmelden</string>
 
     <string name="media_send">Foto oder Video senden</string>

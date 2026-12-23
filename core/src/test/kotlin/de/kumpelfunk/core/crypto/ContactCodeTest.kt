@@ -25,6 +25,20 @@ class ContactCodeTest {
     }
 
     @Test
+    fun einladungHinUndZurueck() {
+        val secret = ContactCode.newSecret()
+        val text = ContactCode.encodeInvitation("anna", key, "Änna: 1", "KUMPEL-0AB1-CD2E-FG3H", secret)
+        val code = ContactCode.decode(text)!!
+        assertEquals(listOf("anna", "Änna: 1", "KUMPEL-0AB1-CD2E-FG3H", secret), listOf(code.username, code.name, code.invite, code.secret))
+        assertContentEquals(key, code.identityKey)
+        for (bad in listOf(text.dropLast(1), "$text:x", text.replace("0AB1", "0AB"), text.substringBeforeLast(":"))) {
+            assertNull(ContactCode.decode(bad), bad)
+        }
+        val plain = ContactCode.decode(ContactCode.encode("anna", key, "Anna"))!!
+        assertEquals(null to null, plain.invite to plain.secret)
+    }
+
+    @Test
     fun codeBisVersion110GiltWeiter() {
         val encoded = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(key)
         val old = ContactCode.decode("kumpelfunk:1:anna:$encoded")!!

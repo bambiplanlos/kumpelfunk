@@ -374,12 +374,10 @@ private fun restoringName(container: AppContainer) = container.client.restoring(
 @Composable
 private fun NewAccount(container: AppContainer, before: String, task: TaskViewModel, state: TaskViewModel.State) {
     var invite by rememberSaveable { mutableStateOf("") }
+    var card by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf(before) }
     Text(stringResource(R.string.restore_gone, before))
-    OutlinedTextField(
-        invite, { invite = it }, Modifier.fillMaxWidth().testTag("invite"),
-        label = { Text(stringResource(R.string.register_invite)) }, singleLine = true, keyboardOptions = plainInput,
-    )
+    InvitationInput(card, { card = it }, invite, { invite = it }, enabled = !state.busy)
     OutlinedTextField(
         name, { name = it.take(MAX_NICKNAME) }, Modifier.fillMaxWidth().testTag("name"),
         label = { Text(stringResource(R.string.register_name)) }, singleLine = true,
@@ -387,7 +385,7 @@ private fun NewAccount(container: AppContainer, before: String, task: TaskViewMo
         keyboardOptions = KeyboardOptions(KeyboardCapitalization.Words, autoCorrectEnabled = false),
     )
     Button(
-        { task.start { container.client.signUp(invite, name); "done" } }, Modifier.fillMaxWidth(),
-        enabled = invite.isNotBlank() && cleanNickname(name) != null && !state.busy,
+        { task.start { signUp(container, card, invite, name); "done" } }, Modifier.fillMaxWidth(),
+        enabled = (card.isNotEmpty() || invite.isNotBlank()) && cleanNickname(name) != null && !state.busy,
     ) { Text(stringResource(R.string.register_submit)) }
 }

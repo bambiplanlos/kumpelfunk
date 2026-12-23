@@ -15,6 +15,8 @@ Dort liegen die Daten in `/var/lib/kumpelfunk` und die Dienstkonto-Datei von Fir
 
 ```bash
 ssh kumpelfunk kumpelfunk invite 15 30     # Einladungscode für 15 Personen, 30 Tage
+ssh kumpelfunk kumpelfunk inviting operator # Einladen in der App nur noch für Konten ohne Grenze, "all" wieder für alle. Verteilte Codes gelten weiter, auch die gesperrter Konten
+ssh kumpelfunk kumpelfunk unlimited KENNUNG on # Dieses Konto lädt ohne Grenze ein
 ssh kumpelfunk kumpelfunk revoke <name>    # Konto sperren, Name wird frei
 ```
 

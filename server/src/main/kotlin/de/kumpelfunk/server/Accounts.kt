@@ -1,5 +1,6 @@
 package de.kumpelfunk.server
 
+import de.kumpelfunk.core.wire.InviteCode
 import de.kumpelfunk.core.wire.KeyBundle
 import de.kumpelfunk.core.wire.OneTimeKey
 import de.kumpelfunk.core.wire.RegisterRequest

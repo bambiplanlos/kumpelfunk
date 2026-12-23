@@ -4,6 +4,8 @@ import de.kumpelfunk.core.wire.ChallengeRequest
 import de.kumpelfunk.core.wire.ChallengeResponse
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.ErrorResponse
+import de.kumpelfunk.core.wire.InviteRequest
+import de.kumpelfunk.core.wire.InviteResponse
 import de.kumpelfunk.core.wire.KeyBundle
 import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.OneTimeKey
@@ -92,6 +94,9 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
 
     override suspend fun deleteAccount() = call(HttpMethod.Delete, "/v1/account") { }
 
+    override suspend fun createInvite(code: String): Long =
+        json<InviteResponse>(HttpMethod.Post, "/v1/invites") { body(InviteRequest(code)) }.expiresAt
+
     override suspend fun setPushToken(token: String?) {
         if (token == null) call(HttpMethod.Delete, "/v1/push-token") { }
         else call(HttpMethod.Put, "/v1/push-token", { body(PushTokenRequest(token)) }) { }
@@ -131,12 +136,12 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
             configure()
         }
         if (!response.status.isSuccess()) {
-            val code = try {
-                WireJson.decodeFromString(ErrorResponse.serializer(), response.bodyAsText()).code
+            val error = try {
+                WireJson.decodeFromString(ErrorResponse.serializer(), response.bodyAsText())
             } catch (_: IllegalArgumentException) {
-                ""
+                ErrorResponse("")
             }
-            throw ApiRejected(response.status.value, code)
+            throw ApiRejected(response.status.value, error.code, error.until)
         }
         read(response)
     }

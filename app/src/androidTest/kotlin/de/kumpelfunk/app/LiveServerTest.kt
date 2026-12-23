@@ -26,6 +26,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import de.kumpelfunk.core.crypto.ContactCode
 import org.junit.runner.RunWith
 
 /**
@@ -42,6 +43,30 @@ class LiveServerTest {
 
     private suspend fun eventually(condition: () -> Boolean) =
         withTimeout(20_000) { while (!condition()) delay(50) }
+
+    @Test
+    fun einladungAusDerAppVerbindetBeide(): Unit = runBlocking {
+        assumeTrue(invite != null)
+        val anna = "anna_" + Random.nextInt(100_000, 999_999)
+        val a = container(anna)
+        val b = container("neu_" + Random.nextInt(100_000, 999_999))
+        try {
+            a.client.register(invite!!, anna)
+            a.connect()
+            val open = a.client.invitation()
+            val card = ContactCode.encodeInvitation(anna, a.store.identityKeyPair.publicKey.serialize(), "Anna", open.code, open.secret)
+            b.client.signUp(ContactCode.decode(card)!!, "Uwe")
+            b.connect()
+            val uwe = b.store.username()!!
+            eventually { a.store.contact(uwe)?.let { it.listed && !it.request && it.name == "Uwe" } == true }
+            assertEquals(true, b.store.contact(anna)!!.verified)
+            b.client.sendText(anna, "Bin da")
+            eventually { a.store.messages(uwe).any { (it.content as? Content.Text)?.text == "Bin da" } }
+        } finally {
+            a.disconnect()
+            b.disconnect()
+        }
+    }
 
     @Test
     fun zweiKontenTauschenTextBildUndSprache(): Unit = runBlocking {

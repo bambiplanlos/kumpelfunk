@@ -29,11 +29,13 @@ sealed interface Content {
      * Reaktion auf die Nachricht [target]. null nimmt sie zurück. Erscheint nie als eigene Nachricht.
      * [picture] macht daraus das Profilbild des Absenders. Versionen ohne Profilbild übergehen so eine
      * Reaktion ohne Ziel still, einen eigenen Inhaltstyp würden sie als unlesbare Nachricht anzeigen.
-     * Ebenso nennt [name] den Namen des Absenders.
+     * Ebenso nennt [name] den Namen des Absenders, und [invite] beweist, dass er eine Einladung des Empfängers hatte.
      */
     @Serializable
     @SerialName("reaction")
-    data class Reaction(val target: String, val emoji: String?, val picture: Picture? = null, val name: String? = null) : Content {
+    data class Reaction(
+        val target: String, val emoji: String?, val picture: Picture? = null, val name: String? = null, val invite: String? = null,
+    ) : Content {
         override val expiresAfter: Int? get() = null
     }
 

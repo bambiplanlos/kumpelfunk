@@ -36,6 +36,8 @@ object ErrorCodes {
     const val UNKNOWN_USER = "UNKNOWN_USER"
     const val ACCOUNT_CHANGED = "ACCOUNT_CHANGED"
     const val TOO_LARGE = "TOO_LARGE"
+    const val INVITE_LIMIT = "INVITE_LIMIT"
+    const val INVITES_OFF = "INVITES_OFF"
 
     /** Gerade zu viel los, später erneut versuchen. */
     const val BUSY = "BUSY"
@@ -95,7 +97,14 @@ class KeyBundle(
 class PushTokenRequest(val token: String)
 
 @Serializable
-data class ErrorResponse(val code: String)
+data class InviteRequest(val code: String)
+
+@Serializable
+data class InviteResponse(val expiresAt: Long)
+
+/** [until] nur bei [ErrorCodes.INVITE_LIMIT]: Zeitpunkt, ab dem es wieder geht. */
+@Serializable
+data class ErrorResponse(val code: String, val until: Long? = null)
 
 @Serializable
 sealed interface ClientFrame {

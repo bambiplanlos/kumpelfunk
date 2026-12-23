@@ -43,6 +43,7 @@ fun RegisterScreen(container: AppContainer, onRestore: () -> Unit, onDone: () ->
     val task = viewModel<TaskViewModel>(key = "register")
     val state by task.state.collectAsStateWithLifecycle()
     var invite by rememberSaveable { mutableStateOf("") }
+    var card by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }
     var server by rememberSaveable { mutableStateOf(container.settings.serverUrl) }
     var advanced by rememberSaveable { mutableStateOf(server.isEmpty()) }
@@ -53,7 +54,7 @@ fun RegisterScreen(container: AppContainer, onRestore: () -> Unit, onDone: () ->
         }
     }
 
-    val ready = invite.isNotBlank() && cleanNickname(name) != null &&
+    val ready = (card.isNotEmpty() || invite.isNotBlank()) && cleanNickname(name) != null &&
         (server == BuildConfig.DEFAULT_SERVER || server.trim().startsWith("https://"))
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(24.dp),
@@ -61,10 +62,7 @@ fun RegisterScreen(container: AppContainer, onRestore: () -> Unit, onDone: () ->
     ) {
         Text(stringResource(R.string.register_title), style = MaterialTheme.typography.headlineMedium)
         Text(stringResource(R.string.register_intro))
-        OutlinedTextField(
-            invite, { invite = it }, Modifier.fillMaxWidth().testTag("invite"),
-            label = { Text(stringResource(R.string.register_invite)) }, singleLine = true, keyboardOptions = plainInput,
-        )
+        InvitationInput(card, { card = it }, invite, { invite = it }, enabled = !state.busy)
         OutlinedTextField(
             name, { name = it.take(MAX_NICKNAME) }, Modifier.fillMaxWidth().testTag("name"),
             label = { Text(stringResource(R.string.register_name)) }, singleLine = true,
@@ -87,7 +85,7 @@ fun RegisterScreen(container: AppContainer, onRestore: () -> Unit, onDone: () ->
             onClick = {
                 task.start {
                     container.settings.serverUrl = server
-                    container.client.signUp(invite, name)
+                    signUp(container, card, invite, name)
                     "ok"
                 }
             },

@@ -29,6 +29,7 @@ private const val CONTACT = "contact/"
 const val CHATS = "chats"
 const val CONTACTS = "contacts"
 private const val ADD = "add"
+private const val INVITE = "invite"
 const val SETTINGS = "settings"
 private const val CHAT = "chat/"
 private const val VERIFY = "verify/"
@@ -104,7 +105,7 @@ fun KumpelfunkRoot(
             current.startsWith(VERIFY) -> CHAT + current.removePrefix(VERIFY)
             current.startsWith(CONTACT) -> CHAT + current.removePrefix(CONTACT)
             current.startsWith(ADD_MEMBERS) -> "$CONTACT#" + current.removePrefix(ADD_MEMBERS)
-            current == NEW_GROUP -> ADD
+            current == NEW_GROUP || current == INVITE -> ADD
             current in setOf(WALLPAPER, WALLPAPER + Wallpapers.APP, BACKUP) -> SETTINGS
             current.startsWith(WALLPAPER) -> CONTACT + current.removePrefix(WALLPAPER)
             current.startsWith(CHAT) && inside && chat in hidden.orEmpty() -> HIDDEN
@@ -144,7 +145,10 @@ fun KumpelfunkRoot(
                 onAppWallpaper = { route = WALLPAPER + Wallpapers.APP }, onBackup = { route = BACKUP },
             )
             current.startsWith(WALLPAPER) -> WallpaperScreen(container, current.removePrefix(WALLPAPER).ifEmpty { null }, onDone = back)
-            current == ADD -> AddContactScreen(container, onBack = back, onAdded = { route = CHAT + it }, onGroup = { route = NEW_GROUP })
+            current == ADD -> AddContactScreen(
+                container, onBack = back, onAdded = { route = CHAT + it }, onGroup = { route = NEW_GROUP }, onInvite = { route = INVITE },
+            )
+            current == INVITE -> InviteScreen(container, onBack = back, onJoined = { route = CHAT + it })
             current == NEW_GROUP -> PickMembersScreen(container, null, onBack = back, onDone = { route = CHAT + it })
             current.startsWith(ADD_MEMBERS) -> PickMembersScreen(
                 container, current.removePrefix(ADD_MEMBERS), onBack = back, onDone = { route = CONTACT + it },

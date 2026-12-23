@@ -25,7 +25,7 @@ fun signalAddress(username: String) = SignalProtocolAddress(username, 1)
  * die Regeln für Signal-Schlüssel stehen einmalig hier.
  */
 abstract class KumpelfunkStore : SignalProtocolStore {
-    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName" }
+    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INVITATIONS = "invitations"; const val INVITER = "inviter" }
 
     protected enum class Kind { LOCAL, SESSION, PRE_KEY, SIGNED_PRE_KEY, KYBER_PRE_KEY, USED_BASE_KEY }
 
@@ -123,6 +123,15 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     /** Eingelesene Sicherung, deren Konto der Server noch nicht bestätigt hat. */
     internal fun pendingRestore(): ByteArray? = get(Kind.LOCAL, RESTORE)
     internal fun savePendingRestore(restore: ByteArray) = put(Kind.LOCAL, RESTORE, restore)
+
+    /** Eigene offene Einladungen. */
+    internal fun invitations(): ByteArray? = get(Kind.LOCAL, INVITATIONS)
+    internal fun saveInvitations(list: ByteArray) = put(Kind.LOCAL, INVITATIONS, list)
+
+    /** Einladung, mit der dieses Konto entstand, bis die Verbindung zur einladenden Person steht. */
+    internal fun inviter(): String? = get(Kind.LOCAL, INVITER)?.decodeToString()
+    internal fun saveInviter(code: String?) =
+        if (code == null) remove(Kind.LOCAL, INVITER) else put(Kind.LOCAL, INVITER, code.toByteArray())
 
     internal fun lastKeyId(): Int = get(Kind.LOCAL, "nextKeyId")?.decodeToString()?.toInt() ?: 0
     internal fun skipKeyIds(last: Int) = put(Kind.LOCAL, "nextKeyId", last.toString().toByteArray())

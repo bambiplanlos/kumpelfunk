@@ -12,6 +12,7 @@ fun cleanup(db: Database, now: Instant) {
         update("DELETE FROM receipts WHERE created_at <= ?", limit)
         expireEnvelopes("created_at <= ?", limit, now.toEpochMilli())
         update("DELETE FROM invites WHERE expires_at <= ?", now.toEpochMilli())
+        update("DELETE FROM invite_days WHERE day <= ?", now.minus(INVITE_PERIOD).toEpochMilli())
     }
 }
 
