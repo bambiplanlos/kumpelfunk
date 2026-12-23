@@ -61,6 +61,7 @@ class FakeServerApi : ServerApi {
     val pushTokens = java.util.concurrent.CopyOnWriteArrayList<String?>()
     val blobs = mutableMapOf<String, ByteArray>()
     val registered = mutableListOf<String>()
+    val taken = mutableSetOf<String>()
     private val bundles = mutableMapOf<String, KeyBundle>()
 
     /** Legt einen Benutzer an und gibt seinen Schlüssel zurück. */
@@ -77,6 +78,7 @@ class FakeServerApi : ServerApi {
     override suspend fun register(request: RegisterRequest): RegisterResponse {
         checkOnline()
         registerError?.let { throw it }
+        if (request.username in taken) throw ApiRejected(409, "NAME_TAKEN")
         registered += request.username
         return RegisterResponse("acc-own")
     }

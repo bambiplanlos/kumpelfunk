@@ -336,7 +336,7 @@ fun RestoreScreen(container: AppContainer, onBack: () -> Unit, onDone: () -> Uni
         } else if (draft.gone) NewAccount(container, account, task, state) else Text(stringResource(R.string.restore_half, account))
 
         if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+        state.error?.takeIf { it != R.string.error_name_taken }?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         if (account == null) {
             Button(
                 {
@@ -370,6 +370,7 @@ fun RestoreScreen(container: AppContainer, onBack: () -> Unit, onDone: () -> Uni
 private fun NewAccount(container: AppContainer, before: String, task: TaskViewModel, state: TaskViewModel.State) {
     var invite by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
+    var asked by rememberSaveable { mutableStateOf("") }
     Text(stringResource(R.string.restore_gone, before))
     OutlinedTextField(
         invite, { invite = it }, Modifier.fillMaxWidth().testTag("invite"),
@@ -381,8 +382,9 @@ private fun NewAccount(container: AppContainer, before: String, task: TaskViewMo
         supportingText = { Text(stringResource(R.string.register_username_hint)) },
         isError = username.length >= 3 && Username.normalize(username) == null, keyboardOptions = plainInput,
     )
+    if (state.error == R.string.error_name_taken) NameTaken(asked) { username = it; task.reset() }
     Button(
-        { task.start { container.client.register(invite, username); "done" } }, Modifier.fillMaxWidth(),
+        { asked = username; task.start { container.client.register(invite, username); "done" } }, Modifier.fillMaxWidth(),
         enabled = invite.isNotBlank() && Username.normalize(username) != null && !state.busy,
     ) { Text(stringResource(R.string.register_submit)) }
 }

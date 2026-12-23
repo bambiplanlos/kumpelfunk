@@ -81,6 +81,7 @@ fun AddContactScreen(container: AppContainer, onBack: () -> Unit, onAdded: (Stri
             OutlinedTextField(
                 name, { name = it }, Modifier.fillMaxWidth().testTag("contact"),
                 label = { Text(stringResource(R.string.register_username)) }, singleLine = true,
+                supportingText = { Text(stringResource(R.string.add_name_hint)) },
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false),
             )
             (scanError ?: state.error)?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }

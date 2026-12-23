@@ -34,6 +34,9 @@ import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.core.wire.Username
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.material3.SuggestionChip
 
 internal val plainInput = KeyboardOptions(KeyboardCapitalization.None, autoCorrectEnabled = false)
 
@@ -43,6 +46,7 @@ fun RegisterScreen(container: AppContainer, onRestore: () -> Unit, onDone: () ->
     val state by task.state.collectAsStateWithLifecycle()
     var invite by rememberSaveable { mutableStateOf("") }
     var username by rememberSaveable { mutableStateOf("") }
+    var asked by rememberSaveable { mutableStateOf("") }
     var server by rememberSaveable { mutableStateOf(container.settings.serverUrl) }
     var advanced by rememberSaveable { mutableStateOf(server.isEmpty()) }
     LaunchedEffect(state.result) {
@@ -70,6 +74,7 @@ fun RegisterScreen(container: AppContainer, onRestore: () -> Unit, onDone: () ->
             supportingText = { Text(stringResource(R.string.register_username_hint)) },
             isError = username.length >= 3 && Username.normalize(username) == null, keyboardOptions = plainInput,
         )
+        if (state.error == R.string.error_name_taken) NameTaken(asked) { username = it; task.reset() }
         if (!BuildConfig.DEBUG) {
             // In der Store-Version steht der Server fest.
         } else if (advanced) {
@@ -81,9 +86,10 @@ fun RegisterScreen(container: AppContainer, onRestore: () -> Unit, onDone: () ->
         } else {
             TextButton({ advanced = true }) { Text(stringResource(R.string.register_advanced)) }
         }
-        state.error?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
+        state.error?.takeIf { it != R.string.error_name_taken }?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
         Button(
             onClick = {
+                asked = username
                 task.start {
                     container.settings.serverUrl = server
                     container.client.register(invite, username)
@@ -98,5 +104,23 @@ fun RegisterScreen(container: AppContainer, onRestore: () -> Unit, onDone: () ->
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
         )
         OutlinedButton(onRestore, Modifier.fillMaxWidth(), enabled = !state.busy) { Text(stringResource(R.string.restore)) }
+    }
+}
+
+/** Schlägt freie Namen vor, wenn es den gewünschten schon gibt. */
+@Composable
+@OptIn(ExperimentalLayoutApi::class)
+internal fun NameTaken(asked: String, onPick: (String) -> Unit) {
+    val name = Username.normalize(asked) ?: return
+    val names = rememberSaveable(name) { Username.suggestions(name) }
+    Column(Modifier.fillMaxWidth()) {
+        Text(stringResource(R.string.name_taken, name), color = MaterialTheme.colorScheme.error)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            for (suggestion in names) SuggestionChip({ onPick(suggestion) }, { Text(suggestion) }, Modifier.testTag("suggestion"))
+        }
+        Text(
+            stringResource(R.string.name_taken_own),
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall,
+        )
     }
 }

@@ -13,6 +13,9 @@ import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import kotlin.test.assertEquals
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onAllNodesWithTag
+import kotlin.test.assertTrue
 
 // Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
@@ -44,9 +47,16 @@ class RegisterScreenTest {
 
     @Test
     fun vergebenerName() {
-        api.registerError = ApiRejected(409, "NAME_TAKEN")
-        submit("anna")
-        compose.await("Dieser Name ist schon vergeben.")
+        api.taken += "anna"
+        submit("Anna")
+        compose.await("„anna“ ist schon vergeben. Wie wäre es mit:")
+        val names = compose.onAllNodesWithTag("suggestion")
+        names.assertCountEquals(3)
+        names[1].press()
+        compose.waitUntil(WAIT) { compose.count("„anna“ ist schon vergeben. Wie wäre es mit:") == 0 }
+        compose.onNodeWithText("Loslegen").press()
+        compose.await("Noch keine Chats")
+        assertTrue(Regex("anna_[0-9]{3}").matches(api.registered.single()))
     }
 
     @Test

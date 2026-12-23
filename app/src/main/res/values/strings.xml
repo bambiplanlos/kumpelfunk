@@ -15,6 +15,8 @@
 
     <string name="error_offline">Keine Verbindung zum Server.</string>
     <string name="error_name_taken">Dieser Name ist schon vergeben.</string>
+    <string name="name_taken">„%1$s“ ist schon vergeben. Wie wäre es mit:</string>
+    <string name="name_taken_own">Oder häng etwas Eigenes an, zum Beispiel deinen Ort.</string>
     <string name="error_bad_invite">Einladungscode ungültig oder abgelaufen.</string>
     <string name="error_too_many">Zu viele Versuche. Bitte warte eine Minute.</string>
     <string name="error_unknown_user">Diesen Benutzer gibt es nicht.</string>
@@ -111,6 +113,7 @@
 
     <string name="add_title">Kontakt hinzufügen</string>
     <string name="error_key_mismatch">Achtung: Der Schlüssel passt nicht zu diesem Namen.</string>
+    <string name="add_name_hint">Viele Namen ähneln sich. Am sichersten findest du die richtige Person, wenn du ihren Code scannst.</string>
     <string name="scan_code">Code scannen</string>
     <string name="scan_no_camera">Kumpelfunk darf die Kamera nicht benutzen. Du kannst den Namen eintippen.</string>
     <string name="scan_not_kumpelfunk">Das ist kein Kumpelfunk-Code.</string>

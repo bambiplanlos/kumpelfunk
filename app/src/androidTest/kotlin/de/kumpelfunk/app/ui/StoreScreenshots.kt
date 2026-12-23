@@ -288,6 +288,26 @@ class StoreScreenshots {
     }
 
     @Test
+    fun vergebenerName() {
+        val api = FakeServerApi().apply { taken += "thomas" }
+        val fresh = testContainer(api, registeredAs = null)
+        screen.show { KumpelfunkTheme(fresh.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(fresh) } } }
+        compose.await("Loslegen")
+        compose.onNodeWithTag("invite").performTextInput("code")
+        compose.onNodeWithTag("username").performTextInput("Thomas")
+        compose.onNodeWithText("Loslegen").press()
+        compose.await("„thomas“ ist schon vergeben. Wie wäre es mit:")
+        save("l1_vergeben")
+    }
+
+    @Test
+    fun kontaktHinzufuegen() {
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { AddContactScreen(container, {}, {}, {}) } } }
+        compose.await("Code scannen")
+        save("l2_hinzufuegen")
+    }
+
+    @Test
     fun einspielen() {
         val fresh = testContainer(FakeServerApi(), registeredAs = null)
         screen.show { KumpelfunkTheme(fresh.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(fresh) } } }
