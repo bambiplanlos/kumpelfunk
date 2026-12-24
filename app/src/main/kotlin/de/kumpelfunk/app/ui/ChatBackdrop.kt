@@ -39,13 +39,14 @@ import kotlinx.coroutines.withContext
 internal fun ColorScheme.isLight() = surface.luminance() > .5f
 
 fun backdropColor(colors: ColorScheme, background: ChatBackground): Color {
-    val base = if (colors.isLight()) colors.surfaceContainerHigh else colors.surfaceContainerLowest
+    val base = colors.surfaceDim
     return if (background == ChatBackground.TINT) colors.primaryContainer.copy(alpha = .4f).compositeOver(base) else base
 }
 
 /** Hebt sich hell wie dunkel vom Hintergrund ab. */
-fun incomingBubble(colors: ColorScheme): Color =
-    if (colors.isLight()) colors.surfaceContainerLowest else colors.surfaceContainerHigh
+fun incomingBubble(colors: ColorScheme, contact: Color? = null): Color =
+    if (contact != null) contactTint(contact, !colors.isLight())
+    else if (colors.isLight()) colors.surfaceContainerLowest else colors.surfaceContainerHigh
 
 /** Das gespeicherte Foto, sobald es geladen ist. */
 @Composable

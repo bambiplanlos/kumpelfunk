@@ -206,11 +206,12 @@ class GroupScreensTest {
 
     @Test
     fun einladungAblehnen() {
-        store.saveContact(Contact("bob", listed = false))
+        // So legt die App beim Empfang einer Einladung alle an, die man nicht kennt.
+        for (name in listOf("bob", "carla")) store.saveContact(Contact(name, listed = false))
         group(admin = "bob", status = GroupStatus.INVITED)
         openGroup()
         press("Ablehnen")
-        compose.await("Neuer Chat")
+        compose.await(EMPTY)
         assertNull(store.group(id))
         assertEquals(0, compose.count("Wandern"))
     }

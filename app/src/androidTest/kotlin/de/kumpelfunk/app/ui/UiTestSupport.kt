@@ -1,5 +1,12 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.ui.test.ComposeTimeoutException
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.semantics.SemanticsProperties
 import android.content.Context
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -180,7 +187,34 @@ fun SemanticsNodeInteraction.press() = assertIsEnabled().performSemanticsAction(
 val APP_NAME: String get() = ApplicationProvider.getApplicationContext<Context>().getString(de.kumpelfunk.app.R.string.app_name)
 
 fun ComposeContentTestRule.count(text: String) = onAllNodesWithText(text).fetchSemanticsNodes().size
-fun ComposeContentTestRule.await(text: String) = waitUntil(WAIT) { count(text) > 0 }
+fun ComposeContentTestRule.await(text: String) = try {
+    waitUntil(WAIT) { count(text) > 0 }
+} catch (_: ComposeTimeoutException) {
+    throw ComposeTimeoutException("„$text“ fehlt. Zu lesen ist: ${texts()}")
+}
+
+const val EMPTY = "Hol deinen ersten Kumpel dazu"
+
+fun ComposeContentTestRule.back() = onNodeWithContentDescription("Zurück").performClick()
+
+fun ComposeContentTestRule.openSettings(page: SettingsPage) {
+    onNodeWithTag("tab/settings").performClick()
+    openPage(page)
+}
+
+/** Von der Startseite der Einstellungen aus. */
+fun ComposeContentTestRule.openPage(page: SettingsPage) {
+    val tag = "settings/$page"
+    fun there() = onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+    waitUntil(WAIT) { there() }
+    onNodeWithTag(tag).press()
+    waitUntil(WAIT) { !there() }
+}
+
+/** Alles, was gerade zu lesen ist. */
+fun ComposeContentTestRule.texts(): List<String> =
+    onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text), useUnmergedTree = true).fetchSemanticsNodes()
+        .map { it.config[SemanticsProperties.Text].joinToString() }
 
 /** Ob der ganze Knopf auf dem Bildschirm liegt. Ein Fenster kann über den Rand ragen, ohne dass Compose es merkt. */
 fun SemanticsNodeInteraction.assertOnScreen() {

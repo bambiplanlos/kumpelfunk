@@ -151,7 +151,8 @@ sealed interface Content {
         override val expiresAfter: Int? get() = null
     }
 
-    enum class GroupChange { JOINED, RENAMED, ADDED, REMOVED, LEFT, ADMIN, TIMER }
+    /** TIMER_UNSURE steht im Einzelchat: Eine wartende Einstellung aus 1.15 oder älter ist verfallen. */
+    enum class GroupChange { JOINED, RENAMED, ADDED, REMOVED, LEFT, ADMIN, TIMER, TIMER_UNSURE }
 
     /** Hinweis im Verlauf einer Gruppe. Entsteht nur auf dem Handy und wird nie verschickt. */
     @Serializable

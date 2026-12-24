@@ -211,7 +211,7 @@ class BackupScreensTest {
     fun erinnerungNurWennGewuenscht() {
         val container = testContainer(api)
         screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
-        compose.await("Noch keine Chats")
+        compose.await(EMPTY)
         assertEquals(0, compose.count("Zeit für eine neue Sicherung"))
         compose.runOnIdle { container.settings.setBackupReminder(true) }
         compose.await("Zeit für eine neue Sicherung")

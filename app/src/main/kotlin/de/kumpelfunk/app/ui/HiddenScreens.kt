@@ -21,7 +21,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,12 +51,9 @@ fun HiddenScreen(container: AppContainer, onBack: () -> Unit, onOpen: (String) -
     val state by task.state.collectAsStateWithLifecycle()
     var changing by rememberSaveable { mutableStateOf(false) }
     Scaffold(topBar = {
-        TopAppBar(
-            { Text(stringResource(R.string.hidden_title)) }, navigationIcon = { BackButton(onBack) },
-            actions = {
-                IconButton({ changing = true }, enabled = !state.busy) { Icon(Icons.Default.Edit, stringResource(R.string.hidden_change_code)) }
-            },
-        )
+        PageBar(stringResource(R.string.hidden_title), onBack) {
+            IconButton({ changing = true }, enabled = !state.busy) { Icon(Icons.Default.Edit, stringResource(R.string.hidden_change_code)) }
+        }
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             ConnectionBanner(container)

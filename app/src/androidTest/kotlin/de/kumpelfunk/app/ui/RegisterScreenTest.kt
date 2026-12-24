@@ -41,7 +41,7 @@ class RegisterScreenTest {
     @Test
     fun freierNameUndZufaelligeKennung() {
         submit("Uwe Müller 😁")
-        compose.await("Noch keine Chats")
+        compose.await(EMPTY)
         assertEquals("Uwe Müller 😁", container.store.displayName())
         assertTrue(Regex("k[a-z0-9]{23}").matches(api.registered.single()))
     }
@@ -54,7 +54,7 @@ class RegisterScreenTest {
         api.offline = false
         api.taken += "uwe"
         submit("Uwe")
-        compose.await("Noch keine Chats")
+        compose.await(EMPTY)
         assertTrue(api.registered.single() != "uwe")
     }
 

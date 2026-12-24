@@ -43,11 +43,12 @@ fun GroupDivider() = HorizontalDivider(color = MaterialTheme.colorScheme.outline
 
 @Composable
 fun ActionRow(
-    icon: Painter, title: String, subtitle: String? = null, enabled: Boolean = true, danger: Boolean = false, onClick: () -> Unit,
+    icon: Painter, title: String, subtitle: String? = null, enabled: Boolean = true, danger: Boolean = false,
+    modifier: Modifier = Modifier, onClick: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Row(
-        Modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+        modifier.fillMaxWidth().clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 10.dp),
         Arrangement.spacedBy(16.dp), Alignment.CenterVertically,
     ) {

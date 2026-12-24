@@ -10,7 +10,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.TopAppBarColors
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -26,7 +25,7 @@ import de.kumpelfunk.app.data.Wallpaper
 import de.kumpelfunk.app.data.Wallpapers
 
 /** Ob hinter der Seite ein App-Hintergrund liegt. */
-private val LocalBackdrop = staticCompositionLocalOf { false }
+internal val LocalBackdrop = staticCompositionLocalOf { false }
 
 /** Wie stark die Farbe der Oberfläche den Hintergrund überdeckt, damit Namen und Texte lesbar bleiben. */
 fun veil(wallpaper: Wallpaper): Float = when (wallpaper.background) {
@@ -65,13 +64,11 @@ fun MainScaffold(
     topBar: @Composable () -> Unit, bottomBar: @Composable () -> Unit,
     floatingActionButton: @Composable () -> Unit = {}, content: @Composable (PaddingValues) -> Unit,
 ) = Scaffold(
-    topBar = topBar, bottomBar = bottomBar, floatingActionButton = floatingActionButton,
+    topBar = { StyledHeader(tall = true, content = topBar) }, bottomBar = bottomBar, floatingActionButton = floatingActionButton,
     containerColor = if (LocalBackdrop.current) Color.Transparent else MaterialTheme.colorScheme.background,
     contentColor = MaterialTheme.colorScheme.onBackground, content = content,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun mainTopBarColors(): TopAppBarColors =
-    if (LocalBackdrop.current) TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent)
-    else TopAppBarDefaults.topAppBarColors()
+fun mainTopBarColors(): TopAppBarColors = headerBarColors()

@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.material3.LocalContentColor
 import android.graphics.Bitmap
 import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -86,7 +87,7 @@ fun ChatImage(container: AppContainer, message: StoredMessage, content: Content.
     } else 1f
     Box(Modifier.width(260.dp).aspectRatio(ratio).clip(RoundedCornerShape(10.dp)), contentAlignment = Alignment.Center) {
         when (val state = loaded) {
-            null -> CircularProgressIndicator()
+            null -> CircularProgressIndicator(color = LocalContentColor.current)
             is Loaded.Ready -> Image(
                 state.bitmap.asImageBitmap(), stringResource(R.string.chats_photo),
                 Modifier.fillMaxSize().combinedClickable(onLongClickLabel = stringResource(R.string.message_actions), onLongClick = onLongPress) { open = true }, contentScale = ContentScale.Crop,

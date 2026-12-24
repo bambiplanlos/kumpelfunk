@@ -22,8 +22,6 @@
     <string name="error_invalid_name">Dieser Name ist ungültig.</string>
     <string name="error_generic">Das hat nicht geklappt. Bitte versuche es noch einmal.</string>
 
-    <string name="chats_empty_title">Noch keine Chats</string>
-    <string name="chats_empty_text">Tippe auf „Neuer Chat“, um jemanden hinzuzufügen.</string>
     <string name="chats_no_messages">Noch keine Nachrichten</string>
     <string name="chats_photo">Foto</string>
     <string name="chats_video">Video</string>
@@ -107,8 +105,6 @@
     <string name="size_normal">Normal</string>
     <string name="size_large">Groß</string>
     <string name="size_huge">Sehr groß</string>
-    <string name="settings_security">Sicherheit</string>
-    <string name="settings_more">Über Kumpelfunk</string>
 
     <string name="add_title">Kontakt hinzufügen</string>
     <string name="add_hint">Scanne den Code der anderen Person, oder öffne ein Bild davon, das sie dir geschickt hat.</string>
@@ -175,9 +171,9 @@
 
     <string name="channel_messages">Nachrichten</string>
     <string name="me">Ich</string>
-    <string name="settings_notifications">Benachrichtigungen</string>
+    <string name="settings_notifications">Mitteilungen</string>
     <string name="settings_notifications_hint">Name und Text entschlüsselt erst dein Handy. Auf dem gesperrten Bildschirm steht nur „Neue Nachricht“.</string>
-    <string name="settings_notifications_off">Benachrichtigungen sind ausgeschaltet.</string>
+    <string name="settings_notifications_off">Mitteilungen sind ausgeschaltet.</string>
     <string name="settings_notifications_enable">Einschalten</string>
     <string name="detail_name_and_text">Name und Text</string>
     <string name="detail_name">Nur Name</string>
@@ -486,4 +482,22 @@
     <string name="call_full_screen_hint">Dein Handy zeigt Anrufe gerade nur als Mitteilung. Hier kannst du das ändern.</string>
     <string name="settings_call_name">Name bei Anrufen auf dem Sperrbildschirm</string>
     <string name="settings_call_name_hint">Sonst steht dort nur „Eingehender Anruf“. Versteckte Chats zeigen ihn dort nie.</string>
+    <string name="start_title">Hol deinen ersten Kumpel dazu</string>
+    <string name="start_text">Einer zeigt seinen Code, der andere scannt ihn. Danach könnt ihr schreiben und anrufen.</string>
+    <string name="start_show_code">Meinen Code zeigen</string>
+    <string name="own_code_explain">Lass deinen Kumpel diesen Code mit Kumpelfunk scannen.</string>
+    <string name="style">Stil</string>
+    <string name="style_tidy">Aufgeräumt</string>
+    <string name="style_seam">Kupferflöz</string>
+    <string name="style_colorful">Jeder seine Farbe</string>
+    <string name="settings_profile_hint">Name und Bild ändern</string>
+    <string name="settings_privacy">Privatsphäre</string>
+    <string name="settings_help">Hilfe und Info</string>
+    <string name="settings_account">Konto</string>
+    <string name="settings_appearance_hint">Stil, Farbe, Hintergrund, Schrift</string>
+    <string name="settings_privacy_hint">Sperre, Screenshots, Verstecken</string>
+    <string name="settings_notifications_row_hint">Was dein Handy anzeigt</string>
+    <string name="settings_help_hint">Datenschutz, Lizenzen, Version</string>
+    <string name="settings_account_hint">Name, Bild, Konto löschen</string>
+    <string name="timer_unsure">Schaut bitte beide nach, ob selbstlöschende Nachrichten so eingestellt sind, wie ihr wollt. Eine Änderung konnte nicht übernommen werden.</string>
 </resources>

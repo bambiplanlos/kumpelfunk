@@ -33,7 +33,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -133,7 +132,7 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
     fun choose(choice: Wallpaper) { draft.choice = choice; draft.common = false }
 
     Scaffold(topBar = {
-        TopAppBar({ Text(stringResource(if (app) R.string.app_background else R.string.chat_background)) }, navigationIcon = { BackButton(leave) })
+        PageBar(stringResource(if (app) R.string.app_background else R.string.chat_background), leave)
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
             Box(Modifier.weight(1f).fillMaxWidth().testTag("wallpaper/" + wallpaper.background)) {
@@ -223,9 +222,9 @@ private fun Example(size: TextSize, modifier: Modifier) = Column(modifier.fillMa
     )
     Text(
         stringResource(R.string.appearance_preview),
-        Modifier.align(Alignment.End).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp)).background(colors.primaryContainer)
+        Modifier.align(Alignment.End).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp)).background(styleColors().outgoing)
             .padding(horizontal = 12.dp, vertical = 8.dp),
-        color = colors.onPrimaryContainer, style = messageStyle(size),
+        color = styleColors().onOutgoing, style = messageStyle(size),
     )
 }
 

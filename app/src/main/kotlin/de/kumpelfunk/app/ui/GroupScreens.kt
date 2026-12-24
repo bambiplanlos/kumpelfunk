@@ -35,7 +35,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -97,6 +96,7 @@ fun groupNotice(context: Context, message: StoredMessage, notice: Content.GroupN
         Content.GroupChange.LEFT -> text(R.string.group_left_own, R.string.group_left)
         Content.GroupChange.ADMIN -> context.getString(R.string.group_admin_now, names)
         Content.GroupChange.TIMER -> timerNotice(context, actor, message.outgoing, notice.seconds)
+        Content.GroupChange.TIMER_UNSURE -> context.getString(R.string.timer_unsure)
     }
 }
 
@@ -239,9 +239,7 @@ fun PickMembersScreen(container: AppContainer, group: String?, onBack: () -> Uni
     val inside = existing?.members.orEmpty()
     val free = ChatGroup.MAX_MEMBERS - if (group == null) 1 else inside.size
     Scaffold(topBar = {
-        TopAppBar(
-            { Text(stringResource(if (group == null) R.string.group_new else R.string.group_add)) }, navigationIcon = { BackButton(onBack) },
-        )
+        PageBar(stringResource(if (group == null) R.string.group_new else R.string.group_add), onBack)
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().imePadding()) {
             if (group == null) OutlinedTextField(
@@ -309,7 +307,7 @@ fun GroupScreen(
             onGone()
         }
     }
-    Scaffold(topBar = { TopAppBar({ Text(stringResource(R.string.group_title)) }, navigationIcon = { BackButton(onBack) }) }) { padding ->
+    Scaffold(topBar = { PageBar(stringResource(R.string.group_title), onBack) }) { padding ->
         if (current == null) return@Scaffold
         val active = current.status == GroupStatus.ACTIVE
         val admin = active && current.admin == own

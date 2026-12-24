@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.material3.LocalContentColor
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
@@ -112,14 +113,20 @@ fun VoiceMessage(container: AppContainer, player: VoicePlayer, message: StoredMe
             if (playing) Icon(painterResource(R.drawable.ic_pause), stringResource(R.string.voice_pause))
             else Icon(Icons.Default.PlayArrow, stringResource(R.string.voice_play))
         }
-        LinearProgressIndicator({ position.toFloat() / duration }, Modifier.weight(1f))
+        LinearProgressIndicator(
+            { position.toFloat() / duration }, Modifier.weight(1f), color = LocalContentColor.current,
+            trackColor = LocalContentColor.current.copy(alpha = .3f),
+        )
         Text(
             durationText(if (position > 0) position else duration), Modifier.padding(start = 8.dp),
             style = MaterialTheme.typography.labelMedium,
         )
     }
     current?.error?.let {
-        Text(stringResource(it), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+        Text(
+            stringResource(it), color = if (message.outgoing) styleColors().errorOnOutgoing else MaterialTheme.colorScheme.error,
+            style = MaterialTheme.typography.bodySmall,
+        )
     }
 }
 

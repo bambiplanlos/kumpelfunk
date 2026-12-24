@@ -1,5 +1,11 @@
 package de.kumpelfunk.app.ui
 
+import de.kumpelfunk.app.data.AppStyle
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.border
 import androidx.annotation.StringRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -131,8 +137,19 @@ private fun firstLetter(name: String) = if (name.isEmpty()) "" else String(Chara
 
 /** [user] ist der Benutzername, dessen Bild erscheint. null bei Gruppen, denn die können heißen wie ein Kontakt. */
 @Composable
-fun Avatar(name: String, size: Dp = 46.dp, user: String? = name) = Box(
-    Modifier.size(size).clip(CircleShape).background(avatarColor(user ?: name)).clearAndSetSemantics { testTag = "avatar/$name" },
+fun Avatar(name: String, size: Dp = 46.dp, user: String? = name, verified: Boolean = false, ring: Color? = null) = Box {
+    val shape = if (LocalStyle.current == AppStyle.COLORFUL) RoundedCornerShape(size * .39f) else CircleShape
+    AvatarPicture(name, size, user, shape, if (ring == null) Modifier else Modifier.border(2.dp, ring, shape))
+    if (verified) Icon(
+        Icons.Default.CheckCircle, stringResource(R.string.verified),
+        Modifier.align(Alignment.BottomEnd).offset(3.dp, 3.dp).size(size * .4f).background(MaterialTheme.colorScheme.surface, CircleShape).padding(1.dp),
+        tint = MaterialTheme.colorScheme.primary,
+    )
+}
+
+@Composable
+private fun AvatarPicture(name: String, size: Dp, user: String?, shape: Shape, modifier: Modifier) = Box(
+    modifier.size(size).clip(shape).background(avatarColor(user ?: name)).clearAndSetSemantics { testTag = "avatar/$name" },
     contentAlignment = Alignment.Center,
 ) {
     user?.let { profilePictureOf(it) }?.let {

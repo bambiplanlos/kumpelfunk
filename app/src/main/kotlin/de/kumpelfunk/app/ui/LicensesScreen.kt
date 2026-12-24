@@ -14,7 +14,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -40,7 +39,7 @@ fun LicensesScreen(onBack: () -> Unit) {
     val paragraphs by produceState(emptyList<String>()) {
         value = withContext(Dispatchers.IO) { context.assets.open("licenses.txt").bufferedReader().use { it.readText() }.replace("\r\n", "\n").split("\n\n") }
     }
-    Scaffold(topBar = { TopAppBar({ Text(stringResource(R.string.licenses)) }, navigationIcon = { BackButton(onBack) }) }) { padding ->
+    Scaffold(topBar = { PageBar(stringResource(R.string.licenses), onBack) }) { padding ->
         LazyColumn(Modifier.padding(padding).fillMaxSize().testTag("licenses")) {
             items(paragraphs) {
                 val title = it.startsWith("=== ")

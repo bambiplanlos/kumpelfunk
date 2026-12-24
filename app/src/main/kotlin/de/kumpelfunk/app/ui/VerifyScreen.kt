@@ -18,7 +18,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -56,7 +55,7 @@ fun VerifyScreen(container: AppContainer, username: String, onBack: () -> Unit) 
     }
 
     Scaffold(topBar = {
-        TopAppBar({ Text(stringResource(R.string.verify_title, title)) }, navigationIcon = { BackButton(onBack) })
+        PageBar(stringResource(R.string.verify_title, title), onBack)
     }) { padding ->
         Column(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(24.dp).fillMaxWidth(),

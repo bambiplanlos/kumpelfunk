@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -41,7 +41,7 @@ import de.kumpelfunk.core.crypto.ContactCode
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddContactScreen(container: AppContainer, onBack: () -> Unit, onAdded: (String) -> Unit, onGroup: () -> Unit, onInvite: () -> Unit) {
+fun AddContactScreen(container: AppContainer, onBack: () -> Unit, onAdded: (String) -> Unit, onGroup: () -> Unit, onInvite: () -> Unit, scanNow: Boolean = false) {
     val task = viewModel<TaskViewModel>(key = "add")
     val state by task.state.collectAsStateWithLifecycle()
     var scanError by remember { mutableStateOf<Int?>(null) }
@@ -53,6 +53,12 @@ fun AddContactScreen(container: AppContainer, onBack: () -> Unit, onAdded: (Stri
         else task.start { container.addContact(code).username }
     }
     val reader = codeReader({ scanError = it }, ::add)
+    var scanned by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        if (!scanNow || scanned) return@LaunchedEffect
+        scanned = true
+        reader.scan()
+    }
     LaunchedEffect(state.result) {
         state.result?.let {
             task.reset()
@@ -61,7 +67,7 @@ fun AddContactScreen(container: AppContainer, onBack: () -> Unit, onAdded: (Stri
     }
 
     Scaffold(topBar = {
-        TopAppBar({ Text(stringResource(R.string.add_title)) }, navigationIcon = { BackButton(onBack) })
+        PageBar(stringResource(R.string.add_title), onBack)
     }) { padding ->
         Column(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(24.dp),

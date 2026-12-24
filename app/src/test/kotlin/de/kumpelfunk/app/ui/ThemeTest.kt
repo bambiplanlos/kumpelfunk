@@ -3,6 +3,7 @@ package de.kumpelfunk.app.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import de.kumpelfunk.app.data.Accent
+import de.kumpelfunk.app.data.AppStyle
 import de.kumpelfunk.app.data.ChatBackground
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -21,8 +22,18 @@ class ThemeTest {
             val value = contrast(text, area)
             if (value < 4.5f) bad += "$name $value"
         }
-        for (accent in Accent.entries) for (dark in listOf(false, true)) with(colorScheme(accent, dark)) {
-            val scheme = "$accent dunkel=$dark"
+        for (style in AppStyle.entries) for (accent in Accent.entries) for (dark in listOf(false, true)) with(colorScheme(accent, dark, style)) {
+            val scheme = "$style $accent dunkel=$dark"
+            val own = styleColors(style, this, dark)
+            for ((name, area) in listOf("Kopf" to own.header, "Schicht" to own.layer, "tiefe Schicht" to own.layerDeep)) check("$scheme $name", own.onHeader, area)
+            check("$scheme eigene Blase", own.onOutgoing, own.outgoing)
+            check("$scheme Fehler in eigener Blase", own.errorOnOutgoing, own.outgoing)
+            for (color in AVATAR_COLORS) {
+                check("$scheme Kachel $color", onSurface, contactTint(color, dark))
+                check("$scheme Kachel Nebentext $color", onSurfaceVariant, contactTint(color, dark))
+                check("$scheme Kachel Akzent $color", primary, contactTint(color, dark))
+                check("$scheme Absender $color", senderOnTint(color, dark), contactTint(color, dark))
+            }
             check("$scheme Knopf", onPrimary, primary)
             check("$scheme eigene Nachricht", onPrimaryContainer, primaryContainer)
             check("$scheme Auswahl", onSecondaryContainer, secondaryContainer)
@@ -47,6 +58,11 @@ class ThemeTest {
         for (color in AVATAR_COLORS) check("Kontakt $color", Color.White, color)
         assertTrue(bad.joinToString("\n"), bad.isEmpty())
     }
+
+    @Test
+    fun aderNimmtDieGewaehlteFarbe() = assertEquals(
+        Accent.entries.size, Accent.entries.map { styleColors(AppStyle.SEAM, colorScheme(it, false, AppStyle.SEAM), false).vein }.toSet().size,
+    )
 
     @Test
     fun kontaktfarbeBleibtGleich() {

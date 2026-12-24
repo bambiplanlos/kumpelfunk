@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.runtime.mutableStateOf
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.LocalActivity
@@ -10,12 +11,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.data.Accent
+import de.kumpelfunk.app.data.AppStyle
 import de.kumpelfunk.app.data.Settings
 import de.kumpelfunk.app.data.ThemeMode
 
@@ -52,35 +55,47 @@ private fun tones(accent: Accent) = when (accent) {
 /** Der kräftige Ton zum Anzeigen in der Farbauswahl. */
 fun swatch(accent: Accent): Color = tones(accent).light
 
-fun colorScheme(accent: Accent, dark: Boolean): ColorScheme = tones(accent).run {
-    if (dark) darkColorScheme(
-        primary = this.dark, onPrimary = onDark,
+/** Alle Flächen und Schriften eines Stils, hell oder dunkel. [chat] ist der schlichte Grund hinter den Nachrichten. */
+private class Base(
+    val surface: Long, val on: Long, val onVariant: Long, val lowest: Long, val low: Long, val container: Long, val high: Long,
+    val highest: Long, val chat: Long, val outline: Long, val outlineVariant: Long,
+)
+
+private fun base(style: AppStyle, dark: Boolean) = when (style) {
+    AppStyle.TIDY ->
+        if (dark) Base(0xFF14181B, 0xFFECEFF1, 0xFFAAB3B9, 0xFF0D1012, 0xFF1A1F23, 0xFF20272C, 0xFF20272C, 0xFF262E34, 0xFF0D1012, 0xFF8A949A, 0xFF343D43)
+        else Base(0xFFFFFFFF, 0xFF1A1D1F, 0xFF535B60, 0xFFFFFFFF, 0xFFF7F8F9, 0xFFF0F2F3, 0xFFF0F2F3, 0xFFEAEDEF, 0xFFE9EDEF, 0xFF747C81, 0xFFD9DEE1)
+    AppStyle.SEAM ->
+        if (dark) Base(0xFF12171A, 0xFFECEFF1, 0xFFA9B4BB, 0xFF0C1012, 0xFF171E22, 0xFF1B2328, 0xFF1B2328, 0xFF243037, 0xFF0C1012, 0xFF89949B, 0xFF333F47)
+        else Base(0xFFF4F6F7, 0xFF192025, 0xFF4F5B62, 0xFFFFFFFF, 0xFFFAFBFB, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFE3E9EC, 0xFFDFE5E8, 0xFF707B82, 0xFFD3DBDF)
+    AppStyle.COLORFUL ->
+        if (dark) Base(0xFF131417, 0xFFF0F0F3, 0xFFB9BBC5, 0xFF0E0F11, 0xFF1A1B20, 0xFF202228, 0xFF202228, 0xFF292B32, 0xFF0E0F11, 0xFF8F919B, 0xFF383A42)
+        else Base(0xFFFFFFFF, 0xFF1B1B20, 0xFF4B4D56, 0xFFFFFFFF, 0xFFF8F8FA, 0xFFF1F1F5, 0xFFF1F1F5, 0xFFEAEAF0, 0xFFECECF1, 0xFF767882, 0xFFDCDCE3)
+}
+
+fun colorScheme(accent: Accent, dark: Boolean, style: AppStyle): ColorScheme = tones(accent).run {
+    val base = base(style, dark)
+    val scheme = if (dark) darkColorScheme(
+        primary = this.dark, onPrimary = onDark, inversePrimary = light,
         primaryContainer = darkContainer, onPrimaryContainer = onDarkContainer,
         secondary = Color(0xFFB7C2CA), onSecondary = Color(0xFF222B31),
         secondaryContainer = darkContainer, onSecondaryContainer = onDarkContainer,
-        background = Color(0xFF15181B), onBackground = Color(0xFFECE7E2),
-        surface = Color(0xFF15181B), onSurface = Color(0xFFECE7E2),
-        surfaceVariant = Color(0xFF262C31), onSurfaceVariant = Color(0xFFC0BBB5),
-        surfaceContainerLowest = Color(0xFF0E1012), surfaceContainerLow = Color(0xFF1B1F23),
-        surfaceContainer = Color(0xFF1B1F23), surfaceContainerHigh = Color(0xFF20252A),
-        surfaceContainerHighest = Color(0xFF262C31),
-        outline = Color(0xFF8E8983), outlineVariant = Color(0xFF353C42),
         error = Color(0xFFF2B8B5), onError = Color(0xFF601410),
         errorContainer = Color(0xFF8C1D18), onErrorContainer = Color(0xFFF9DEDC),
     ) else lightColorScheme(
-        primary = light, onPrimary = Color.White,
+        primary = light, onPrimary = Color.White, inversePrimary = this.dark,
         primaryContainer = lightContainer, onPrimaryContainer = onLightContainer,
         secondary = Color(0xFF4C565D), onSecondary = Color.White,
         secondaryContainer = lightContainer, onSecondaryContainer = onLightContainer,
-        background = Color(0xFFFDFBF9), onBackground = Color(0xFF1D1B19),
-        surface = Color(0xFFFDFBF9), onSurface = Color(0xFF1D1B19),
-        surfaceVariant = Color(0xFFEDE8E3), onSurfaceVariant = Color(0xFF57524D),
-        surfaceContainerLowest = Color.White, surfaceContainerLow = Color(0xFFF7F3EF),
-        surfaceContainer = Color(0xFFF7F3EF), surfaceContainerHigh = Color(0xFFF2EDE8),
-        surfaceContainerHighest = Color(0xFFEDE8E3),
-        outline = Color(0xFF7D7771), outlineVariant = Color(0xFFDFD8D1),
         error = Color(0xFFB3261E), onError = Color.White,
         errorContainer = Color(0xFFF9DEDC), onErrorContainer = Color(0xFF410E0B),
+    )
+    scheme.copy(
+        background = Color(base.surface), onBackground = Color(base.on), surface = Color(base.surface), onSurface = Color(base.on),
+        surfaceVariant = Color(base.highest), onSurfaceVariant = Color(base.onVariant), surfaceDim = Color(base.chat),
+        surfaceContainerLowest = Color(base.lowest), surfaceContainerLow = Color(base.low), surfaceContainer = Color(base.container),
+        surfaceContainerHigh = Color(base.high), surfaceContainerHighest = Color(base.highest),
+        outline = Color(base.outline), outlineVariant = Color(base.outlineVariant),
     )
 }
 
@@ -99,6 +114,7 @@ fun senderColor(name: String, dark: Boolean): Color = avatarColor(name).let { if
 fun KumpelfunkTheme(settings: Settings? = null, content: @Composable () -> Unit) {
     val mode = settings?.themeMode?.collectAsStateWithLifecycle()?.value ?: ThemeMode.AUTO
     val accent = settings?.accent?.collectAsStateWithLifecycle()?.value ?: Accent.COPPER
+    val style = settings?.style?.collectAsStateWithLifecycle()?.value ?: AppStyle.SEAM
     val dark = when (mode) {
         ThemeMode.AUTO -> isSystemInDarkTheme()
         ThemeMode.LIGHT -> false
@@ -106,12 +122,14 @@ fun KumpelfunkTheme(settings: Settings? = null, content: @Composable () -> Unit)
     }
     // Uhrzeit und Akku müssen auch lesbar sein, wenn die App anders eingestellt ist als Android.
     val activity = LocalActivity.current as? ComponentActivity
-    LaunchedEffect(activity, dark) {
+    val darkHeader = remember { mutableStateOf<Boolean?>(null) }
+    val darkTop = darkHeader.value ?: dark
+    LaunchedEffect(activity, dark, darkTop) {
         val transparent = android.graphics.Color.TRANSPARENT
         activity?.enableEdgeToEdge(
-            SystemBarStyle.auto(transparent, transparent) { dark }, SystemBarStyle.auto(transparent, transparent) { dark },
+            SystemBarStyle.auto(transparent, transparent) { darkTop }, SystemBarStyle.auto(transparent, transparent) { dark },
         )
     }
-    val colors = remember(accent, dark) { colorScheme(accent, dark) }
-    MaterialTheme(colorScheme = colors, content = content)
+    val colors = remember(accent, dark, style) { colorScheme(accent, dark, style) }
+    CompositionLocalProvider(LocalStyle provides style, LocalDarkHeader provides darkHeader) { MaterialTheme(colorScheme = colors, content = content) }
 }

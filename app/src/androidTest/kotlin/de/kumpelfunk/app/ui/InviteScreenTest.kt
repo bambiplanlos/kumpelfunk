@@ -38,8 +38,9 @@ class InviteScreenTest {
     private fun open() {
         val container = testContainer(api)
         screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
-        compose.await("Noch keine Chats")
-        compose.onNodeWithText("Neuer Chat").performClick()
+        compose.await(EMPTY)
+        compose.onNodeWithTag("tab/contacts").performClick()
+        compose.onNodeWithContentDescription("Kontakt hinzufügen").performClick()
         compose.await("Jemanden einladen")
         compose.onNodeWithText("Jemanden einladen").performClick()
     }

@@ -1,5 +1,13 @@
 package de.kumpelfunk.app.ui
 
+import de.kumpelfunk.app.data.AppStyle
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.draw.clip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.background
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -39,7 +47,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +86,7 @@ enum class ChatFilter { ALL, UNREAD, GROUPS, VERIFIED }
 @Composable
 fun ChatListScreen(
     container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onBackup: () -> Unit, onHidden: () -> Unit,
+    onShowCode: () -> Unit, onScan: () -> Unit,
     onOpen: (String) -> Unit,
 ) {
     val chats by remember { container.store.observeChats() }.collectAsStateWithLifecycle(null)
@@ -90,16 +98,31 @@ fun ChatListScreen(
     MainScaffold(
         topBar = {
             val text = search
+            val style = LocalStyle.current
             if (text != null) SearchBar(text, { search = it }) { search = null }
-            else TopAppBar(
-                { Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold) },
-                actions = { IconButton({ search = "" }) { Icon(Icons.Default.Search, stringResource(R.string.search)) } },
-                colors = mainTopBarColors(),
-            )
+            else Column {
+                GrowingTopBar(
+                    {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (style == AppStyle.SEAM) Icon(
+                                painterResource(R.drawable.ic_hammers), null,
+                                tint = if (LocalBackdrop.current) MaterialTheme.colorScheme.primary else styleColors().vein,
+                            )
+                            Text(stringResource(R.string.app_name), fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    },
+                    actions = {
+                        if (style != AppStyle.TIDY) IconButton({ search = "" }) { Icon(Icons.Default.Search, stringResource(R.string.search)) }
+                    },
+                    colors = mainTopBarColors(),
+                )
+                if (style == AppStyle.TIDY) SearchField { search = "" }
+            }
         },
         bottomBar = bottomBar,
         floatingActionButton = {
-            if (search == null) ExtendedFloatingActionButton(
+            // Auf dem Startbild stehen die beiden Wege schon als Knöpfe.
+            if (search == null && !(chats.isNullOrEmpty() && requests.isEmpty())) ExtendedFloatingActionButton(
                 onAdd, containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary,
             ) {
                 Icon(Icons.Default.Add, null)
@@ -137,6 +160,8 @@ fun ChatListScreen(
                     Column {
                         PushBlockedCard(container)
                         BackupReminderCard(container, onBackup)
+                        // Im selben Eintrag wie die Hinweise. Als eigener bliebe er stehen und schöbe neue Hinweise oben aus dem Bild.
+                        if (list.isEmpty() && requests.isEmpty()) StartPicture(onShowCode, onScan)
                         if (list.isNotEmpty()) FilterRow(filter, list.count { it.unread > 0 }, groups) { filter = it }
                         if (list.isNotEmpty() && visible.isEmpty()) {
                             Hint(stringResource(if (filter == ChatFilter.UNREAD) R.string.filter_unread_empty else R.string.filter_verified_empty))
@@ -144,7 +169,6 @@ fun ChatListScreen(
                     }
                 }
                 requestCards(container, requests)
-                if (list.isEmpty() && requests.isEmpty()) item("empty") { EmptyChats() }
                 items(visible, key = { it.username }) { ChatRow(it) { onOpen(it.username) } }
             }
         }
@@ -177,7 +201,8 @@ private fun FilterRow(selected: ChatFilter, unread: Int, groups: Boolean, onSele
 private fun SearchBar(text: String, onChange: (String) -> Unit, onClose: () -> Unit) {
     val focus = remember { FocusRequester() }
     LaunchedEffect(Unit) { focus.requestFocus() }
-    TopAppBar(
+    val ink = mainTopBarColors().titleContentColor
+    GrowingTopBar(
         {
             TextField(
                 text, onChange, Modifier.fillMaxWidth().focusRequester(focus).testTag("search"), singleLine = true,
@@ -187,6 +212,8 @@ private fun SearchBar(text: String, onChange: (String) -> Unit, onClose: () -> U
                 colors = TextFieldDefaults.colors(
                     focusedContainerColor = Color.Transparent, unfocusedContainerColor = Color.Transparent,
                     focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
+                    focusedTextColor = ink, unfocusedTextColor = ink, cursorColor = ink,
+                    focusedPlaceholderColor = ink, unfocusedPlaceholderColor = ink,
                 ),
             )
         },
@@ -237,29 +264,38 @@ private fun PushBlockedCard(container: AppContainer) {
     }
 }
 
+/** Sieht aus wie ein Eingabefeld, öffnet aber dieselbe Suche wie die Lupe. */
 @Composable
-private fun EmptyChats() = Column(
-    Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 96.dp),
-    verticalArrangement = Arrangement.Center, horizontalAlignment = Alignment.CenterHorizontally,
+private fun SearchField(onClick: () -> Unit) = Row(
+    Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 8.dp).clip(RoundedCornerShape(24.dp))
+        .background(MaterialTheme.colorScheme.surfaceContainerHigh).clickable(role = Role.Button, onClick = onClick)
+        .heightIn(min = 48.dp).padding(horizontal = 16.dp),
+    Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
 ) {
-    Text(stringResource(R.string.chats_empty_title), style = MaterialTheme.typography.titleLarge)
-    Text(
-        stringResource(R.string.chats_empty_text), color = MaterialTheme.colorScheme.onSurfaceVariant,
-        textAlign = TextAlign.Center,
+    Icon(Icons.Default.Search, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    Text(stringResource(R.string.search), color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Eine Zeile mit Bild in Chatliste und Kontakten. [color] ist die Farbe von Kontakt oder Gruppe. */
+@Composable
+fun ListRow(color: Color, onClick: () -> Unit, content: @Composable RowScope.() -> Unit) = Column {
+    val colors = MaterialTheme.colorScheme
+    val style = LocalStyle.current
+    val tile = RoundedCornerShape(22.dp)
+    Row(
+        if (style == AppStyle.COLORFUL) Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().clip(tile)
+            .background(contactTint(color, !colors.isLight())).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp)
+        else Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
+        Arrangement.spacedBy(12.dp), Alignment.CenterVertically, content,
     )
+    if (style == AppStyle.SEAM) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
 }
 
 @Composable
-fun ChatRow(chat: ChatPreview, onClick: () -> Unit) = Row(
-    Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
-    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically,
-) {
-    if (chat.isGroup) Avatar(chat.title, user = null) else Avatar(chat.username)
+fun ChatRow(chat: ChatPreview, onClick: () -> Unit) = ListRow(chatColor(chat.username, chat.title), onClick) {
+    if (chat.isGroup) Avatar(chat.title, user = null, verified = chat.verified) else Avatar(chat.username, verified = chat.verified)
     Column(Modifier.weight(1f)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(chat.title, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (chat.verified) VerifiedIcon()
-        }
+        Text(chat.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
             previewText(chat.last),
             color = if (chat.unread > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,

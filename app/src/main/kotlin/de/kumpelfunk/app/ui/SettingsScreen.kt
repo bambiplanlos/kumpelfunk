@@ -1,5 +1,15 @@
 package de.kumpelfunk.app.ui
 
+import de.kumpelfunk.app.data.AppStyle
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.Color
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Info
+import androidx.compose.foundation.layout.Box
 import android.content.Intent
 import android.provider.Settings
 import androidx.compose.foundation.layout.Arrangement
@@ -20,11 +30,9 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -42,92 +50,62 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import de.kumpelfunk.app.BuildConfig
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.service.NotificationDetail
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.ui.res.painterResource
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import de.kumpelfunk.core.store.MAX_NICKNAME
 import de.kumpelfunk.core.store.cleanNickname
 
+/** Startseite der Einstellungen. Alles Weitere steht auf den Unterseiten. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
-    container: AppContainer, deviceSecure: Boolean, bottomBar: @Composable () -> Unit,
-    onWallpaper: () -> Unit, onAppWallpaper: () -> Unit, onBackup: () -> Unit, onLicenses: () -> Unit,
+    container: AppContainer, bottomBar: @Composable () -> Unit, onPage: (SettingsPage) -> Unit, onBackup: () -> Unit, onCode: () -> Unit,
 ) {
-    val settings = container.settings
-    val lock by settings.lockEnabled.collectAsStateWithLifecycle()
-    val screenshots by settings.allowScreenshots.collectAsStateWithLifecycle()
-    val username by produceState("") { value = withContext(Dispatchers.IO) { container.store.username().orEmpty() } }
+    val username = ownUsername(container)
     val name by remember { container.store.observeDisplayName() }.collectAsStateWithLifecycle(null)
+    val last by container.settings.lastBackup.collectAsStateWithLifecycle()
+    // Quer oder auf einem kleinen Handy nähme das Profil im festen Kopf den ganzen Platz.
+    val profileInHeader = LocalStyle.current == AppStyle.SEAM && LocalConfiguration.current.screenHeightDp >= 560 && LocalDensity.current.fontScale < 1.5f
+    val profile = @Composable { ink: Color, soft: Color ->
+        ProfileRow(username, name.orEmpty(), ink, soft, { onPage(SettingsPage.ACCOUNT) }, onCode)
+    }
     MainScaffold(topBar = {
-        TopAppBar({ Text(stringResource(R.string.settings_title), fontWeight = FontWeight.Bold) }, colors = mainTopBarColors())
+        Column {
+            GrowingTopBar({ Text(stringResource(R.string.settings_title), fontWeight = FontWeight.Bold) }, colors = mainTopBarColors())
+            if (profileInHeader) Box(Modifier.padding(horizontal = 16.dp)) { mainTopBarColors().titleContentColor.let { profile(it, it) } }
+        }
     }, bottomBar = bottomBar) { padding ->
         Column(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Avatar(username, 64.dp)
-                Text(name.orEmpty(), style = MaterialTheme.typography.titleMedium)
-            }
-            Group { DisplayNameSettings(container, name.orEmpty()) }
-            ProfilePictureSettings(container, username)
-            AppearanceSettings(container, onWallpaper, onAppWallpaper)
-            Group(stringResource(R.string.settings_security)) {
-                SwitchRow(
-                    R.string.settings_lock, if (deviceSecure) R.string.settings_lock_hint else R.string.settings_lock_missing,
-                    "lock", lock && deviceSecure, deviceSecure, settings::setLockEnabled,
-                )
-                GroupDivider()
-                SwitchRow(
-                    R.string.settings_screenshots, R.string.settings_screenshots_hint,
-                    "screenshots", screenshots, true, settings::setAllowScreenshots,
-                )
-                GroupDivider()
-                HiddenSettings(container)
-            }
-            Group(stringResource(R.string.settings_notifications)) {
-                NotificationSettings(container)
-                GroupDivider()
-                val callName by settings.callNameLocked.collectAsStateWithLifecycle()
-                SwitchRow(R.string.settings_call_name, R.string.settings_call_name_hint, "callName", callName, true, settings::setCallNameLocked)
-                FullScreenCallSetting()
-            }
-            Group {
-                val last by settings.lastBackup.collectAsStateWithLifecycle()
-                ActionRow(painterResource(R.drawable.ic_backup), stringResource(R.string.backup), lastBackupText(last), onClick = onBackup)
-            }
-            if (BuildConfig.DEBUG) ServerAddress(container)
-            Group(stringResource(R.string.settings_more)) { Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                LegalLinks()
-                TextButton(onLicenses) { Text(stringResource(R.string.licenses)) }
-            } }
-            DeleteAccount(container, name.orEmpty())
-            SelectionContainer {
-                Text(
-                    stringResource(R.string.settings_id, username),
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            Text(
-                stringResource(R.string.settings_about, BuildConfig.VERSION_NAME),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            if (!profileInHeader) MaterialTheme.colorScheme.let { profile(it.onSurface, it.onSurfaceVariant) }
+            @Composable
+            fun page(page: SettingsPage, icon: Painter, subtitle: Int, color: Int) = SettingsEntry(
+                "settings/$page", icon, stringResource(page.title), stringResource(subtitle), AVATAR_COLORS[color],
+            ) { onPage(page) }
+            SettingsEntries(listOf(
+                page(SettingsPage.APPEARANCE, painterResource(R.drawable.ic_palette), R.string.settings_appearance_hint, 3),
+                // Immer derselbe Text, damit er nicht verrät, ob es versteckte Chats gibt.
+                page(SettingsPage.PRIVACY, rememberVectorPainter(Icons.Default.Lock), R.string.settings_privacy_hint, 1),
+                page(SettingsPage.NOTIFICATIONS, rememberVectorPainter(Icons.Default.Notifications), R.string.settings_notifications_row_hint, 4),
+                SettingsEntry("settings/BACKUP", painterResource(R.drawable.ic_backup), stringResource(R.string.backup), lastBackupText(last), AVATAR_COLORS[2], onBackup),
+                page(SettingsPage.HELP, rememberVectorPainter(Icons.Default.Info), R.string.settings_help_hint, 5),
+                page(SettingsPage.ACCOUNT, rememberVectorPainter(Icons.Default.Person), R.string.settings_account_hint, 6),
+            ))
         }
     }
 }
 
 @Composable
-private fun DisplayNameSettings(container: AppContainer, name: String) {
+internal fun DisplayNameSettings(container: AppContainer, name: String) {
     val task = viewModel<TaskViewModel>(key = "displayName")
     val state by task.state.collectAsStateWithLifecycle()
     var editing by rememberSaveable { mutableStateOf(false) }
@@ -143,7 +121,7 @@ private fun DisplayNameSettings(container: AppContainer, name: String) {
 }
 
 @Composable
-private fun DeleteAccount(container: AppContainer, username: String) {
+internal fun DeleteAccount(container: AppContainer, username: String) {
     val task = viewModel<TaskViewModel>(key = "deleteAccount")
     val state by task.state.collectAsStateWithLifecycle()
     var asking by rememberSaveable { mutableStateOf(false) }
@@ -160,7 +138,7 @@ private fun DeleteAccount(container: AppContainer, username: String) {
 }
 
 @Composable
-private fun NotificationSettings(container: AppContainer) {
+internal fun NotificationSettings(container: AppContainer) {
     val detail by container.settings.notificationDetail.collectAsStateWithLifecycle()
     val context = LocalContext.current
     var allowed by remember { mutableStateOf(true) }
@@ -200,7 +178,7 @@ private fun NotificationSettings(container: AppContainer) {
 }
 
 @Composable
-private fun ServerAddress(container: AppContainer) {
+internal fun ServerAddress(container: AppContainer) {
     val scope = rememberCoroutineScope()
     var saved by remember { mutableStateOf(container.settings.serverUrl) }
     var address by rememberSaveable { mutableStateOf(saved) }
@@ -224,7 +202,7 @@ private fun ServerAddress(container: AppContainer) {
 }
 
 @Composable
-private fun SwitchRow(title: Int, hint: Int, tag: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) =
+internal fun SwitchRow(title: Int, hint: Int, tag: String, checked: Boolean, enabled: Boolean, onChange: (Boolean) -> Unit) =
     Row(Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f)) {
             Text(stringResource(title))

@@ -57,16 +57,19 @@ class Settings(context: Context, name: String = "main") {
 
     private val themeState = MutableStateFlow(stored("theme", ThemeMode.AUTO))
     private val accentState = MutableStateFlow(stored("accent", Accent.COPPER))
+    private val styleState = MutableStateFlow(stored("style", AppStyle.SEAM))
     private val backgroundState = MutableStateFlow(stored("chatBackground", ChatBackground.PLAIN))
     private val textSizeState = MutableStateFlow(stored("textSize", TextSize.NORMAL))
     val themeMode: StateFlow<ThemeMode> = themeState.asStateFlow()
     val accent: StateFlow<Accent> = accentState.asStateFlow()
+    val style: StateFlow<AppStyle> = styleState.asStateFlow()
     /** Nur noch die Auswahl aus Versionen vor 1.6, seitdem gilt [Wallpapers]. */
     val chatBackground: StateFlow<ChatBackground> = backgroundState.asStateFlow()
     val textSize: StateFlow<TextSize> = textSizeState.asStateFlow()
 
     fun setThemeMode(value: ThemeMode) = store("theme", themeState, value)
     fun setAccent(value: Accent) = store("accent", accentState, value)
+    fun setStyle(value: AppStyle) = store("style", styleState, value)
     fun setChatBackground(value: ChatBackground) = store("chatBackground", backgroundState, value)
     fun setTextSize(value: TextSize) = store("textSize", textSizeState, value)
 

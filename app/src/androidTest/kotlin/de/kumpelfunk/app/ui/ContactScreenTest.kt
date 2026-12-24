@@ -201,7 +201,7 @@ class ContactScreenTest {
         container.store.saveContact(Contact("bob"))
         screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
         compose.await("bob")
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.ACCOUNT)
         press("Konto löschen")
         compose.onNodeWithTag("confirm").assertIsNotEnabled()
         compose.onNodeWithTag("confirmName").performTextInput("bob")

@@ -19,6 +19,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
 import de.kumpelfunk.app.data.Accent
+import de.kumpelfunk.app.data.AppStyle
 import de.kumpelfunk.app.data.ChatBackground
 import de.kumpelfunk.app.data.ThemeMode
 import de.kumpelfunk.app.data.Wallpaper
@@ -192,14 +193,17 @@ class StoreScreenshots {
         screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
         compose.await("Passt. Glück auf!")
         save("h1_liste")
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.ACCOUNT)
         compose.await("Bild entfernen")
         save("h2_einstellungen")
+        compose.back()
+        compose.openPage(SettingsPage.APPEARANCE)
         compose.onNodeWithText("Chat-Hintergrund").press()
         compose.await("Übernehmen")
         save("h3_auswahl")
         compose.onNodeWithContentDescription("Zurück").performClick()
         compose.await("Aussehen")
+        compose.back()
         compose.onNodeWithTag("tab/chats").performClick()
         compose.onNodeWithText("kathrin").performClick()
         compose.await("Moin! Kommst du am Samstag mit?")
@@ -280,8 +284,7 @@ class StoreScreenshots {
         save("k4_versteckt")
         compose.onNodeWithContentDescription("Zurück").performClick()
         compose.await(APP_NAME)
-        compose.onNodeWithTag("tab/settings").performClick()
-        compose.await("Versteckte Chats")
+        compose.openSettings(SettingsPage.PRIVACY)
         compose.onNodeWithText("Versteckte Chats").press()
         compose.await("Code vergessen")
         save("k5_erklaerung", compose.onNode(isDialog()))
@@ -330,8 +333,9 @@ class StoreScreenshots {
     @Test
     fun einladung() {
         screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
-        compose.await("Neuer Chat")
-        compose.onNodeWithText("Neuer Chat").performClick()
+        compose.await(EMPTY)
+        compose.onNodeWithTag("tab/contacts").performClick()
+        compose.onNodeWithContentDescription("Kontakt hinzufügen").performClick()
         compose.await("Jemanden einladen")
         save("i1_hinzufuegen")
         compose.onNodeWithText("Jemanden einladen").performClick()
@@ -396,16 +400,57 @@ class StoreScreenshots {
             }
             container.wallpapers.set(Wallpapers.APP, Wallpaper(ChatBackground.PHOTO, dim = 65), jpeg)
             save("j2_foto$end")
-            compose.onNodeWithTag("tab/settings").performClick()
-            compose.await("App-Hintergrund")
+            compose.openSettings(SettingsPage.APPEARANCE)
             save("j3_einstellungen$end")
             compose.onNodeWithText("App-Hintergrund").press()
             compose.await("Abschwächen")
             save("j4_auswahl$end")
             compose.onNodeWithContentDescription("Zurück").performClick()
             compose.await("App-Hintergrund")
+            compose.back()
             compose.onNodeWithTag("tab/chats").performClick()
             compose.await("Bis später!")
+        }
+    }
+
+    @Test
+    fun stile() {
+        for ((name, verified) in listOf("kathrin" to true, "opa_heinz" to false, "lisa_m" to false)) {
+            container.store.saveContact(Contact(name, "acc", ByteArray(33), verified))
+        }
+        say("lisa_m", "Danke für die Fotos!", false, 190)
+        say("opa_heinz", "Das klappt ja prima 👍", false, 42, read = false)
+        say("kathrin", "Moin! Kommst du am Samstag mit?", false, 14)
+        say("kathrin", "Klar, bin dabei.", true, 12)
+        say("kathrin", "Passt. Glück auf!", false, 3)
+        everyStyle { end ->
+            compose.await("Passt. Glück auf!")
+            save("s1_chats$end")
+            compose.onNodeWithText("kathrin").performClick()
+            compose.await("Klar, bin dabei.")
+            save("s2_chat$end")
+            compose.back()
+            compose.onNodeWithTag("tab/settings").performClick()
+            save("s3_einstellungen$end")
+            compose.openPage(SettingsPage.APPEARANCE)
+            save("s4_aussehen$end")
+            compose.back()
+            compose.onNodeWithTag("tab/chats").performClick()
+        }
+    }
+
+    @Test
+    fun startbild() = everyStyle { end ->
+        compose.await(EMPTY)
+        save("s5_start$end")
+    }
+
+    private fun everyStyle(block: (String) -> Unit) {
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        for (style in AppStyle.entries) for (dark in listOf(false, true)) {
+            container.settings.setStyle(style)
+            container.settings.setThemeMode(if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
+            block("_" + style.name.lowercase() + if (dark) "_dunkel" else "_hell")
         }
     }
 }

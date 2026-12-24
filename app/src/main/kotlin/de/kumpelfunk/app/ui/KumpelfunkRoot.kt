@@ -30,8 +30,13 @@ private const val CONTACT = "contact/"
 const val CHATS = "chats"
 const val CONTACTS = "contacts"
 private const val ADD = "add"
+/** Öffnet gleich die Kamera. */
+private const val ADD_SCAN = "add/scan"
+/** Dahinter steht, wohin „Zurück“ führt. */
+private const val OWN_CODE = "owncode/"
 private const val INVITE = "invite"
 const val SETTINGS = "settings"
+private const val SETTINGS_PAGE = "settings/"
 private const val CHAT = "chat/"
 private const val VERIFY = "verify/"
 private const val WALLPAPER = "wallpaper/"
@@ -107,7 +112,10 @@ fun KumpelfunkRoot(
             current.startsWith(CONTACT) -> CHAT + current.removePrefix(CONTACT)
             current.startsWith(ADD_MEMBERS) -> "$CONTACT#" + current.removePrefix(ADD_MEMBERS)
             current == NEW_GROUP || current == INVITE -> ADD
-            current in setOf(WALLPAPER, WALLPAPER + Wallpapers.APP, BACKUP, LICENSES) -> SETTINGS
+            current == WALLPAPER || current == WALLPAPER + Wallpapers.APP -> SETTINGS_PAGE + SettingsPage.APPEARANCE
+            current == LICENSES -> SETTINGS_PAGE + SettingsPage.HELP
+            current == BACKUP || current.startsWith(SETTINGS_PAGE) -> SETTINGS
+            current.startsWith(OWN_CODE) -> current.removePrefix(OWN_CODE)
             current.startsWith(WALLPAPER) -> CONTACT + current.removePrefix(WALLPAPER)
             current.startsWith(CHAT) && inside && chat in hidden.orEmpty() -> HIDDEN
             else -> CHATS
@@ -136,6 +144,11 @@ fun KumpelfunkRoot(
                     inside = true
                     route = HIDDEN
                 },
+                onShowCode = { route = OWN_CODE + CHATS }, onScan = {
+                    // Sonst wüsste der Bildschirm noch vom letzten Mal, dass die Kamera schon offen war.
+                    states.removeState("$generation/$ADD_SCAN")
+                    route = ADD_SCAN
+                },
                 onOpen = { route = CHAT + it },
             )
             current == HIDDEN -> HiddenScreen(container, onBack = back, onOpen = { route = CHAT + it })
@@ -143,13 +156,18 @@ fun KumpelfunkRoot(
                 container, bottomBar, onAdd = { route = ADD }, onOpen = { route = CHAT + it },
             )
             current == SETTINGS -> SettingsScreen(
-                container, deviceSecure, bottomBar, onWallpaper = { route = WALLPAPER },
-                onAppWallpaper = { route = WALLPAPER + Wallpapers.APP }, onBackup = { route = BACKUP },
-                onLicenses = { route = LICENSES },
+                container, bottomBar, onPage = { route = SETTINGS_PAGE + it }, onBackup = { route = BACKUP },
+                onCode = { route = OWN_CODE + SETTINGS },
             )
+            current.startsWith(SETTINGS_PAGE) -> SettingsPageScreen(
+                container, SettingsPage.valueOf(current.removePrefix(SETTINGS_PAGE)), deviceSecure, onBack = back,
+                onWallpaper = { route = WALLPAPER }, onAppWallpaper = { route = WALLPAPER + Wallpapers.APP }, onLicenses = { route = LICENSES },
+            )
+            current.startsWith(OWN_CODE) -> OwnCodeScreen(container, onBack = back)
             current.startsWith(WALLPAPER) -> WallpaperScreen(container, current.removePrefix(WALLPAPER).ifEmpty { null }, onDone = back)
-            current == ADD -> AddContactScreen(
+            current == ADD || current == ADD_SCAN -> AddContactScreen(
                 container, onBack = back, onAdded = { route = CHAT + it }, onGroup = { route = NEW_GROUP }, onInvite = { route = INVITE },
+                scanNow = current == ADD_SCAN,
             )
             current == INVITE -> InviteScreen(container, onBack = back, onJoined = { route = CHAT + it })
             current == NEW_GROUP -> PickMembersScreen(container, null, onBack = back, onDone = { route = CHAT + it })

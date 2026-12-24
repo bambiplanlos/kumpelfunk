@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.ui
 
+import de.kumpelfunk.app.data.AppStyle
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -47,7 +48,6 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -285,19 +285,17 @@ private fun ChatContent(
         shown[0] = key
     }
 
-    Scaffold(topBar = {
-        TopAppBar(
+    val chatColor = chatColor(username, title)
+    val colorful = LocalStyle.current == AppStyle.COLORFUL
+    Scaffold(topBar = { StyledHeader(chatColor) {
+        GrowingTopBar(
+            colors = headerBarColors(chatColor),
             title = {
                 Row(Modifier.clickable(enabled = contact?.request != true, onClick = onContact), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (groupId == null) Avatar(username, 38.dp) else Avatar(title, 38.dp, user = null)
+                    val ring = Color.White.takeIf { colorful }
+                    if (groupId == null) Avatar(username, 38.dp, verified = contact?.verified == true, ring = ring) else Avatar(title, 38.dp, user = null, ring = ring)
                     Column {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleMedium,
-                            )
-                            if (contact?.verified == true) VerifiedIcon()
-                        }
+                        Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
                         contact?.takeIf { it.nickname != null }?.let { Text(it.ownTitle, style = MaterialTheme.typography.labelSmall) }
                         group?.let {
                             Text(
@@ -320,7 +318,7 @@ private fun ChatContent(
                 if (groupId == null && reachable) CallButtons(container, username) { callError = it }
             },
         )
-    }) { padding ->
+    } }) { padding ->
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()) {
             ConnectionBanner(container)
             contact?.takeIf { it.request }?.let {
@@ -518,7 +516,9 @@ private fun MessageBubble(
     val openMenu = { if (onReply != null || text != null) menu = true }
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
-    val ink = if (message.outgoing) colors.onPrimaryContainer else colors.onSurface
+    val own = styleColors()
+    val ink = if (message.outgoing) own.onOutgoing else colors.onSurface
+    val sender = avatarColor(message.sender ?: message.chat).takeIf { LocalStyle.current == AppStyle.COLORFUL }
     val corners = if (message.outgoing) RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp) else RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp)
     val glow by animateColorAsState(if (highlighted) colors.primary.copy(alpha = .25f) else Color.Transparent, label = "glow")
     SwipeToReply(onReply) {
@@ -529,7 +529,7 @@ private fun MessageBubble(
             Box {
                 Column(
                     Modifier.widthIn(max = 300.dp).clip(corners)
-                        .background(if (message.outgoing) colors.primaryContainer else incomingBubble(colors))
+                        .background(if (message.outgoing) own.outgoing else incomingBubble(colors, sender))
                         .combinedClickable(
                             interactionSource = null, indication = null, onLongClickLabel = stringResource(R.string.message_actions),
                             onLongClick = openMenu, onClick = {},
@@ -537,7 +537,7 @@ private fun MessageBubble(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     if (showSender) Text(
-                        displayName(message.sender.orEmpty()), color = senderColor(message.sender.orEmpty(), !colors.isLight()),
+                        displayName(message.sender.orEmpty()), color = if (sender != null) senderOnTint(sender, !colors.isLight()) else senderColor(message.sender.orEmpty(), !colors.isLight()),
                         style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     message.content?.replyTo?.let { id ->
@@ -563,7 +563,7 @@ private fun MessageBubble(
                             clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
                             color = if (message.outgoing) ink else colors.onSurfaceVariant,
                         )
-                        StateSign(message.state, ink, onResend = {
+                        StateSign(message.state, ink, if (message.outgoing) own.errorOnOutgoing else colors.error, onResend = {
                             scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
                         })
                     }
@@ -608,7 +608,7 @@ private fun TimerNotice(container: AppContainer, message: StoredMessage, content
     val scope = rememberCoroutineScope()
     Column(Modifier.fillMaxWidth().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Pill(timerNotice(LocalContext.current, displayName(message.chat), message.outgoing, content.seconds))
-        StateSign(message.state, MaterialTheme.colorScheme.onSurfaceVariant, onResend = {
+        StateSign(message.state, MaterialTheme.colorScheme.onSurfaceVariant, MaterialTheme.colorScheme.error, onResend = {
             scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
         })
     }
@@ -629,9 +629,8 @@ private fun MessageContent(container: AppContainer, player: VoicePlayer, message
 }
 
 @Composable
-private fun StateSign(state: MessageState, ink: Color, onResend: () -> Unit) {
+private fun StateSign(state: MessageState, ink: Color, error: Color, onResend: () -> Unit) {
     val style = MaterialTheme.typography.labelSmall
-    val error = MaterialTheme.colorScheme.error
     when (state) {
         MessageState.WAITING -> Sign("🕓", stringResource(R.string.state_waiting), ink)
         MessageState.SENT -> Sign("✓", stringResource(R.string.state_sent), ink)

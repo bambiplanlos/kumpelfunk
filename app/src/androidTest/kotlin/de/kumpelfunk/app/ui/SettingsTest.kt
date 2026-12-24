@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.core.app.ApplicationProvider
 import de.kumpelfunk.app.BuildConfig
 import de.kumpelfunk.app.data.Accent
+import de.kumpelfunk.app.data.AppStyle
 import de.kumpelfunk.app.data.ChatBackground
 import de.kumpelfunk.app.data.Settings
 import de.kumpelfunk.app.data.TextSize
@@ -81,7 +82,7 @@ class SettingsTest {
         show(deviceSecure = false)
         compose.await("bob")
         compose.waitUntil(WAIT) { api.logins == 1 }
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.HELP)
         compose.onNodeWithTag("server").performTextReplacement("http://unsicher")
         compose.onNodeWithText("Adresse übernehmen").assertIsNotEnabled()
         compose.onNodeWithTag("server").performTextReplacement("https://192.168.1.5:8443/")
@@ -101,7 +102,7 @@ class SettingsTest {
     fun ohneGeraetesperreHinweisStattAussperren() {
         show(deviceSecure = false)
         compose.await("bob")
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.PRIVACY)
         compose.onNodeWithTag("lock").assertIsNotEnabled().assertIsOff()
         compose.onNodeWithText("Richte zuerst in Android eine Bildschirmsperre ein.").assertExists()
     }
@@ -110,7 +111,7 @@ class SettingsTest {
     fun aussehenWirdGespeichert() {
         show(deviceSecure = false)
         compose.await("bob")
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.APPEARANCE)
         compose.onNodeWithText("Dunkel").performClick()
         compose.onNodeWithContentDescription("Blau").performClick().assertIsSelected()
         compose.onNodeWithText("Sehr groß").press()
@@ -126,9 +127,71 @@ class SettingsTest {
         stored.edit().clear().commit()
         Settings(context, "aussehen").setAccent(Accent.PURPLE)
         assertEquals(Accent.PURPLE, Settings(context, "aussehen").accent.value)
-        stored.edit().putString("accent", "GIBT_ES_NICHT").putString("textSize", "").commit()
+        assertEquals(AppStyle.SEAM, Settings(context, "aussehen").style.value)
+        Settings(context, "aussehen").setStyle(AppStyle.TIDY)
+        assertEquals(AppStyle.TIDY, Settings(context, "aussehen").style.value)
+        stored.edit().putString("accent", "GIBT_ES_NICHT").putString("textSize", "").putString("style", "GIBT_ES_NICHT").commit()
+        assertEquals(AppStyle.SEAM, Settings(context, "aussehen").style.value)
         assertEquals(Accent.COPPER, Settings(context, "aussehen").accent.value)
         assertEquals(TextSize.NORMAL, Settings(context, "aussehen").textSize.value)
+    }
+
+    @Test
+    fun jedeEinstellungIstErreichbar() {
+        show(deviceSecure = true)
+        compose.waitUntil(WAIT) { onSuccess != null }
+        compose.runOnIdle { onSuccess!!() }
+        compose.await("bob")
+        fun page(page: SettingsPage, tags: List<String>, texts: List<String>) {
+            compose.openSettings(page)
+            for (tag in tags) compose.onNodeWithTag(tag).assertExists(page.name)
+            for (text in texts) compose.await(text)
+            compose.back()
+        }
+        page(SettingsPage.APPEARANCE, emptyList(), listOf("Stil", "Farbe", "Schriftgröße der Nachrichten", "Chat-Hintergrund", "App-Hintergrund"))
+        page(SettingsPage.PRIVACY, listOf("lock", "screenshots"), listOf("Versteckte Chats"))
+        page(SettingsPage.NOTIFICATIONS, listOf("callName"), emptyList())
+        page(SettingsPage.HELP, emptyList(), listOf("Lizenzen", "Datenschutzerklärung"))
+        page(SettingsPage.ACCOUNT, emptyList(), listOf("Name ändern", "Bild wählen", "Kennung deines Kontos: anna", "Konto löschen"))
+        compose.onNodeWithTag("settings/BACKUP").press()
+        compose.await("Jetzt sichern")
+    }
+
+    @Test
+    fun zurueckFuehrtZurUnterseite() {
+        show(deviceSecure = false)
+        compose.await("bob")
+        compose.openSettings(SettingsPage.APPEARANCE)
+        for (row in listOf("Chat-Hintergrund", "App-Hintergrund")) {
+            compose.onNodeWithText(row).press()
+            compose.await("Übernehmen")
+            compose.back()
+            compose.await("Schriftgröße der Nachrichten")
+        }
+        compose.back()
+        compose.openPage(SettingsPage.HELP)
+        compose.onNodeWithText("Lizenzen").press()
+        compose.waitUntil(WAIT) { compose.count("Datenschutzerklärung") == 0 }
+        compose.back()
+        compose.await("Datenschutzerklärung")
+        compose.back()
+        compose.onNodeWithTag("settings/HELP").assertExists()
+    }
+
+    @Test
+    fun privatsphaereVerraetNichts() {
+        show(deviceSecure = false)
+        compose.await("bob")
+        compose.onNodeWithTag("tab/settings").performClick()
+        compose.await("Sperre, Screenshots, Verstecken")
+        compose.await("anna")
+        val before = compose.texts()
+        container.store.saveHiddenCode("apfel77")
+        container.store.setHidden("bob", true)
+        compose.onNodeWithTag("tab/chats").performClick()
+        compose.await(EMPTY)
+        compose.onNodeWithTag("tab/settings").performClick()
+        compose.waitUntil(WAIT) { compose.texts() == before }
     }
 
     @Test
@@ -136,7 +199,7 @@ class SettingsTest {
         show(deviceSecure = false)
         compose.await("bob")
         compose.waitUntil(WAIT) { secureFlag() }
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.PRIVACY)
         compose.onNodeWithTag("screenshots").assertIsOff().press()
         compose.waitUntil(WAIT) { !secureFlag() }
         compose.onNodeWithTag("screenshots").assertIsOn()
@@ -148,7 +211,7 @@ class SettingsTest {
     fun lizenzenNennenDieBausteine() {
         show(deviceSecure = false)
         compose.await("bob")
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.HELP)
         compose.onNodeWithText("Lizenzen").press()
         fun named(name: String) = compose.onAllNodesWithText(name, substring = true).fetchSemanticsNodes().isNotEmpty()
         compose.waitUntil(WAIT) { named("libsignal (org.signal)") }

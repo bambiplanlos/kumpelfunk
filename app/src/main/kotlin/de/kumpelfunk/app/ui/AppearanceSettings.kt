@@ -47,14 +47,17 @@ fun messageStyle(size: TextSize): TextStyle = LocalTextStyle.current.let {
 }
 
 @Composable
-fun AppearanceSettings(container: AppContainer, onWallpaper: () -> Unit, onAppWallpaper: () -> Unit) = Group(stringResource(R.string.appearance)) {
+fun AppearanceSettings(container: AppContainer, onWallpaper: () -> Unit, onAppWallpaper: () -> Unit) = Group {
     val settings = container.settings
     val mode by settings.themeMode.collectAsStateWithLifecycle()
     val accent by settings.accent.collectAsStateWithLifecycle()
     val wallpapers by container.wallpapers.chosen.collectAsStateWithLifecycle()
     val wallpaper = container.wallpapers.of(null, wallpapers)
     val size by settings.textSize.collectAsStateWithLifecycle()
+    val style by settings.style.collectAsStateWithLifecycle()
     Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
+        Text(stringResource(R.string.style))
+        StylePicker(style, accent, !MaterialTheme.colorScheme.isLight(), settings::setStyle)
         Choices(null, mode, settings::setThemeMode, listOf(
             ThemeMode.AUTO to R.string.theme_auto, ThemeMode.LIGHT to R.string.theme_light, ThemeMode.DARK to R.string.theme_dark,
         ))
@@ -71,8 +74,8 @@ fun AppearanceSettings(container: AppContainer, onWallpaper: () -> Unit, onAppWa
             Text(
                 stringResource(R.string.appearance_preview),
                 Modifier.padding(12.dp).align(Alignment.CenterEnd).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp))
-                    .background(colors.primaryContainer).padding(horizontal = 12.dp, vertical = 8.dp),
-                color = colors.onPrimaryContainer, style = messageStyle(size),
+                    .background(styleColors().outgoing).padding(horizontal = 12.dp, vertical = 8.dp),
+                color = styleColors().onOutgoing, style = messageStyle(size),
             )
         }
     }

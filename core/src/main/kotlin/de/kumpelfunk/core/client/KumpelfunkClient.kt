@@ -1484,15 +1484,18 @@ class KumpelfunkClient(
     /** Der Name reist bei jeder Gruppennachricht mit. Er wartet nur einmal, sonst wäre bald kein Platz mehr. */
     private fun holdName(from: String, id: String, name: String?, key: String) {
         if (name == null) return
-        val waiting = store.reactions(UNCONFIRMED + from).filter { it.sender == key }.mapNotNull { (it.content as? Content.Reaction)?.name }
+        val waiting = store.reactions(UNCONFIRMED + from).filter { it.sender == HELD_FOR + key }.mapNotNull { (it.content as? Content.Reaction)?.name }
         if (waiting.lastOrNull() != name) holdUntilConfirmed(from, id, Content.Reaction("", null, name = name), key)
     }
 
     /** Wartet unsichtbar. [StoredMessage.sender] merkt sich, für welchen Schlüssel. */
     private fun holdUntilConfirmed(from: String, id: String, content: Content, key: String) {
         val chat = UNCONFIRMED + from
-        if (store.messages(chat).size + store.reactions(chat).size >= MAX_HELD) return
-        store.saveMessage(StoredMessage(id, chat, false, content, MessageState.RECEIVED, clock.millis(), true, sender = key))
+        val waiting = store.messages(chat) + store.reactions(chat)
+        val sender = HELD_FOR + key
+        // Eine Flut unter einem falschen Schlüssel nimmt dem echten nicht den Platz.
+        if (waiting.size >= 3 * MAX_HELD || waiting.count { it.sender == sender } >= MAX_HELD) return
+        store.saveMessage(StoredMessage(id, chat, false, content, MessageState.RECEIVED, clock.millis(), true, sender = sender))
     }
 
     private fun keyName(key: ByteArray) = hex(sha256(key))
@@ -1501,8 +1504,15 @@ class KumpelfunkClient(
     /** Nur was unter genau dem bestätigten Schlüssel kam, gilt jetzt. */
     private fun releaseConfirmed(username: String, key: ByteArray) {
         val chat = UNCONFIRMED + username
-        val waiting = (store.messages(chat) + store.reactions(chat)).filter { it.sender == keyName(key) }
+        val (marked, old) = (store.messages(chat) + store.reactions(chat)).partition { it.sender.orEmpty().startsWith(HELD_FOR) }
+        val waiting = marked.filter { it.sender == HELD_FOR + keyName(key) }
         store.deleteMessages(chat)
+        // Der andere glaubt vielleicht, dass sich hier alles löscht. Das darf nicht unbemerkt verloren gehen.
+        old.lastOrNull { it.content is Content.Timer }?.let {
+            store.saveMessage(
+                it.copy(chat = username, sender = null, content = Content.GroupNotice(Content.GroupChange.TIMER_UNSURE), timestamp = clock.millis(), read = false),
+            )
+        }
         releaseUnvouched()
         val listed = store.contact(username)?.listed == true
         for (message in waiting) when (val content = message.content) {
@@ -1969,6 +1979,8 @@ class KumpelfunkClient(
         private const val HELD = "?"
         /** Wartet auf die Bestätigung eines neuen Schlüssels. Der Doppelpunkt kommt in keiner Gruppenkennung vor. */
         private const val UNCONFIRMED = HELD + "key:"
+        /** Vor dem Schlüssel, für den etwas wartet. Ohne diese Marke stammt es aus 1.15 oder älter, kann falsch zugeordnet sein und verfällt. */
+        private const val HELD_FOR = "2 "
         /** Wartet, weil der Schlüssel eines Mitglieds nicht zur Angabe des Verwalters passt. Je Gruppe und Mitglied. */
         private const val UNVOUCHED = HELD + "vouch:"
         private const val KEY_AGAIN_MILLIS = 60L * 60 * 1000

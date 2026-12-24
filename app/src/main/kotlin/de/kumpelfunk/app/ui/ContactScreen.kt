@@ -19,7 +19,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,7 +68,7 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
     val title = contact?.title ?: username
     val ownTitle = contact?.ownTitle ?: username
 
-    Scaffold(topBar = { TopAppBar({ Text(stringResource(R.string.contact_title)) }, navigationIcon = { BackButton(onBack) }) }) { padding ->
+    Scaffold(topBar = { PageBar(stringResource(R.string.contact_title), onBack) }) { padding ->
         Column(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(16.dp),

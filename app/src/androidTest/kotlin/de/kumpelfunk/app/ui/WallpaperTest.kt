@@ -88,7 +88,7 @@ class WallpaperTest {
     @Test
     fun fuerAlleUndFuerEinenChat() {
         show()
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.APPEARANCE)
         compose.onNodeWithText("Chat-Hintergrund").press()
         awaitPreview(ChatBackground.PLAIN)
         compose.onNodeWithText("Übernehmen").assertIsNotEnabled()
@@ -98,6 +98,7 @@ class WallpaperTest {
         apply()
         compose.await("Aussehen")
         assertEquals(Wallpaper(ChatBackground.FOREST), walls.of("bob"))
+        compose.back()
 
         compose.onNodeWithTag("tab/chats").performClick()
         compose.onNodeWithText("bob").performClick()
@@ -134,6 +135,7 @@ class WallpaperTest {
             compose.onNodeWithTag("tab/$tab").performClick()
             compose.onNodeWithTag("backdrop").assertExists()
         }
+        compose.openPage(SettingsPage.APPEARANCE)
         compose.onNodeWithText("App-Hintergrund").press()
         awaitPreview(ChatBackground.PHOTO)
         compose.onNodeWithTag("backdrop").assertDoesNotExist()
@@ -151,6 +153,8 @@ class WallpaperTest {
         choose("Schlicht")
         apply()
         compose.await("Aussehen")
+        compose.back()
+        compose.onNodeWithTag("settings/APPEARANCE").assertExists()
         compose.onNodeWithTag("backdrop").assertDoesNotExist()
         assertTrue(walls.chosen.value.isEmpty())
     }
@@ -167,7 +171,7 @@ class WallpaperTest {
     @Test
     fun zurueckVerwirftDieAuswahl() {
         show()
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.APPEARANCE)
         compose.onNodeWithText("Chat-Hintergrund").press()
         awaitPreview(ChatBackground.PLAIN)
         choose("Berge")
@@ -183,7 +187,7 @@ class WallpaperTest {
         walls.set(null, Wallpaper(ChatBackground.PHOTO, dim = 0), plainJpeg(Color.RED))
         val photo = walls.of(null).photo
         show()
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.APPEARANCE)
         compose.onNodeWithText("Chat-Hintergrund").press()
         awaitPreview(ChatBackground.PHOTO)
         compose.waitUntil(WAIT) { Color.red(edge("wallpaper/PHOTO")) > 230 && Color.green(edge("wallpaper/PHOTO")) < 30 }
@@ -191,6 +195,7 @@ class WallpaperTest {
         apply()
         compose.await("Aussehen")
         assertEquals(Wallpaper(ChatBackground.PHOTO, photo, 50), walls.of(null))
+        compose.back()
         compose.onNodeWithTag("tab/chats").performClick()
         compose.onNodeWithText("bob").performClick()
         compose.await("hallo")
@@ -229,7 +234,7 @@ class WallpaperTest {
             .captureToImage().asAndroidBitmap().let { it.getPixel(it.width / 2, it.height / 2) }
             .let { if (red) Color.red(it) > 230 && Color.green(it) < 30 else Color.green(it) > 230 && Color.red(it) < 30 }
         compose.waitUntil(WAIT) { shows(red = false) }
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings(SettingsPage.ACCOUNT)
         compose.await("Bild entfernen")
         compose.waitUntil(WAIT) { shows(red = true) }
         compose.onNodeWithText("Bild entfernen").press()

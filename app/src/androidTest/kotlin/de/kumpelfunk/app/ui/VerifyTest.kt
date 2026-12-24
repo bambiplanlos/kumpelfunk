@@ -96,9 +96,8 @@ class VerifyTest {
     fun hinzufuegenPerCodeGiltAlsGeprueft() {
         scan = ScanResult.Code(ContactCode.encode("bob", bobKey, "Bob"))
         show()
-        compose.await("Noch keine Chats")
-        compose.onNodeWithText("Neuer Chat").performClick()
-        compose.onNodeWithText("Code scannen").performClick()
+        compose.await(EMPTY)
+        compose.onNodeWithText("Code scannen").press()
         compose.waitUntil(WAIT) { contact()?.verified == true }
         compose.await("Bob")
         assertEquals("Bob", contact()!!.name)
@@ -108,9 +107,8 @@ class VerifyTest {
     fun hinzufuegenMitFalschemSchluesselWarnt() {
         scan = ScanResult.Code(ContactCode.encode("bob", api.addUser("eve"), "Bob"))
         show()
-        compose.await("Noch keine Chats")
-        compose.onNodeWithText("Neuer Chat").performClick()
-        compose.onNodeWithText("Code scannen").performClick()
+        compose.await(EMPTY)
+        compose.onNodeWithText("Code scannen").press()
         compose.await("Achtung: Dieser Code passt nicht zum Schlüssel dieser Person.")
         assertNull(contact())
     }
@@ -119,9 +117,8 @@ class VerifyTest {
     fun ohneKameraHilftEinBild() {
         scan = ScanResult.CameraDenied
         show()
-        compose.await("Noch keine Chats")
-        compose.onNodeWithText("Neuer Chat").performClick()
-        compose.onNodeWithText("Code scannen").performClick()
+        compose.await(EMPTY)
+        compose.onNodeWithText("Code scannen").press()
         compose.await("Kumpelfunk darf die Kamera nicht benutzen. Du kannst dir den Code als Bild schicken lassen.")
         compose.onNodeWithText("Bild mit Code öffnen").assertIsEnabled()
     }

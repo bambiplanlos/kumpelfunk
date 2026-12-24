@@ -506,6 +506,56 @@ class GroupKeysEndToEndTest {
         assertEquals(1, bob.store.messages("?vouch:$id:uwe").size)
     }
 
+    // --- Was bis zur Bestätigung eines Schlüssels wartet ---
+
+    private fun waitingName(id: String, name: String, sender: String) =
+        StoredMessage(id, "?key:uwe", false, Content.Reaction("", null, name = name), MessageState.RECEIVED, 1, true, sender = sender)
+
+    @Test
+    fun flutUnterFalschemSchluesselNimmtDemEchtenNichtDenPlatz() = e2e { scope ->
+        val (bob, uwe) = people(scope, "bob", "uwe")
+        val eve = device("eve").start(scope)
+        for (n in 1..100) bob.store.saveMessage(waitingName("e$n", "Falsch $n", "2 " + eve.mark))
+        val phone = impostor(uwe, scope, "bob")
+        phone.direct("bob", "n1", Content.Reaction("", null, name = "Uwe vom Neuen"))
+        phone.client.sendText("bob", "danach")
+        eventually("angekommen") { "danach" in bob.texts("uwe") }
+        assertNotEquals("Uwe vom Neuen", bob.store.contact("uwe")!!.name)
+        assertTrue(bob.client.confirmNewKey("uwe"))
+        assertEquals("Uwe vom Neuen", bob.store.contact("uwe")!!.name)
+        assertTrue(bob.store.reactions("?key:uwe").isEmpty())
+    }
+
+    /** Bis 1.15 konnte ein Eintrag beim falschen Schlüssel stehen. Lieber kommt der Name erst mit der nächsten Änderung. */
+    @Test
+    fun alteintragOhneMarkeVerfaellt() = e2e { scope ->
+        val (bob, uwe) = people(scope, "bob", "uwe")
+        val phone = impostor(uwe, scope, "bob")
+        phone.client.sendText("bob", "danach")
+        eventually("angekommen") { "danach" in bob.texts("uwe") }
+        val key = bob.store.reactions("?key:uwe").single().sender!!.removePrefix("2 ")
+        bob.store.saveMessage(waitingName("alt", "Falsch", key))
+        assertTrue(bob.client.confirmNewKey("uwe"))
+        assertNotEquals("Falsch", bob.store.contact("uwe")!!.name)
+        assertTrue(bob.store.reactions("?key:uwe").isEmpty())
+    }
+
+    /** Sonst glaubt der andere, dass sich hier alles löscht, und niemand merkt es. */
+    @Test
+    fun verfallenerTimerHinterlaesstEinenHinweis() = e2e { scope ->
+        val (bob, uwe) = people(scope, "bob", "uwe")
+        val phone = impostor(uwe, scope, "bob")
+        phone.client.sendText("bob", "danach")
+        eventually("angekommen") { "danach" in bob.texts("uwe") }
+        val key = bob.store.reactions("?key:uwe").single().sender!!.removePrefix("2 ")
+        bob.store.saveMessage(StoredMessage("alt", "?key:uwe", false, Content.Timer(60), MessageState.RECEIVED, 1, true, sender = key))
+        assertTrue(bob.client.confirmNewKey("uwe"))
+        assertNull(bob.store.contact("uwe")!!.timer)
+        val hint = bob.store.messages("uwe").single { it.content == Content.GroupNotice(Content.GroupChange.TIMER_UNSURE) }
+        assertFalse(hint.read)
+        assertTrue(bob.store.messages("?key:uwe").isEmpty())
+    }
+
     @Test
     fun werNachDemUpdateZuerstSchreibtBekommtAngabenTrotzdem() = e2e { scope ->
         val (all, chat) = trio(scope)
