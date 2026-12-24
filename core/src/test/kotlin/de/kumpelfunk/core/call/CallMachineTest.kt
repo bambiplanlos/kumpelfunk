@@ -15,6 +15,8 @@ import de.kumpelfunk.core.call.CallState.Idle
 import de.kumpelfunk.core.call.CallState.Incoming
 import org.junit.jupiter.api.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 
 class CallMachineTest {
@@ -325,5 +327,31 @@ class CallMachineTest {
                 assertEquals(annasVideo || bobsVideo, state.video, "$annasVideo $bobsVideo $state")
             }
         }
+    }
+
+    /** Die Kennung wählt der Anrufer. Zwei Kontakte können sich absprechen und dieselbe nehmen. */
+    @Test
+    fun neuerAnrufIstAuchMitBekannterKennungNeu() {
+        val active = CallState.Active("anna", "x", false, 0)
+        assertTrue(isNewCall(active, CallState.Incoming("carl", "x", 0, "sdp")), "anderer Kontakt")
+        assertTrue(isNewCall(active, CallState.Incoming("anna", "x", 0, "sdp")), "klingelt wieder")
+        assertTrue(isNewCall(CallState.Ended("anna", "x", true, EndReason.HANGUP), CallState.Incoming("anna", "x", 0, "sdp")), "ruft zurück")
+        assertTrue(isNewCall(CallState.Calling("anna", "x", 0), CallState.Incoming("carl", "x", 0, "sdp")))
+        assertTrue(isNewCall(CallState.Incoming("anna", "x", 0, "sdp"), CallState.Incoming("carl", "x", 0, "sdp")))
+        assertTrue(isNewCall(CallState.Idle, CallState.Calling("anna", "y", 0)))
+    }
+
+    /** Sonst gingen Stumm und Kamera mitten im Gespräch verloren. */
+    @Test
+    fun derselbeAnrufBleibtDerselbe() {
+        val calling = CallState.Calling("anna", "x", 0)
+        val incoming = CallState.Incoming("anna", "x", 0, "sdp")
+        val connecting = CallState.Connecting("anna", "x", true, 0)
+        val active = CallState.Active("anna", "x", true, 0)
+        for ((before, now) in listOf(
+            calling to calling.copy(ringing = true), calling to connecting, calling to connecting.copy(id = "a", outgoing = false),
+            incoming to incoming, incoming to connecting, connecting to active, active to active.copy(lostAt = 5),
+            active to CallState.Ended("anna", "x", true, EndReason.HANGUP), CallState.Ended("anna", "x", true, EndReason.HANGUP) to CallState.Idle,
+        )) assertFalse(isNewCall(before, now), "$before -> $now")
     }
 }

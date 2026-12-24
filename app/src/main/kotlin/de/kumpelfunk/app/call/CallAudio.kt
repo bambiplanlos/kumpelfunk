@@ -291,7 +291,8 @@ class CallAudio(
         override fun onIceCandidatesRemoved(candidates: Array<IceCandidate>) = Unit
         override fun onAddStream(stream: MediaStream) = Unit
         override fun onRemoveStream(stream: MediaStream) = Unit
-        override fun onDataChannel(channel: DataChannel) = Unit
+        /** Den einen Kanal kennen beide Seiten schon. Alles andere wäre nur dazu da, den Speicher zu füllen. */
+        override fun onDataChannel(channel: DataChannel) = channel.close()
         override fun onRenegotiationNeeded() = Unit
     }
 

@@ -46,6 +46,18 @@ sealed interface CallState {
     ) : Call
 }
 
+/**
+ * Ein Ende und der nächste Anruf können in einem Schwung ankommen, dann war dazwischen nie „kein Anruf“. Kamera und
+ * Lautsprecher des alten dürfen trotzdem nicht weitergelten. Nur wenn beide zugleich wählen, bleibt es derselbe Anruf.
+ * Die Kennung allein genügt nicht, denn die wählt der Anrufer.
+ */
+internal fun isNewCall(before: CallState, now: CallState): Boolean {
+    if (now !is CallState.Call || now is CallState.Ended) return false
+    if (before !is CallState.Call || before is CallState.Ended || before.peer != now.peer) return true
+    if (now is CallState.Incoming && before !is CallState.Incoming) return true
+    return before.id != now.id && !(before is CallState.Calling && now is CallState.Connecting)
+}
+
 sealed interface CallEvent {
     data class Dial(val peer: String, val id: String, val video: Boolean = false) : CallEvent
     /** Mit Kennung: Wer annimmt, meint den Anruf, den er gesehen hat, und nicht einen, der gerade erst kam. */

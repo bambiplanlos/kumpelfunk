@@ -7,6 +7,12 @@ import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsBytes
+import io.ktor.utils.io.ByteChannel
+import io.ktor.utils.io.writeFully
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
 import java.time.Duration
@@ -14,6 +20,8 @@ import kotlin.io.path.listDirectoryEntries
 import kotlin.random.Random
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 class BlobsTest {
     private val limit = 30 * 1024 * 1024
@@ -64,6 +72,22 @@ class BlobsTest {
         val anna = user("anna")
         for (id in listOf("..%2Fkumpelfunk.db", "..", "..%5Ckumpelfunk.db", "a".repeat(42) + ".", "a".repeat(43))) {
             assertEquals(404, download(id, anna.token).status.value, id)
+        }
+    }
+
+    /** Langsam ist erlaubt, nur Stillstand nicht. Und der Platz wird danach wieder frei. */
+    @Test
+    fun langsamerUploadKommtAnStockenderNicht() = serverTest {
+        val anna = user("anna")
+        val limits = Limits(uploadsAtOnce = 1, uploadStall = 700.milliseconds)
+        val blobs = Blobs(dir.resolve("blobs"), db, clock, limits)
+        withContext(Dispatchers.Default) {
+            val stuck = ByteChannel(autoFlush = true).also { it.writeFully(ByteArray(10)) }
+            assertEquals(Blobs.Saved.Busy, blobs.save(anna.accountId, stuck, 100))
+            assertEquals(0, files().size)
+            val slow = ByteChannel(autoFlush = true)
+            launch { repeat(8) { slow.writeFully(ByteArray(10)); delay(200) }; slow.flushAndClose() }
+            assertTrue(blobs.save(anna.accountId, slow, 80) is Blobs.Saved.Ok)
         }
     }
 

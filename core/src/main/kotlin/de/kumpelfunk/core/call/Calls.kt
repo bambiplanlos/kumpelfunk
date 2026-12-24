@@ -170,7 +170,7 @@ class Calls(
     private fun handle(event: CallEvent) {
         val before = machine.state
         val actions = machine.on(event)
-        if (before is CallState.Idle || before is CallState.Ended) if (machine.state !is CallState.Ended) {
+        if (isNewCall(before, machine.state)) {
             mutedState.value = false
             offState.value = false
             wantsLoud = event is CallEvent.Dial && event.video
@@ -211,7 +211,7 @@ class Calls(
         }
     }
 
-    /** Nur diese Coroutine fasst Ton und Kamera an. Wird sie abgebrochen, gehen Mikrofon und Kamera in jedem Fall aus. */
+    /** Nur dieser Job fasst Ton und Kamera an. Wird er abgebrochen, gehen Mikrofon und Kamera in jedem Fall aus. */
     private fun open(id: String, begin: suspend (CallVoice) -> CallEvent) {
         line?.job?.cancel()
         picture.line()
@@ -236,11 +236,14 @@ class Calls(
                     override fun videoRefused() { changeIn(id) { picture.refused() } }
                     override fun cameraLost() { changeIn(id) { picture.lost() } }
                 })
-                // Wer während des Verbindens auf „Stumm“ tippt, ändert nur [goal]. [follow] muss den Unterschied sehen.
-                val muted = goal.value.muted
-                voice.muted = muted
-                post(begin(voice))
-                follow(id, voice, goal, muted)
+                val opened = voice
+                opened.muted = goal.value.muted
+                coroutineScope {
+                    // Für sich allein, denn „Stumm“ darf nie auf das Verbinden oder die Kamera warten.
+                    launch { goal.collect { opened.muted = goal.value.muted } }
+                    post(begin(opened))
+                    follow(id, opened, goal)
+                }
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 post(CallEvent.Failed(id))
@@ -249,6 +252,8 @@ class Calls(
             }
         }
         line = Line(id, job, goal)
+        // Wer genau eben auf „Stumm“ getippt hat, traf noch die alte Leitung.
+        goal.update { it.copy(muted = mutedState.value) }
         job.start()
     }
 
@@ -256,17 +261,13 @@ class Calls(
      * Bringt die Verbindung immer auf den neuesten Stand. Was inzwischen überholt ist, entfällt. So staut sich nichts
      * vor dem Ausschalten der Kamera oder dem Auflegen, egal wie oft das Gegenüber seinen Stand ändert.
      */
-    private suspend fun follow(id: String, voice: CallVoice, goal: StateFlow<Goal>, muted: Boolean) {
-        var has = Goal(muted = muted)
+    private suspend fun follow(id: String, voice: CallVoice, goal: StateFlow<Goal>) {
+        var has = Goal(muted = goal.value.muted)
         goal.collect {
             val answer = goal.value.answer
             if (answer != null && has.answer == null) {
                 has = has.copy(answer = answer)
                 voice.accept(answer)
-            }
-            goal.value.muted.let { now ->
-                if (now != has.muted) voice.muted = now
-                has = has.copy(muted = now)
             }
             val camera = goal.value.camera
             if (camera != has.camera) {
@@ -305,6 +306,8 @@ class Calls(
             true
         } catch (_: CancellationException) {
             ensureActive()
+            // Kam der Abbruch erst, als die Kamera schon lief, ist sie noch an.
+            voice.camera(false)
             false
         } finally {
             watch.cancel()

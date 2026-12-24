@@ -26,7 +26,7 @@ import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.bearerAuth
-import io.ktor.client.request.request
+import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
@@ -38,6 +38,7 @@ import io.ktor.utils.io.readRemaining
 import io.ktor.websocket.Frame
 import io.ktor.websocket.WebSocketSession
 import io.ktor.websocket.readText
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.io.readByteArray
@@ -134,26 +135,35 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
     private suspend fun <T> call(
         method: HttpMethod, path: String, configure: HttpRequestBuilder.() -> Unit = {}, read: suspend (HttpResponse) -> T,
     ): T = network {
-        val response = http.request(baseUrl() + path) {
+        // Mit request() statt prepareRequest() läge die ganze Antwort schon im Speicher, bevor [limited] zählt.
+        http.prepareRequest(baseUrl() + path) {
             this.method = method
             token?.let { bearerAuth(it) }
             configure()
-        }
-        if (!response.status.isSuccess()) {
-            val error = try {
-                WireJson.decodeFromString(ErrorResponse.serializer(), limited(response, MAX_ANSWER).decodeToString())
-            } catch (_: IllegalArgumentException) {
-                ErrorResponse("")
+        }.execute { response ->
+            if (!response.status.isSuccess()) {
+                val error = try {
+                    WireJson.decodeFromString(ErrorResponse.serializer(), limited(response, MAX_ANSWER).decodeToString())
+                } catch (_: IllegalArgumentException) {
+                    ErrorResponse("")
+                }
+                throw ApiRejected(response.status.value, error.code, error.until)
             }
-            throw ApiRejected(response.status.value, error.code, error.until)
+            read(response)
         }
-        read(response)
     }
 
     /** Eine übergroße Antwort soll nicht den Speicher füllen und die App abstürzen lassen. */
     private suspend fun limited(response: HttpResponse, max: Long): ByteArray {
-        val bytes = response.bodyAsChannel().readRemaining(max + 1).readByteArray()
-        if (bytes.size > max) throw IOException("answer too large")
+        val body = response.bodyAsChannel()
+        val bytes = body.readRemaining(max + 1).readByteArray()
+        // Mit Grenze meldet Ktor einen Abriss nicht immer von selbst.
+        body.closedCause?.let { throw IOException("connection lost", it) }
+        if (bytes.size > max) {
+            // Ohne das wartet Ktor beim Aufräumen manchmal für immer auf den Rest.
+            response.cancel()
+            throw IOException("answer too large")
+        }
         return bytes
     }
 

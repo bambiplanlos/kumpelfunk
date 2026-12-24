@@ -393,6 +393,7 @@ class KumpelfunkClient(
         deleteChat(username)
         store.transaction {
             store.savePicture(username, null)
+            store.deleteMessages(UNCONFIRMED + username)
             store.contact(username)?.let { store.saveContact(it.copy(listed = false, request = false)) }
         }
     }
@@ -496,6 +497,7 @@ class KumpelfunkClient(
         for (contact in store.contacts()) if (contact.hidden) {
             deleteChat(contact.username)
             store.transaction {
+                store.deleteMessages(UNCONFIRMED + contact.username)
                 store.contact(contact.username)?.let { store.saveContact(it.copy(hidden = false, listed = false, nickname = null)) }
             }
         }
@@ -909,6 +911,7 @@ class KumpelfunkClient(
         } catch (e: ApiRejected) {
             when (e.status) {
                 404 -> fail(item.messageId)
+                413 -> failAll(item.messageId)
                 429 -> slowDown = true
                 else -> throw e
             }
@@ -953,6 +956,12 @@ class KumpelfunkClient(
     }
 
     private fun fail(id: String) = finish(id, MessageState.NOT_DELIVERED)
+
+    /** Die Datei nimmt der Server nicht an. In einer Gruppe betrifft das jeden, sonst ginge sie für jedes Mitglied neu hinauf. */
+    private fun failAll(id: String) {
+        val delivery = store.delivery(id) ?: return fail(id)
+        for (other in store.deliveries(delivery.chat, delivery.messageId)) if (other.state == MessageState.WAITING) fail(other.envelopeId)
+    }
 
     private fun finish(id: String, state: MessageState) = store.transaction {
         val delivery = store.delivery(id)
@@ -1291,7 +1300,8 @@ class KumpelfunkClient(
                 if (content is Content.InGroup) {
                     store.markSeen(frame.from, frame.id, clock.millis())
                     if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
-                    receiveName(frame.from, content.name)
+                    if (pending == null) receiveName(frame.from, content.name)
+                    else holdName(frame.from, frame.id, content.name, pending)
                     return@transaction receiveInGroup(frame.from, content, known)
                 }
                 if (content is Content.Reaction && content.picture != null) {
@@ -1336,7 +1346,15 @@ class KumpelfunkClient(
     private fun needsTrust(content: Content): Boolean = when (content) {
         is Content.InGroup -> content.content is Content.GroupState || content.content is Content.GroupLeave
         is Content.Reaction -> content.picture != null || content.name != null
+        is Content.Timer -> true
         else -> false
+    }
+
+    /** Der Name reist bei jeder Gruppennachricht mit. Er wartet nur einmal, sonst wäre bald kein Platz mehr. */
+    private fun holdName(from: String, id: String, name: String?, key: ByteArray) {
+        if (name == null) return
+        val waiting = store.reactions(UNCONFIRMED + from).filter { it.sender == keyName(key) }.mapNotNull { (it.content as? Content.Reaction)?.name }
+        if (waiting.lastOrNull() != name) holdUntilConfirmed(from, id, Content.Reaction("", null, name = name), key)
     }
 
     /** Wartet unsichtbar. [StoredMessage.sender] merkt sich, für welchen Schlüssel. */
@@ -1362,6 +1380,17 @@ class KumpelfunkClient(
             is Content.Reaction -> {
                 content.picture?.let { receivePicture(username, it, listed) }
                 content.name?.let { receiveName(username, it) }
+            }
+            is Content.Timer -> {
+                // Was man seitdem selbst eingestellt hat oder erst jetzt hinausgeht, bekommt das Gegenüber zuletzt. Es gilt auf beiden Seiten.
+                val outdated = store.messages(username).any {
+                    it.outgoing && it.content is Content.Timer &&
+                        (it.timestamp >= message.timestamp || it.state == MessageState.WAITING || it.state == MessageState.BLOCKED_KEY_CHANGE)
+                }
+                if (!outdated) {
+                    store.saveContact(store.contact(username)!!.copy(timer = content.seconds?.takeIf { it > 0 }))
+                    store.saveMessage(message.copy(chat = username, sender = null, timestamp = clock.millis()))
+                }
             }
             else -> Unit
         }

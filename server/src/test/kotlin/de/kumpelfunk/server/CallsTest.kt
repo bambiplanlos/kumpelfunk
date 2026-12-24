@@ -23,7 +23,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -55,10 +57,15 @@ class CallsTest {
         @Volatile var note: String? = null
         @Volatile private var others = emptyList<FakeVoice>()
         @Volatile var opening: CompletableDeferred<Unit>? = null
+        /** Die Kamera läuft schon, aber [camera] ist noch nicht zurück. Ein Abbruch kommt dann zu spät. */
+        @Volatile var late: CompletableDeferred<Unit>? = null
         override suspend fun camera(on: Boolean) {
             camera = on
             try {
-                if (on) opening?.await()
+                if (on) {
+                    opening?.await()
+                    late?.let { withContext(NonCancellable) { it.await() } }
+                }
             } catch (e: Exception) {
                 camera = false
                 throw e
@@ -89,6 +96,9 @@ class CallsTest {
             client, scope, { _: RelayResponse, events -> FakeVoice(events, gate, answering).also(voices::add) },
             { System.nanoTime() / 1_000_000 }, { busy },
         )
+        @Volatile var run: Job? = null
+        private val scope = scope
+        fun start() { run = scope.launch { client.run() } }
         val state get() = calls.state.value
         val id get() = (state as CallState.Call).id
         fun notices(chat: String): List<StoredMessage> = store.messages(chat).filter { it.content is Content.CallNotice }
@@ -104,7 +114,7 @@ class CallsTest {
             val bob = Phone(this, scope, answering)
             anna.client.register(invite(), "anna")
             bob.client.register(invite(), "bob")
-            for (phone in listOf(anna, bob)) scope.launch { phone.client.run() }
+            for (phone in listOf(anna, bob)) phone.start()
             anna.client.addContact("bob")
             bob.client.addContact("anna")
             block(anna, bob)
@@ -367,6 +377,64 @@ class CallsTest {
         anna.calls.setScreen(visible = true, unlocked = true)
         anna.calls.setCamera(true)
         eventually("geht wieder") { voice.camera && voice.sent?.first == true }
+    }
+
+    /** Nach einem Netzwechsel kommen Auflegen und neuer Anruf in einem Schwung. Dazwischen gibt es keinen Moment ohne Anruf. */
+    @Test
+    fun neuerAnrufImSelbenSchwungErbtDieKameraNicht() = calling { anna, bob ->
+        talk(anna, bob)
+        bob.calls.setCamera(true)
+        eventually("Bobs Kamera") { bob.voices.last().camera && bob.calls.loud.value != null }
+        val first = anna.id
+        val states = CopyOnWriteArrayList<CallState>()
+        val watch = CoroutineScope(Dispatchers.Unconfined).launch { bob.calls.state.collect(states::add) }
+        val run = bob.run!!
+        run.cancelAndJoin()
+        anna.calls.hangUp(first)
+        eventually("Anna fertig") { anna.state is CallState.Ended }
+        anna.calls.dial("bob")
+        eventually("Angebot unterwegs") { (anna.state as? CallState.Calling)?.offered == true }
+        delay(500)
+        bob.start()
+        eventually("klingelt neu") { (bob.state as? CallState.Incoming)?.let { it.id != first } == true }
+        assertTrue(states.none { it is CallState.Ended || it is CallState.Idle }, "beides in einem Schwung")
+        watch.cancel()
+        assertFalse(bob.calls.video.value.camera)
+        assertEquals(null, bob.calls.loud.value)
+        bob.calls.accept(bob.id)
+        eventually("sprechen") { bob.state is CallState.Active && anna.state is CallState.Active }
+        delay(500)
+        assertEquals(2, bob.voices.size)
+        assertFalse(bob.voices.last().camera)
+        assertFalse(bob.voices.first().camera && !bob.voices.first().closed)
+    }
+
+    /** Sonst zeigt die App schon „Stumm“, während der andere noch mithört. */
+    @Test
+    fun stummGiltAuchWaehrendDieKameraStartet() = calling { anna, bob ->
+        talk(anna, bob)
+        val voice = anna.voices.single()
+        voice.opening = CompletableDeferred()
+        anna.calls.setCamera(true)
+        eventually("öffnet") { voice.camera }
+        anna.calls.setMuted(true)
+        eventually("stumm, obwohl die Kamera noch startet") { voice.muted }
+        voice.opening!!.complete(Unit)
+        eventually("Bild geht hinaus") { voice.sent?.first == true }
+        assertTrue(voice.muted)
+    }
+
+    @Test
+    fun zuSpaetAbgebrocheneKameraGehtWiederAus() = calling { anna, bob ->
+        talk(anna, bob)
+        val voice = anna.voices.single()
+        val late = CompletableDeferred<Unit>().also { voice.late = it }
+        anna.calls.setCamera(true)
+        eventually("läuft") { voice.camera }
+        anna.calls.setCamera(false)
+        delay(200)
+        late.complete(Unit)
+        eventually("wieder aus") { !voice.camera }
     }
 
     @Test

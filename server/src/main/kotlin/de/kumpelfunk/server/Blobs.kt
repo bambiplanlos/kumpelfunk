@@ -15,7 +15,6 @@ import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.outputStream
-import kotlin.time.Duration.Companion.minutes
 
 @Serializable
 data class BlobResponse(val blobId: String)
@@ -45,21 +44,21 @@ class Blobs(
     sealed interface Saved {
         class Ok(val id: String) : Saved
         data object TooLarge : Saved
-        /** Zu viele auf einmal oder kein Platz. Später geht es wieder. */
+        /** Zu viele auf einmal, kein Platz oder die Leitung stockt. Später geht es wieder. */
         data object Busy : Saved
     }
 
     suspend fun save(accountId: String, input: ByteReadChannel, size: Long? = null): Saved {
         val upload = begin(accountId, size ?: MAX_SIZE.toLong()) ?: return Saved.Busy
         try {
-            return withTimeoutOrNull(MAX_TIME) { write(accountId, input) }?.let { Saved.Ok(it) } ?: Saved.TooLarge
+            return withTimeoutOrNull(limits.uploadTime) { write(accountId, input) } ?: Saved.Busy
         } finally {
             synchronized(running) { running.remove(upload) }
         }
     }
 
-    /** null, wenn die Daten oder alle wartenden Bilder des Kontos zusammen zu groß sind. */
-    private suspend fun write(accountId: String, input: ByteReadChannel): String? = withContext(Dispatchers.IO) {
+    /** Zu groß heißt: die Daten selbst oder alle wartenden Bilder des Kontos zusammen. */
+    private suspend fun write(accountId: String, input: ByteReadChannel): Saved = withContext(Dispatchers.IO) {
         val id = randomId(32)
         val part = dir.resolve("$id.part")
         try {
@@ -67,17 +66,17 @@ class Blobs(
             val buffer = ByteArray(64 * 1024)
             part.outputStream().use { output ->
                 while (true) {
-                    val count = input.readAvailable(buffer)
+                    val count = withTimeoutOrNull(limits.uploadStall) { input.readAvailable(buffer) } ?: return@withContext Saved.Busy
                     if (count < 0) break
                     total += count
-                    if (total > MAX_SIZE) return@withContext null
+                    if (total > MAX_SIZE) return@withContext Saved.TooLarge
                     output.write(buffer, 0, count)
                 }
             }
-            if (!reserve(id, accountId, Files.size(part))) return@withContext null
+            if (!reserve(id, accountId, Files.size(part))) return@withContext Saved.TooLarge
             Files.setLastModifiedTime(part, FileTime.from(clock.instant()))
             Files.move(part, dir.resolve(id))
-            id
+            Saved.Ok(id)
         } finally {
             part.deleteIfExists()
         }
@@ -111,7 +110,6 @@ class Blobs(
     companion object {
         /** 29 MB Video plus Reserve für die Verschlüsselung. */
         const val MAX_SIZE = 30 * 1024 * 1024
-        private val MAX_TIME = 20.minutes
         private val VALID_ID = Regex("[A-Za-z0-9_-]{43}")
     }
 }

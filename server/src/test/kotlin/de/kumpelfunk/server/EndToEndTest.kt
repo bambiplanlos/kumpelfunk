@@ -85,6 +85,9 @@ class EndToEndTest {
         /** Das Netz ist weg, ohne dass es jemand merkt: Nichts kommt mehr an. */
         var deaf = false
         var onSignedKeys: () -> Unit = {}
+        var uploads = 0
+
+        override suspend fun uploadBlob(data: ByteArray): String { uploads++; return real.uploadBlob(data) }
 
         override suspend fun login(username: String, sign: (ByteArray) -> ByteArray) =
             if (offline) throw IOException("offline") else real.login(username, sign)
@@ -662,6 +665,8 @@ class EndToEndTest {
     fun abbrechenVorDemStartLaesstDieVerbindungNichtGesperrt() = e2e { scope ->
         val bob = device("bob")
         repeat(40) {
+            // Sonst greift je nach Tempo die Bremse von 30 Anmeldungen je Minute.
+            clock.advance(Duration.ofMinutes(1))
             val fetch = scope.launch(Dispatchers.Default) { bob.client.fetchOnce(5.seconds) }
             if (it % 2 == 0) Thread.yield()
             bob.start(scope)
@@ -2145,5 +2150,103 @@ class EndToEndTest {
         assertTrue(bob.client.confirmNewKey("anna"))
         eventually("nach der Bestätigung gilt es") { bob.group(chat)?.name == "Gekapert" }
         assertEquals(listOf("anna", "bob", "carl", "eva"), bob.group(chat)!!.members)
+    }
+
+    /** Bob hat Anna als Kontakt, dann meldet sich unter ihrem Namen ein fremder Schlüssel. */
+    private suspend fun ServerTest.replaced(anna: Device, scope: CoroutineScope): Device {
+        anna.stop()
+        Accounts(db, clock, NameHash.load(dir)).revoke("anna")
+        return device("anna").start(scope).also { it.client.addContact("bob") }
+    }
+
+    @Test
+    fun unbestaetigterSchluesselAendertWederNamenNochTimer() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val chat = anna.client.createGroup("Echt", listOf("bob"))
+        eventually("Gruppe") { bob.group(chat) != null }
+        val newAnna = replaced(anna, scope)
+        val before = bob.store.contact("anna")!!.name
+        for (n in 1..3) {
+            newAnna.store.saveMessage(StoredMessage("n$n", "bob", true, Content.InGroup(chat.substring(1), "n$n", Content.Text("x"), "Falsch"), MessageState.WAITING, 1, true))
+            newAnna.store.putOutbox(OutboxItem("n$n", "bob", null))
+        }
+        newAnna.client.setTimer("bob", 60)
+        newAnna.client.sendText("bob", "danach")
+        eventually("angekommen") { bob.texts("anna").contains("danach") }
+        assertNotNull(bob.store.contact("anna")!!.pendingIdentityKey)
+        assertEquals(before, bob.store.contact("anna")!!.name)
+        assertNull(bob.store.contact("anna")!!.timer)
+        // Ihr neues Handy stellt sich dazu selbst vor, je nach Reihenfolge davor oder danach.
+        val names = bob.store.reactions("?key:anna").map { (it.content as Content.Reaction).name }
+        assertEquals(1, names.count { it == "Falsch" }, "derselbe Name wartet nur einmal: $names")
+        assertTrue(bob.client.confirmNewKey("anna"))
+        assertEquals(names.last(), bob.store.contact("anna")!!.name)
+        assertEquals(60, bob.store.contact("anna")!!.timer)
+        assertTrue(bob.received("anna").any { it.content == Content.Timer(60) })
+    }
+
+    /** Sonst löschte sich bei Bob nichts mehr, obwohl Anna seine Einstellung sieht. */
+    @Test
+    fun eigenerTimerGiltVorEinemAelterenWartenden() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val newAnna = replaced(anna, scope)
+        newAnna.client.setTimer("bob", 60)
+        newAnna.client.setTimer("bob", null)
+        eventually("beide warten") { bob.store.messages("?key:anna").size == 2 }
+        bob.client.setTimer("anna", 3600)
+        assertTrue(bob.client.confirmNewKey("anna"))
+        assertEquals(3600, bob.store.contact("anna")!!.timer)
+        eventually("Anna sieht dasselbe") { newAnna.store.contact("bob")!!.timer == 3600 }
+        assertTrue(bob.received("anna").none { it.content is Content.Timer })
+    }
+
+    /** Er geht nach dem Bestätigen erst hinaus und ist damit bei Anna der letzte, auch wenn er früher eingestellt wurde. */
+    @Test
+    fun eigenerNochNichtVerschickterTimerGilt() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val newAnna = replaced(anna, scope)
+        bob.stop()
+        bob.client.setTimer("anna", 60)
+        clock.advance(Duration.ofSeconds(5))
+        newAnna.client.setTimer("bob", 3600)
+        eventually("verschickt") { newAnna.sent("bob").any { it.content is Content.Timer && it.state == MessageState.SENT } }
+        bob.start(scope)
+        eventually("wartet") { bob.store.messages("?key:anna").isNotEmpty() }
+        assertTrue(bob.client.confirmNewKey("anna"))
+        assertEquals(60, bob.store.contact("anna")!!.timer)
+        eventually("Anna sieht dasselbe") { newAnna.store.contact("bob")!!.timer == 60 }
+    }
+
+    /** Ist der Platz auf dem Server voll, scheitert nur das eine Bild. */
+    @Test
+    fun vollerSpeicherHaeltAndereNachrichtenNichtAuf() = e2e(Limits(blobBytesPerAccount = 100)) { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val chat = anna.client.createGroup("Zwei", listOf("bob", "carl"))
+        val before = anna.api.uploads
+        anna.client.sendImage(chat, ByteArray(500), 1, 1)
+        anna.client.sendImage("bob", ByteArray(500), 1, 1)
+        anna.client.sendText("bob", "danach")
+        anna.client.sendText("carl", "auch")
+        eventually("Texte da") { bob.texts("anna").contains("danach") && carl.texts("anna").contains("auch") }
+        for (to in listOf(chat, "bob")) assertEquals(MessageState.NOT_DELIVERED, anna.sent(to).single { it.content is Content.Image }.state)
+        assertEquals(2, anna.api.uploads - before, "je Bild nur ein Versuch")
+    }
+
+    @Test
+    fun ablehnenUndGeheimcodeVergessenLoeschenAuchWartendes() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val newAnna = replaced(anna, scope)
+        suspend fun held() {
+            newAnna.client.setTimer("bob", 60)
+            eventually("wartet") { bob.store.messages("?key:anna").isNotEmpty() }
+        }
+        held()
+        bob.store.setHidden("anna", true)
+        bob.client.deleteHidden()
+        assertTrue(bob.store.messages("?key:anna").isEmpty())
+        newAnna.client.setTimer("bob", null)
+        held()
+        bob.client.declineRequest("anna")
+        assertTrue(bob.store.messages("?key:anna").isEmpty())
     }
 }

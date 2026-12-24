@@ -4,6 +4,9 @@ import io.ktor.server.application.ApplicationCall
 import io.ktor.server.plugins.origin
 import java.net.Inet6Address
 import java.net.InetAddress
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.minutes
 
 /** Schützt den Server davor, dass ein einzelnes Konto ihn vollschreibt. */
 data class Limits(
@@ -16,6 +19,9 @@ data class Limits(
     val waitingPerSender: Int = 300,
     val receiptsPerAccount: Int = 10_000,
     val uploadsAtOnce: Int = 3,
+    /** So lange darf ein Upload stocken. Langsam darf er sein: 30 MB brauchen mit gedrosseltem Tarif über eine Stunde. */
+    val uploadStall: Duration = 1.minutes,
+    val uploadTime: Duration = 3.hours,
     /** So viel Platz bleibt auf der Festplatte immer frei, für Datenbank, Sicherung und andere Dienste. */
     val freeDiskBytes: Long = 2L * 1024 * 1024 * 1024,
 )
