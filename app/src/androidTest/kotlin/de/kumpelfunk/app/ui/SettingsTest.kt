@@ -11,6 +11,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextReplacement
@@ -23,6 +24,9 @@ import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.app.data.ThemeMode
 import de.kumpelfunk.app.security.AppLock
 import de.kumpelfunk.core.store.Contact
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import kotlin.test.assertEquals
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -138,5 +142,32 @@ class SettingsTest {
         compose.onNodeWithTag("screenshots").assertIsOn()
         compose.onNodeWithTag("screenshots").press()
         compose.waitUntil(WAIT) { secureFlag() }
+    }
+
+    @Test
+    fun lizenzenNennenDieBausteine() {
+        show(deviceSecure = false)
+        compose.await("bob")
+        compose.onNodeWithTag("tab/settings").performClick()
+        compose.onNodeWithText("Lizenzen").press()
+        fun named(name: String) = compose.onAllNodesWithText(name, substring = true).fetchSemanticsNodes().isNotEmpty()
+        compose.waitUntil(WAIT) { named("libsignal (org.signal)") }
+        for (name in listOf("WebRTC (", "SQLCipher (")) assertEquals(true, named(name), name)
+        val text = compose.activity.assets.open("licenses.txt").bufferedReader().readText()
+        for (title in listOf("Apache License 2.0", "WebRTC", "SQLCipher", "GNU Affero General Public License 3")) {
+            assertEquals(true, "=== $title ===" in text, title)
+        }
+    }
+
+    @Test
+    fun vollbildHinweisNurWennGesperrt() {
+        var opened = 0
+        var allowed by mutableStateOf(true)
+        screen.show { KumpelfunkTheme { FullScreenCallHint(allowed) { opened++ } } }
+        assertEquals(0, compose.count("Anrufe im Vollbild erlauben"))
+        allowed = false
+        compose.await("Anrufe im Vollbild erlauben")
+        compose.onNodeWithText("Anrufe im Vollbild erlauben").performClick()
+        assertEquals(1, opened)
     }
 }

@@ -4,6 +4,7 @@ import io.ktor.utils.io.ByteReadChannel
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
 import java.nio.file.Files
 import java.nio.file.Path
@@ -14,6 +15,7 @@ import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.listDirectoryEntries
 import kotlin.io.path.outputStream
+import kotlin.time.Duration.Companion.minutes
 
 @Serializable
 data class BlobResponse(val blobId: String)
@@ -23,12 +25,41 @@ class Blobs(
     private val dir: Path,
     private val db: Database,
     private val clock: Clock,
-    private val bytesPerAccount: Long = Limits().blobBytesPerAccount,
+    private val limits: Limits = Limits(),
 ) {
+    /** Laufende Uploads mit dem Platz, den sie höchstens brauchen. */
+    private class Running(val accountId: String, val size: Long)
+
+    private val running = ArrayList<Running>()
+
     init { Files.createDirectories(dir) }
 
+    /** Belegt den Platz schon vor dem Schreiben. Sonst könnten viele Uploads zugleich die Festplatte füllen. */
+    private fun begin(accountId: String, size: Long): Running? = synchronized(running) {
+        if (running.count { it.accountId == accountId } >= limits.uploadsAtOnce) return null
+        val free = Files.getFileStore(dir).usableSpace - running.sumOf { it.size }
+        if (free - size < limits.freeDiskBytes) return null
+        Running(accountId, size).also(running::add)
+    }
+
+    sealed interface Saved {
+        class Ok(val id: String) : Saved
+        data object TooLarge : Saved
+        /** Zu viele auf einmal oder kein Platz. Später geht es wieder. */
+        data object Busy : Saved
+    }
+
+    suspend fun save(accountId: String, input: ByteReadChannel, size: Long? = null): Saved {
+        val upload = begin(accountId, size ?: MAX_SIZE.toLong()) ?: return Saved.Busy
+        try {
+            return withTimeoutOrNull(MAX_TIME) { write(accountId, input) }?.let { Saved.Ok(it) } ?: Saved.TooLarge
+        } finally {
+            synchronized(running) { running.remove(upload) }
+        }
+    }
+
     /** null, wenn die Daten oder alle wartenden Bilder des Kontos zusammen zu groß sind. */
-    suspend fun save(accountId: String, input: ByteReadChannel): String? = withContext(Dispatchers.IO) {
+    private suspend fun write(accountId: String, input: ByteReadChannel): String? = withContext(Dispatchers.IO) {
         val id = randomId(32)
         val part = dir.resolve("$id.part")
         try {
@@ -54,7 +85,7 @@ class Blobs(
 
     private fun reserve(id: String, accountId: String, size: Long): Boolean = db.tx {
         val used = query("SELECT coalesce(sum(size), 0) FROM blobs WHERE account_id = ?", accountId) { it.getLong(1) }.single()
-        if (used + size > bytesPerAccount) return@tx false
+        if (used + size > limits.blobBytesPerAccount) return@tx false
         update("INSERT INTO blobs (id, account_id, size) VALUES (?, ?, ?)", id, accountId, size)
         true
     }
@@ -80,6 +111,7 @@ class Blobs(
     companion object {
         /** 29 MB Video plus Reserve für die Verschlüsselung. */
         const val MAX_SIZE = 30 * 1024 * 1024
+        private val MAX_TIME = 20.minutes
         private val VALID_ID = Regex("[A-Za-z0-9_-]{43}")
     }
 }

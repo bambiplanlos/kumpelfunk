@@ -157,7 +157,9 @@ sealed interface Content {
     /** Eintrag über einen Anruf. Entsteht nur auf dem Handy und wird nie verschickt. [seconds] nur nach einem Gespräch. */
     @Serializable
     @SerialName("callNotice")
-    data class CallNotice(val reason: EndReason, val seconds: Int? = null, override val expiresAfter: Int? = null) : Content
+    data class CallNotice(
+        val reason: EndReason, val seconds: Int? = null, override val expiresAfter: Int? = null, val video: Boolean = false,
+    ) : Content
 
     /** Inhaltstyp aus einer neueren App-Version. */
     @Serializable
@@ -181,6 +183,31 @@ sealed interface Content {
             }
         }
 
-        fun decode(bytes: ByteArray): Content = json.decodeFromString(serializer(), bytes.decodeToString())
+        /** Echte Inhalte kommen auf höchstens fünf Ebenen. */
+        private const val MAX_DEPTH = 16
+
+        fun decode(bytes: ByteArray): Content {
+            val text = bytes.decodeToString()
+            require(depth(text) <= MAX_DEPTH) { "nested too deeply" }
+            return json.decodeFromString(serializer(), text)
+        }
+
+        /** Klammertiefe außerhalb von Zeichenketten. Zu viel davon brächte beim Lesen die ganze App zum Absturz. */
+        private fun depth(text: String): Int {
+            var depth = 0
+            var deepest = 0
+            var quoted = false
+            var index = 0
+            while (index < text.length) {
+                when (text[index]) {
+                    '\\' -> if (quoted) index++
+                    '"' -> quoted = !quoted
+                    '{', '[' -> if (!quoted) deepest = maxOf(deepest, ++depth)
+                    '}', ']' -> if (!quoted) depth--
+                }
+                index++
+            }
+            return deepest
+        }
     }
 }

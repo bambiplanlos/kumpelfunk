@@ -3,6 +3,7 @@ package de.kumpelfunk.app.call
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.telecom.DisconnectCause
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Meldet das Gespräch bei Android an. Dadurch weiß das Handy, dass telefoniert wird, und Kopfhörer, Uhr und
@@ -82,6 +84,7 @@ class CallRoute(private val context: Context, private val calls: Calls) {
         ) {
             launch { currentCallEndpoint.collect { currentState.value = it.output() } }
             launch { availableEndpoints.collect { list -> outputState.value = list.map { it.output() } } }
+            launch { loudOnce(call.id) }
             launch { for (wish in wishes) wish.endpoint?.let { requestEndpointChange(it) } }
             launch {
                 var reported = false
@@ -104,6 +107,19 @@ class CallRoute(private val context: Context, private val calls: Calls) {
         else -> DisconnectCause.LOCAL
     }
 
+    /** Video hält man vor sich, nicht ans Ohr. Einmal je Anruf, danach gilt, was man selbst wählt. */
+    private suspend fun loudOnce(id: String) {
+        calls.loud.first { it == id }
+        val list = outputState.first { it.isNotEmpty() }
+        val headphones = audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { it.type in HEADPHONES }
+        val speaker = speakerFor(list, headphones) ?: return
+        repeat(3) {
+            select(speaker)
+            // Bevor der Anruf richtig angemeldet ist, lehnt Android die Umschaltung manchmal ab.
+            if (withTimeoutOrNull(1_000) { currentState.first { it?.type == speaker.type } } != null) return
+        }
+    }
+
     private fun CallEndpointCompat.output() = Output(type, name.toString(), this)
 
     @Suppress("DEPRECATION")
@@ -123,12 +139,26 @@ class CallRoute(private val context: Context, private val calls: Calls) {
                         currentState.value = wish.copy(endpoint = null)
                     }
                 }
+                val loud = launch { loudOnce(id) }
                 calls.state.first { !runs(it, id) }
                 switching.cancel()
+                loud.cancel()
             }
         } finally {
             audio.isSpeakerphoneOn = false
             audio.mode = AudioManager.MODE_NORMAL
         }
+    }
+
+    companion object {
+        private val HEADPHONES = setOf(
+            AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_USB_HEADSET,
+            AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLUETOOTH_A2DP, AudioDeviceInfo.TYPE_BLE_HEADSET,
+        )
+
+        /** Der Lautsprecher, außer es sind Kopfhörer oder eine Freisprechanlage da. */
+        fun speakerFor(outputs: List<Output>, headphones: Boolean): Output? =
+            if (headphones || outputs.any { it.type == CallEndpointCompat.TYPE_WIRED_HEADSET || it.type == CallEndpointCompat.TYPE_BLUETOOTH }) null
+            else outputs.firstOrNull { it.type == CallEndpointCompat.TYPE_SPEAKER }
     }
 }

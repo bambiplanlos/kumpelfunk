@@ -12,13 +12,23 @@ import kotlin.io.path.readText
 
 /**
  * Stellt Zugänge für den Vermittler (coturn) aus. Er kennt dasselbe [secret] und prüft sie selbst, deshalb muss
- * niemand sie speichern. Der Name ist zufällig, sonst wüsste der Vermittler, wer gerade spricht.
+ * niemand sie speichern. Der Name ist zufällig, sonst wüsste der Vermittler, wer gerade spricht. Er bleibt vier
+ * Stunden gleich, denn coturn begrenzt die Leitungen je Name. Wem er gehört, steht nur im Arbeitsspeicher.
  */
 class Relay(private val urls: List<String>, private val secret: String) {
-    fun access(clock: Clock): RelayResponse {
+    private class Name(val value: String, val since: Long)
+
+    private val names = HashMap<String, Name>()
+
+    @Synchronized
+    private fun name(accountId: String, now: Long): String {
+        names.values.removeIf { now - it.since >= VALID.toMillis() }
+        return names.getOrPut(accountId) { Name(ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }, now) }.value
+    }
+
+    fun access(clock: Clock, accountId: String): RelayResponse {
         val expires = clock.instant().plus(VALID)
-        val name = ByteArray(16).also(random::nextBytes).joinToString("") { "%02x".format(it) }
-        val username = "${expires.epochSecond}:$name"
+        val username = "${expires.epochSecond}:${name(accountId, clock.millis())}"
         return RelayResponse(urls, username, password(secret, username), expires.toEpochMilli())
     }
 

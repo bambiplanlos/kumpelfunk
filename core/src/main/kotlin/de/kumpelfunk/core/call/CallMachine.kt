@@ -8,36 +8,46 @@ sealed interface CallState {
         val peer: String
         val id: String
         val outgoing: Boolean
+
+        /** Der Anruf begann als Videoanruf. Ob gerade ein Bild läuft, weiß der Automat nicht. */
+        val video: Boolean
     }
 
     /** Wir rufen an. [offered], sobald das Gegenüber davon wissen kann, [ringing], wenn es dort klingelt. */
     data class Calling(
         override val peer: String, override val id: String, val since: Long, val offered: Boolean = false, val ringing: Boolean = false,
+        override val video: Boolean = false,
     ) : Call {
         override val outgoing get() = true
     }
 
-    data class Incoming(override val peer: String, override val id: String, val since: Long, val offer: String) : Call {
+    data class Incoming(
+        override val peer: String, override val id: String, val since: Long, val offer: String, override val video: Boolean = false,
+    ) : Call {
         override val outgoing get() = false
     }
 
     /** Angenommen, aber noch ohne Ton. */
-    data class Connecting(override val peer: String, override val id: String, override val outgoing: Boolean, val since: Long) : Call
+    data class Connecting(
+        override val peer: String, override val id: String, override val outgoing: Boolean, val since: Long, override val video: Boolean = false,
+    ) : Call
 
     /** [lostAt] ist gesetzt, solange die Verbindung weg ist. */
     data class Active(
         override val peer: String, override val id: String, override val outgoing: Boolean, val since: Long, val lostAt: Long? = null,
+        override val video: Boolean = false,
     ) : Call
 
     /** [seconds] nur nach einem Gespräch. [rang] ist false, wenn das andere Handy nie geklingelt hat. */
     data class Ended(
         override val peer: String, override val id: String, override val outgoing: Boolean,
         val reason: EndReason, val seconds: Int? = null, val rang: Boolean = true,
+        override val video: Boolean = false,
     ) : Call
 }
 
 sealed interface CallEvent {
-    data class Dial(val peer: String, val id: String) : CallEvent
+    data class Dial(val peer: String, val id: String, val video: Boolean = false) : CallEvent
     /** Mit Kennung: Wer annimmt, meint den Anruf, den er gesehen hat, und nicht einen, der gerade erst kam. */
     data class Accept(val id: String) : CallEvent
 
@@ -67,7 +77,9 @@ sealed interface CallAction {
     data class CloseAudio(val id: String) : CallAction
 
     /** Eintrag im Chat. [seconds] nur, wenn wirklich gesprochen wurde. */
-    data class Log(val peer: String, val id: String, val outgoing: Boolean, val reason: EndReason, val seconds: Int?) : CallAction
+    data class Log(
+        val peer: String, val id: String, val outgoing: Boolean, val reason: EndReason, val seconds: Int?, val video: Boolean = false,
+    ) : CallAction
 }
 
 /**
@@ -85,10 +97,10 @@ class CallMachine(private val elapsed: () -> Long) {
     fun on(event: CallEvent): List<CallAction> = buildList {
         when (event) {
             is CallEvent.Dial -> if (state is CallState.Idle || state is CallState.Ended) {
-                state = CallState.Calling(event.peer, event.id, elapsed())
+                state = CallState.Calling(event.peer, event.id, elapsed(), video = event.video)
                 add(CallAction.CreateOffer(event.id))
             }
-            is CallEvent.Accept -> (state as? CallState.Incoming)?.takeIf { it.id == event.id }?.let { answer(it.peer, it.id, it.offer) }
+            is CallEvent.Accept -> (state as? CallState.Incoming)?.takeIf { it.id == event.id }?.let { answer(it.peer, it.id, it.offer, it.video) }
             is CallEvent.HangUp -> if ((state as? CallState.Call)?.id == event.id) finish(if (state is CallState.Incoming) EndReason.DECLINED else EndReason.HANGUP)
             CallEvent.Dismiss -> if (state is CallState.Ended) state = CallState.Idle
             is CallEvent.Signals -> {
@@ -98,13 +110,13 @@ class CallMachine(private val elapsed: () -> Long) {
             }
             is CallEvent.OfferReady -> (state as? CallState.Calling)?.takeIf { it.id == event.id && !it.offered }?.let {
                 state = it.copy(offered = true)
-                send(it.peer, it.id, CallSignal.Kind.OFFER, event.sdp)
+                send(it.peer, it.id, CallSignal.Kind.OFFER, event.sdp, video = it.video)
             }
             is CallEvent.AnswerReady -> (state as? CallState.Connecting)?.takeIf { it.id == event.id && !it.outgoing }?.let {
                 send(it.peer, it.id, CallSignal.Kind.ANSWER, event.sdp)
             }
             is CallEvent.AudioConnected -> when (val now = state) {
-                is CallState.Connecting -> if (now.id == event.id) state = CallState.Active(now.peer, now.id, now.outgoing, elapsed())
+                is CallState.Connecting -> if (now.id == event.id) state = CallState.Active(now.peer, now.id, now.outgoing, elapsed(), video = now.video)
                 is CallState.Active -> if (now.id == event.id) state = now.copy(lostAt = null)
                 else -> Unit
             }
@@ -124,7 +136,7 @@ class CallMachine(private val elapsed: () -> Long) {
         when (signal.kind) {
             CallSignal.Kind.RINGING -> if (now is CallState.Calling) state = now.copy(ringing = true)
             CallSignal.Kind.ANSWER -> if (now is CallState.Calling) {
-                state = CallState.Connecting(now.peer, now.id, true, elapsed())
+                state = CallState.Connecting(now.peer, now.id, true, elapsed(), now.video)
                 if (signal.sdp == null) finish(EndReason.FAILED) else add(CallAction.AcceptAnswer(now.id, signal.sdp))
             }
             CallSignal.Kind.END -> finish(
@@ -136,7 +148,7 @@ class CallMachine(private val elapsed: () -> Long) {
 
     private fun MutableList<CallAction>.receiveOffer(from: String, signal: CallSignal, age: Long, phoneBusy: Boolean) {
         if (signal.sdp == null || !seen.add(from, signal.id)) return
-        val missed = CallAction.Log(from, signal.id, false, EndReason.MISSED, null)
+        val missed = CallAction.Log(from, signal.id, false, EndReason.MISSED, null, signal.video)
         if (over.contains(from, signal.id) || age > MAX_AGE) {
             add(missed)
             return
@@ -144,10 +156,12 @@ class CallMachine(private val elapsed: () -> Long) {
         val now = state
         if (now is CallState.Calling && now.peer == from) {
             // Beide rufen gleichzeitig an. Beide Handys kennen beide Kennungen und wählen dieselbe.
+            // Wollte einer von beiden Video, ist es für beide ein Videoanruf.
+            val video = now.video || signal.video
             if (signal.id < now.id) {
                 add(CallAction.CloseAudio(now.id))
-                answer(from, signal.id, signal.sdp)
-            }
+                answer(from, signal.id, signal.sdp, video)
+            } else state = now.copy(video = video)
             return
         }
         // Wer neu anruft, während sein voriger Anruf noch klingelt, dessen App wurde wohl beendet.
@@ -158,12 +172,12 @@ class CallMachine(private val elapsed: () -> Long) {
             add(missed)
             return
         }
-        state = CallState.Incoming(from, signal.id, elapsed(), signal.sdp)
+        state = CallState.Incoming(from, signal.id, elapsed(), signal.sdp, signal.video)
         send(from, signal.id, CallSignal.Kind.RINGING)
     }
 
-    private fun MutableList<CallAction>.answer(peer: String, id: String, offer: String) {
-        state = CallState.Connecting(peer, id, false, elapsed())
+    private fun MutableList<CallAction>.answer(peer: String, id: String, offer: String, video: Boolean) {
+        state = CallState.Connecting(peer, id, false, elapsed(), video)
         add(CallAction.CreateAnswer(id, offer))
     }
 
@@ -186,14 +200,14 @@ class CallMachine(private val elapsed: () -> Long) {
         val seconds = (now as? CallState.Active)?.let { ((elapsed() - it.since) / 1000).toInt() }
         if (now !is CallState.Incoming) add(CallAction.CloseAudio(now.id))
         if (tell && (now !is CallState.Calling || now.offered)) send(now.peer, now.id, CallSignal.Kind.END, reason = reason)
-        add(CallAction.Log(now.peer, now.id, now.outgoing, reason, seconds))
+        add(CallAction.Log(now.peer, now.id, now.outgoing, reason, seconds, now.video))
         state = if (now is CallState.Incoming) CallState.Idle else
-            CallState.Ended(now.peer, now.id, now.outgoing, reason, seconds, rang = now !is CallState.Calling || now.ringing)
+            CallState.Ended(now.peer, now.id, now.outgoing, reason, seconds, rang = now !is CallState.Calling || now.ringing, video = now.video)
     }
 
     private fun MutableList<CallAction>.send(
-        to: String, id: String, kind: CallSignal.Kind, sdp: String? = null, reason: EndReason? = null,
-    ) { add(CallAction.Send(to, CallSignal(id, kind, sdp = sdp, reason = reason))) }
+        to: String, id: String, kind: CallSignal.Kind, sdp: String? = null, reason: EndReason? = null, video: Boolean = false,
+    ) { add(CallAction.Send(to, CallSignal(id, kind, sdp = sdp, reason = reason, video = video))) }
 
     /** Merkt sich nur die letzten Anrufe, damit niemand den Speicher füllen kann. */
     private class Recent {

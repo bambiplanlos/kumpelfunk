@@ -29,17 +29,18 @@ import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsBytes
-import io.ktor.client.statement.bodyAsText
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
+import io.ktor.utils.io.readRemaining
 import io.ktor.websocket.Frame
 import io.ktor.websocket.WebSocketSession
 import io.ktor.websocket.readText
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.io.readByteArray
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.serializer
 import java.io.IOException
@@ -86,7 +87,7 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
         json<BlobIdResponse>(HttpMethod.Post, "/v1/blobs") { setBody(data) }.blobId
 
     override suspend fun downloadBlob(id: String): ByteArray =
-        call(HttpMethod.Get, "/v1/blobs/$id") { it.bodyAsBytes() }
+        call(HttpMethod.Get, "/v1/blobs/$id") { limited(it, MAX_BLOB) }
 
     override suspend fun deleteBlob(id: String) = call(HttpMethod.Delete, "/v1/blobs/$id") { }
 
@@ -128,7 +129,7 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
 
     private suspend inline fun <reified T> json(
         method: HttpMethod, path: String, noinline configure: HttpRequestBuilder.() -> Unit = {},
-    ): T = call(method, path, configure) { WireJson.decodeFromString(serializer<T>(), it.bodyAsText()) }
+    ): T = call(method, path, configure) { WireJson.decodeFromString(serializer<T>(), limited(it, MAX_ANSWER).decodeToString()) }
 
     private suspend fun <T> call(
         method: HttpMethod, path: String, configure: HttpRequestBuilder.() -> Unit = {}, read: suspend (HttpResponse) -> T,
@@ -140,13 +141,20 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
         }
         if (!response.status.isSuccess()) {
             val error = try {
-                WireJson.decodeFromString(ErrorResponse.serializer(), response.bodyAsText())
+                WireJson.decodeFromString(ErrorResponse.serializer(), limited(response, MAX_ANSWER).decodeToString())
             } catch (_: IllegalArgumentException) {
                 ErrorResponse("")
             }
             throw ApiRejected(response.status.value, error.code, error.until)
         }
         read(response)
+    }
+
+    /** Eine übergroße Antwort soll nicht den Speicher füllen und die App abstürzen lassen. */
+    private suspend fun limited(response: HttpResponse, max: Long): ByteArray {
+        val bytes = response.bodyAsChannel().readRemaining(max + 1).readByteArray()
+        if (bytes.size > max) throw IOException("answer too large")
+        return bytes
     }
 
     /** Macht aus allen Verbindungsfehlern eine [IOException], auch aus Abbrüchen durch die Gegenseite. */
@@ -159,6 +167,9 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
     }
 
     companion object {
+        private const val MAX_BLOB = 30L * 1024 * 1024
+        private const val MAX_ANSWER = 256L * 1024
+
         fun create(pingInterval: Duration = 60.seconds, baseUrl: () -> String): HttpServerApi = HttpServerApi(
             HttpClient(OkHttp) {
                 // Muss an OkHttp selbst gehen, die Einstellung des WebSockets-Plugins bleibt dort wirkungslos.

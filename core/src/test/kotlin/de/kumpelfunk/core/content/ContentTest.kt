@@ -83,4 +83,23 @@ class ContentTest {
     fun kaputterInhaltWirftIllegalArgument() {
         assertFailsWith<IllegalArgumentException> { Content.decode("kein json".toByteArray()) }
     }
+
+    @Test
+    fun anrufEintragMerktSichVideoUndLiestAlteEintraege() {
+        val video = Content.CallNotice(EndReason.HANGUP, 200, video = true)
+        assertEquals(video, Content.decode(video.encode()))
+        val old = """{"t":"callNotice","reason":"HANGUP","seconds":5}""".toByteArray()
+        assertEquals(Content.CallNotice(EndReason.HANGUP, 5, video = false), Content.decode(old))
+    }
+
+    /** Sonst stürzte die App ab, bevor sie den Empfang bestätigt, und bekäme dieselbe Nachricht immer wieder. */
+    @Test
+    fun tiefVerschachteltesIstUnlesbarStattEinAbsturz() {
+        val open = """{"t":"group","group":"g","id":"i","content":"""
+        val deep = open.repeat(1_400) + """{"t":"text","text":"x"}""" + "}".repeat(1_400)
+        kotlin.test.assertFailsWith<IllegalArgumentException> { Content.decode(deep.toByteArray()) }
+        // Klammern im Text zählen nicht.
+        val text = Content.Text("{[".repeat(500) + "\\\"{")
+        assertEquals(text, Content.decode(text.encode()))
+    }
 }

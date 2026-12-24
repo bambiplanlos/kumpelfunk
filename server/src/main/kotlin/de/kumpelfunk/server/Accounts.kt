@@ -70,9 +70,11 @@ class Accounts(private val db: Database, private val clock: Clock, private val n
     /**
      * Zieht ein Konto auf ein neues Handy um. Mit der neuen Kontonummer verlieren alle alten Anmeldungen ihre
      * Gültigkeit, und Absender merken, dass sie eine neue Sitzung brauchen. Was noch auf das alte Handy wartet,
-     * kann das neue nicht lesen, also gilt es als nicht zugestellt.
+     * kann das neue nicht lesen, also gilt es als nicht zugestellt. null, wenn es [accountId] nicht mehr gibt, etwa
+     * weil gleichzeitig ein anderer Umzug lief.
      */
-    fun restore(accountId: String, request: RestoreRequest): String = db.tx {
+    fun restore(accountId: String, request: RestoreRequest): String? = db.tx {
+        if (query("SELECT 1 FROM accounts WHERE account_id = ?", accountId) { true }.isEmpty()) return@tx null
         update("PRAGMA defer_foreign_keys = ON")
         expireEnvelopes("to_account = ?", accountId, clock.millis())
         update("DELETE FROM one_time_keys WHERE account_id = ?", accountId)

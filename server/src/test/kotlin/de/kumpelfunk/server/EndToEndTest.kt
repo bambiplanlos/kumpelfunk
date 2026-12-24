@@ -2087,4 +2087,63 @@ class EndToEndTest {
             root.detachAppender(logs)
         }
     }
+
+    @Test
+    fun zuLangeAnrufkennungWirdUebergangen() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val seen = scope.signals(bob)
+        anna.client.sendCall("bob", offer("x".repeat(65)))
+        anna.client.sendCall("bob", offer("x".repeat(64)))
+        eventually("klingelt") { seen.flatten().isNotEmpty() }
+        assertEquals(listOf(64), seen.flatten().map { it.signal.id.length })
+    }
+
+    @Test
+    fun gruppenhinweiseImEinzelchatSindKeineSystemzeilen() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        fun send(id: String, content: Content) {
+            anna.store.saveMessage(StoredMessage(id, "bob", true, content, MessageState.WAITING, 1, true))
+            anna.store.putOutbox(OutboxItem(id, "bob", null))
+        }
+        send("h1", Content.GroupNotice(Content.GroupChange.REMOVED, listOf("carl")))
+        send("h2", Content.GroupState("Falsch", listOf("anna", "bob"), "anna", 1))
+        send("h3", Content.GroupLeave)
+        anna.client.sendText("bob", "danach")
+        eventually("angekommen") { bob.texts("anna").contains("danach") }
+        assertEquals(listOf(Content.Unknown, Content.Unknown, Content.Unknown, Content.Text("danach")), bob.received("anna").map { it.content })
+    }
+
+    @Test
+    fun absenderMitInternemNamenWirdVerworfen() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        bob.api.onIncoming = { frame -> if (frame is ServerFrame.Deliver) ServerFrame.Deliver(frame.id, "#0123456789abcdef", frame.fromAccountId, frame.type, frame.body, frame.age) else frame }
+        val before = bob.store.contacts().map { it.username }
+        anna.client.sendText("bob", "x")
+        delay(1_000)
+        assertEquals(before, bob.store.contacts().map { it.username })
+        assertTrue(bob.store.messages("#0123456789abcdef").isEmpty())
+    }
+
+    /** Sonst könnte ein übernommener Server als Verwalter auftreten und sich selbst in Gruppen setzen. */
+    @Test
+    fun unbestaetigterSchluesselAendertKeineGruppe() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val chat = anna.client.createGroup("Echt", listOf("bob", "carl"))
+        val id = chat.substring(1)
+        eventually("Gruppe") { bob.group(chat) != null && carl.group(chat) != null }
+        device("eva")
+        anna.stop()
+        Accounts(db, clock, NameHash.load(dir)).revoke("anna")
+        val newAnna = device("anna").start(scope)
+        newAnna.client.addContact("bob")
+        val before = bob.group(chat)
+        newAnna.forge("bob", id, "u1", Content.GroupState("Gekapert", listOf("anna", "bob", "carl", "eva"), "anna", 50))
+        newAnna.client.sendText("bob", "danach")
+        eventually("angekommen") { bob.texts("anna").contains("danach") }
+        assertNotNull(bob.store.contact("anna")!!.pendingIdentityKey)
+        assertEquals(before, bob.group(chat))
+        assertTrue(bob.client.confirmNewKey("anna"))
+        eventually("nach der Bestätigung gilt es") { bob.group(chat)?.name == "Gekapert" }
+        assertEquals(listOf("anna", "bob", "carl", "eva"), bob.group(chat)!!.members)
+    }
 }

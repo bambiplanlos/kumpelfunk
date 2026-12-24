@@ -25,6 +25,7 @@ private const val WELCOME = "welcome"
 private const val REGISTER = "register"
 private const val RESTORE = "restore"
 private const val BACKUP = "backup"
+private const val LICENSES = "licenses"
 private const val CONTACT = "contact/"
 const val CHATS = "chats"
 const val CONTACTS = "contacts"
@@ -106,7 +107,7 @@ fun KumpelfunkRoot(
             current.startsWith(CONTACT) -> CHAT + current.removePrefix(CONTACT)
             current.startsWith(ADD_MEMBERS) -> "$CONTACT#" + current.removePrefix(ADD_MEMBERS)
             current == NEW_GROUP || current == INVITE -> ADD
-            current in setOf(WALLPAPER, WALLPAPER + Wallpapers.APP, BACKUP) -> SETTINGS
+            current in setOf(WALLPAPER, WALLPAPER + Wallpapers.APP, BACKUP, LICENSES) -> SETTINGS
             current.startsWith(WALLPAPER) -> CONTACT + current.removePrefix(WALLPAPER)
             current.startsWith(CHAT) && inside && chat in hidden.orEmpty() -> HIDDEN
             else -> CHATS
@@ -127,6 +128,7 @@ fun KumpelfunkRoot(
             current == REGISTER -> RegisterScreen(container, onRestore = { route = RESTORE }, onDone = { route = CHATS })
             current == RESTORE -> RestoreScreen(container, onBack = { route = REGISTER }, onDone = { route = CHATS })
             current == BACKUP -> BackupScreen(container, onBack = back)
+            current == LICENSES -> LicensesScreen(onBack = back)
             current == CHATS -> ChatListScreen(
                 container, bottomBar, onAdd = { route = ADD }, onBackup = { route = BACKUP },
                 onHidden = {
@@ -143,6 +145,7 @@ fun KumpelfunkRoot(
             current == SETTINGS -> SettingsScreen(
                 container, deviceSecure, bottomBar, onWallpaper = { route = WALLPAPER },
                 onAppWallpaper = { route = WALLPAPER + Wallpapers.APP }, onBackup = { route = BACKUP },
+                onLicenses = { route = LICENSES },
             )
             current.startsWith(WALLPAPER) -> WallpaperScreen(container, current.removePrefix(WALLPAPER).ifEmpty { null }, onDone = back)
             current == ADD -> AddContactScreen(

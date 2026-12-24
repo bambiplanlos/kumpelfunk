@@ -32,9 +32,12 @@ class CallBetweenPhonesTest {
         val manager = context.getSystemService(AudioManager::class.java)
         val connected = CompletableDeferred<Unit>()
         var lost = 0
-        val audio = CallAudio(context, testRelay(), object : CallVoice.Events {
+        val audio = CallAudio(context, testRelay(), CallPictures(), object : CallVoice.Events {
             override fun connected() { connected.complete(Unit) }
             override fun lost() { lost++ }
+            override fun told(note: String) = Unit
+            override fun videoRefused() { Log.i("Anrufprobe", "Gegenüber ohne Bildkanal") }
+            override fun cameraLost() = Unit
         })
         manager.mode = AudioManager.MODE_IN_COMMUNICATION
         try {

@@ -10,6 +10,8 @@ import kotlinx.serialization.Serializable
 @Serializable
 data class CallSignal(
     val id: String, val kind: Kind = Kind.UNKNOWN, val waited: Long = 0, val sdp: String? = null, val reason: EndReason? = null,
+    /** Der Anruf begann als Videoanruf. Steht nur im Angebot, Version 1.13 übergeht es. */
+    val video: Boolean = false,
 ) {
     /** UNKNOWN kommt von neueren Versionen und wird übergangen. */
     enum class Kind { OFFER, RINGING, ANSWER, END, UNKNOWN }

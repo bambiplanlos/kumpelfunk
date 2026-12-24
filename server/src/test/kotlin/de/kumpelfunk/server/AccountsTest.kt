@@ -1,5 +1,6 @@
 package de.kumpelfunk.server
 
+import de.kumpelfunk.core.wire.RestoreRequest
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
@@ -201,5 +202,29 @@ class AccountsTest {
         assertNotEquals(old.accountId, new.accountId)
         assertEquals(401, keys("anna", old.token).status.value)
         assertEquals(200, keys("anna", new.token).status.value)
+    }
+
+    /** Früher blieb danach die ganze Datenbank bis zum Neustart gesperrt. */
+    @Test
+    fun zweiterUmzugVonDerselbenNummerScheitertSauber() = serverTest {
+        val anna = user("anna")
+        val accounts = Accounts(db, clock, NameHash.load(dir))
+        val request = RestoreRequest("anna", ByteArray(0), ByteArray(0), anna.engine.authPublicKey(), anna.keys)
+        val next = accounts.restore(anna.accountId, request)
+        assertNull(runCatching { accounts.restore(anna.accountId, request) }.getOrNull())
+        assertEquals(next, accounts.authKey("anna")!!.first)
+        assertEquals(1, count("accounts"))
+    }
+
+    @Test
+    fun gescheiterterAbschlussSperrtDieDatenbankNicht() = serverTest {
+        user("anna")
+        runCatching {
+            db.tx {
+                update("PRAGMA defer_foreign_keys = ON")
+                update("INSERT INTO one_time_keys VALUES ('niemand', 1, x'00')")
+            }
+        }
+        assertEquals(1, count("accounts"))
     }
 }

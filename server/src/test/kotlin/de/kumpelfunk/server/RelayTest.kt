@@ -47,7 +47,6 @@ class RelayTest {
         assertEquals(expires.toEpochMilli(), access.expiresAt)
         assertTrue(Regex("${expires.epochSecond}:[0-9a-f]{32}").matches(access.username), access.username)
         assertEquals(Relay.password("geheim", access.username), access.password)
-        assertNotEquals(access.username, ask(anna.token).read<RelayResponse>().username)
     }
 
     @Test
@@ -76,7 +75,7 @@ class RelayTest {
         val file = createTempFile()
         try {
             file.writeText("geheim-und-lang-genug-fuer-den-vermittler\n")
-            val access = Relay.load(file, "a, b").access(TestClock())
+            val access = Relay.load(file, "a, b").access(TestClock(), "konto")
             assertEquals(listOf("a", "b"), access.urls)
             assertEquals(Relay.password("geheim-und-lang-genug-fuer-den-vermittler", access.username), access.password)
             assertFailsWith<IllegalArgumentException> { Relay.load(file, " , ") }
@@ -86,5 +85,18 @@ class RelayTest {
         } finally {
             file.deleteExisting()
         }
+    }
+
+    /** coturn zählt je Name. Mit immer neuen Namen könnte ein einziges Konto alle Leitungen belegen. */
+    @Test
+    fun einKontoBekommtNichtBeliebigVieleNamen() = serverTest(relay = relay) {
+        val (anna, bob) = user("anna") to user("bob")
+        suspend fun name(user: TestUser) = ask(user.token).read<RelayResponse>().username.substringAfter(':')
+        val first = name(anna)
+        clock.advance(Duration.ofMinutes(2))
+        assertEquals(first, name(anna))
+        assertNotEquals(first, name(bob))
+        clock.advance(Duration.ofHours(4))
+        assertNotEquals(first, name(anna))
     }
 }

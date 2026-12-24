@@ -127,4 +127,14 @@ class InvitesTest {
         accounts.revoke("bob")
         assertEquals(0 to 0, count("invite_days") to count("free_inviters"))
     }
+
+    @Test
+    fun dauerEinladungLaesstSichNichtErsetzen() = serverTest {
+        val code = Accounts(db, clock, NameHash.load(dir)).createInvite(uses = 60, days = null)
+        ask(user("anna"), code)
+        val row = db.tx {
+            query("SELECT expires_at, uses_left FROM invites WHERE hash = ?", InviteCode.hash(code)) { it.getObject(1) to it.getInt(2) }
+        }.single()
+        assertEquals<Pair<Any?, Int>>(null to 60, row)
+    }
 }

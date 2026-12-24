@@ -35,6 +35,13 @@ class CallActivity : ComponentActivity() {
     private var wanted: String? = null
     private var denied by mutableStateOf(false)
     private var deviceLocked by mutableStateOf(true)
+    private var cameraDenied by mutableStateOf(false)
+    private var ready: AppContainer? = null
+    private var visible = false
+    private val camera = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        cameraDenied = !granted
+        if (granted) ready?.calls?.setCamera(true)
+    }
     private val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) wanted?.let(calls::accept) else denied = true
     }
@@ -42,6 +49,7 @@ class CallActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         wanted = savedInstanceState?.getString(ACCEPT)
+        cameraDenied = intent.getBooleanExtra(CAMERA_DENIED, false)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         if (Build.VERSION.SDK_INT >= 27) {
             setShowWhenLocked(true)
@@ -54,28 +62,59 @@ class CallActivity : ComponentActivity() {
         setContent {
             val container by produceState<AppContainer?>(null) {
                 value = withContext(Dispatchers.IO) { (application as KumpelfunkApp).container }
+                ready = value
+                report()
                 if (savedInstanceState == null) intent.getStringExtra(ACCEPT)?.let(::accept)
             }
             KumpelfunkTheme(container?.settings) {
                 Surface(Modifier.fillMaxSize()) {
-                    container?.let { CallScreen(it, deviceLocked, denied, onAccept = ::accept, onClose = ::finish) }
+                    container?.let { CallScreen(it, deviceLocked, denied, cameraDenied, ::accept, ::startCamera, ::unlock, ::finish) }
                 }
             }
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        visible = true
+        report()
+    }
+
+    /** Verlassen oder Bildschirm aus: Die Kamera geht aus, der Ton läuft weiter. Drehen kommt hier nicht an. */
+    override fun onStop() {
+        visible = false
+        report()
+        super.onStop()
+    }
+
+    private fun report() {
+        deviceLocked = getSystemService(KeyguardManager::class.java).isDeviceLocked
+        ready?.calls?.setScreen(visible, unlocked = !deviceLocked)
+    }
+
+    private fun startCamera() {
+        cameraDenied = false
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) ready?.calls?.setCamera(true)
+        else camera.launch(Manifest.permission.CAMERA)
+    }
+
+    private fun unlock() = getSystemService(KeyguardManager::class.java).requestDismissKeyguard(
+        this, object : KeyguardManager.KeyguardDismissCallback() { override fun onDismissSucceeded() = report() },
+    )
+
     override fun onResume() {
         super.onResume()
-        deviceLocked = getSystemService(KeyguardManager::class.java).isDeviceLocked
+        report()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        deviceLocked = getSystemService(KeyguardManager::class.java).isDeviceLocked
+        report()
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        cameraDenied = intent.getBooleanExtra(CAMERA_DENIED, false)
         intent.getStringExtra(ACCEPT)?.let(::accept)
     }
 
@@ -95,9 +134,10 @@ class CallActivity : ComponentActivity() {
 
     companion object {
         private const val ACCEPT = "accept"
+        private const val CAMERA_DENIED = "camera-denied"
 
         /** [accept] ist die Kennung des Anrufs, den man gerade angenommen hat. */
-        fun intent(context: Context, accept: String? = null): Intent = Intent(context, CallActivity::class.java)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(ACCEPT, accept)
+        fun intent(context: Context, accept: String? = null, cameraDenied: Boolean = false): Intent = Intent(context, CallActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra(ACCEPT, accept).putExtra(CAMERA_DENIED, cameraDenied)
     }
 }

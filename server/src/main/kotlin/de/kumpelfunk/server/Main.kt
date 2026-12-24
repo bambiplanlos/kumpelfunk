@@ -53,7 +53,7 @@ fun main(args: Array<String>) {
         args.size == 2 && args[0] == "delete" -> Database(dir.resolve("kumpelfunk.db")).use { db ->
             val accounts = Accounts(db, Clock.systemUTC(), NameHash.load(dir))
             val account = accounts.authKey(args[1])?.first
-            val blobs = Blobs(dir.resolve("blobs"), db, Clock.systemUTC(), 0)
+            val blobs = Blobs(dir.resolve("blobs"), db, Clock.systemUTC())
             account?.let(accounts::deleteOwn)?.forEach(blobs::delete)
             println(if (account != null) "Konto gelöscht, der Name bleibt gesperrt." else "Konto nicht gefunden.")
         }

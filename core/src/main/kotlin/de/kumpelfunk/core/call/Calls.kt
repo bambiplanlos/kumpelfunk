@@ -3,29 +3,50 @@ package de.kumpelfunk.core.call
 import de.kumpelfunk.core.client.KumpelfunkClient
 import de.kumpelfunk.core.wire.RelayResponse
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-/** Der Ton eines Gesprächs. Das Mikrofon ist höchstens vom Öffnen bis [close] an. */
+/** Ton und Bild eines Gesprächs. Mikrofon und Kamera sind höchstens vom Öffnen bis [close] an. */
 interface CallVoice {
     var muted: Boolean
     suspend fun offer(): String
     suspend fun answer(offer: String): String
     suspend fun accept(answer: String)
+
+    /** Kehrt erst zurück, wenn die Kamera läuft oder wirklich frei ist. */
+    suspend fun camera(on: Boolean)
+    fun switchCamera()
+
+    /** Ob das Kamerabild hinausgeht, und mit [small] nur klein. */
+    fun send(on: Boolean, small: Boolean)
+
+    /** Sagt dem anderen Handy den Stand, sobald es geht. Nur der letzte zählt. */
+    fun tell(note: String)
     fun close()
 
     interface Events {
         fun connected()
         fun lost()
+        fun told(note: String)
+
+        /** Das Gegenüber hat keinen Bildkanal. */
+        fun videoRefused()
+        fun cameraLost()
     }
 
     fun interface Factory { fun open(relay: RelayResponse, events: Events): CallVoice }
@@ -50,44 +71,100 @@ class Calls(
     /** Der letzte Anruf scheiterte, weil der Server gerade keine vermittelt. */
     val unavailable: StateFlow<Boolean> = offState.asStateFlow()
 
-    private val events = Channel<CallEvent>(Channel.UNLIMITED)
+    private val picture = CallVideo(elapsed)
+    private val videoState = MutableStateFlow(VideoView())
+    private val loudState = MutableStateFlow<String?>(null)
+    val video: StateFlow<VideoView> = videoState.asStateFlow()
+
+    /**
+     * Kennung des Anrufs, der auf den Lautsprecher gehört, weil man hier selbst Video wollte. Schaltet nur der andere
+     * seine Kamera ein, liegt das Handy vielleicht am Ohr.
+     */
+    val loud: StateFlow<String?> = loudState.asStateFlow()
+    private var wantsLoud = false
+
+    /** Alles, was Ablauf und Bild ändert, läuft hier nacheinander. */
+    private val work = Channel<() -> Unit>(Channel.UNLIMITED)
     @Volatile private var line: Line? = null
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            client.calls.collect { events.trySend(CallEvent.Signals(it, phoneBusy())) }
+            client.calls.collect { post(CallEvent.Signals(it, phoneBusy())) }
         }
-        scope.launch { for (event in events) handle(event) }
+        scope.launch { for (step in work) step() }
         scope.launch {
             current.collectLatest {
                 while (it is CallState.Call && it !is CallState.Ended) {
                     delay(1_000)
                     // Blockiert, gelöscht oder plötzlich ein anderer Schlüssel: Dann ist auch das Gespräch vorbei.
-                    if (!client.canCall(it.peer)) events.trySend(CallEvent.HangUp(it.id))
-                    events.trySend(CallEvent.Tick)
+                    if (!client.canCall(it.peer)) post(CallEvent.HangUp(it.id))
+                    post(CallEvent.Tick)
                 }
             }
         }
     }
 
     /** false, wenn dieser Kontakt gerade nicht angerufen werden kann. */
-    fun dial(peer: String): Boolean {
+    fun dial(peer: String, video: Boolean = false): Boolean {
         if (!client.canCall(peer)) return false
-        events.trySend(CallEvent.Dial(peer, UUID.randomUUID().toString()))
+        post(CallEvent.Dial(peer, UUID.randomUUID().toString(), video))
         return true
     }
 
-    fun accept(id: String) { events.trySend(CallEvent.Accept(id)) }
+    fun accept(id: String) { post(CallEvent.Accept(id)) }
 
     /** Auflegen, abbrechen oder ablehnen. */
-    fun hangUp(id: String) { events.trySend(CallEvent.HangUp(id)) }
+    fun hangUp(id: String) { post(CallEvent.HangUp(id)) }
 
     /** Einen beendeten Anruf vom Bildschirm nehmen. */
-    fun dismiss() { events.trySend(CallEvent.Dismiss) }
+    fun dismiss() { post(CallEvent.Dismiss) }
+
+    /** Geht nur an, solange der Anruf zu sehen und das Handy entsperrt ist. */
+    fun setCamera(on: Boolean) = change {
+        // Eine späte Antwort auf die Kamerafrage gehört nicht zu einem Anruf, der gerade erst klingelt.
+        if (on && machine.state is CallState.Incoming) return@change
+        val before = picture.view.camera
+        picture.camera(on)
+        if (!before && picture.view.camera) wantsLoud = true
+    }
+
+    fun switchCamera() { line?.goal?.update { it.copy(switches = it.switches + 1) } }
+
+    /** Das Bild des Gegenübers anhalten, um Daten zu sparen. */
+    fun setHold(on: Boolean) = change { picture.hold(on) }
+    fun setScreen(visible: Boolean, unlocked: Boolean) = change { picture.screen(visible, unlocked) }
+    fun setMobile(mobile: Boolean) = change { picture.mobile(mobile) }
 
     fun setMuted(value: Boolean) {
         mutedState.value = value
-        line?.orders?.trySend { it.muted = value }
+        line?.goal?.update { it.copy(muted = value) }
+    }
+
+    private fun post(event: CallEvent) { work.trySend { handle(event) } }
+
+    private fun change(block: () -> Unit) {
+        work.trySend {
+            block()
+            show()
+        }
+    }
+
+    /** Wie [change], aber nur, solange [id] noch die laufende Verbindung ist. */
+    private fun changeIn(id: String, block: () -> Unit) = change { if (line?.id == id) block() }
+
+    /** Bringt Anzeige und Verbindung auf den Stand von [picture]. */
+    private fun show() {
+        val view = picture.view
+        videoState.value = view
+        loudState.value = (machine.state as? CallState.Call)?.takeIf { wantsLoud && it !is CallState.Ended }?.id
+        if (view.camera && !cameraOn) cameraRuns++
+        cameraOn = view.camera
+        line?.goal?.update {
+            it.copy(
+                camera = if (view.camera) cameraRuns else 0, sending = picture.sending, small = view.small,
+                note = picture.note(),
+            )
+        }
     }
 
     private fun handle(event: CallEvent) {
@@ -96,66 +173,152 @@ class Calls(
         if (before is CallState.Idle || before is CallState.Ended) if (machine.state !is CallState.Ended) {
             mutedState.value = false
             offState.value = false
+            wantsLoud = event is CallEvent.Dial && event.video
+            picture.begin(camera = wantsLoud)
         }
-        current.value = machine.state
+        val now = machine.state
+        if (before is CallState.Incoming && now is CallState.Connecting && now.video) wantsLoud = true
+        if (event is CallEvent.AudioConnected && now is CallState.Active && now.id == event.id) picture.connected()
+        if (event is CallEvent.Tick) picture.tick()
+        if (now is CallState.Idle || now is CallState.Ended) picture.end()
+        current.value = now
         for (action in actions) {
             try {
                 perform(action)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
                 // Ein Fehler beim Speichern darf nicht alle weiteren Anrufe verhindern.
-                machine.state.let { if (it is CallState.Call && it !is CallState.Ended) events.trySend(CallEvent.Failed(it.id)) }
+                machine.state.let { if (it is CallState.Call && it !is CallState.Ended) post(CallEvent.Failed(it.id)) }
             }
         }
+        show()
     }
 
     private fun perform(action: CallAction) {
         when (action) {
             is CallAction.Send -> {
                 val sent = client.sendCall(action.to, action.signal)
-                if (!sent && action.signal.kind != CallSignal.Kind.END) events.trySend(CallEvent.Failed(action.signal.id))
+                if (!sent && action.signal.kind != CallSignal.Kind.END) post(CallEvent.Failed(action.signal.id))
             }
             is CallAction.CreateOffer -> open(action.id) { CallEvent.OfferReady(action.id, it.offer()) }
             is CallAction.CreateAnswer -> open(action.id) { CallEvent.AnswerReady(action.id, it.answer(action.offer)) }
-            is CallAction.AcceptAnswer -> line?.takeIf { it.id == action.id }?.orders?.trySend { it.accept(action.answer) }
+            is CallAction.AcceptAnswer -> line?.takeIf { it.id == action.id }?.goal?.update { it.copy(answer = action.answer) }
             is CallAction.CloseAudio -> line?.takeIf { it.id == action.id }?.let {
                 line = null
                 it.job.cancel()
             }
-            is CallAction.Log -> client.noteCall(action.peer, action.outgoing, action.reason, action.seconds)
+            is CallAction.Log -> client.noteCall(action.peer, action.outgoing, action.reason, action.seconds, action.video)
         }
     }
 
-    /** Nur diese Coroutine fasst den Ton an. Wird sie abgebrochen, geht das Mikrofon in jedem Fall aus. */
+    /** Nur diese Coroutine fasst Ton und Kamera an. Wird sie abgebrochen, gehen Mikrofon und Kamera in jedem Fall aus. */
     private fun open(id: String, begin: suspend (CallVoice) -> CallEvent) {
         line?.job?.cancel()
-        val orders = Channel<suspend (CallVoice) -> Unit>(Channel.UNLIMITED)
+        picture.line()
+        val goal = MutableStateFlow(Goal(muted = mutedState.value))
+        // Kommen Nachrichten schneller, als sie sich verarbeiten lassen, zählt nur die letzte.
+        val heard = AtomicReference<String?>()
         val job = scope.launch(start = CoroutineStart.LAZY) {
             var voice: CallVoice? = null
             try {
                 val relay = client.callRelay()
                 if (relay == null) {
                     offState.value = true
-                    events.trySend(CallEvent.Failed(id))
+                    post(CallEvent.Failed(id))
                     return@launch
                 }
                 voice = voices.open(relay, object : CallVoice.Events {
-                    override fun connected() { events.trySend(CallEvent.AudioConnected(id)) }
-                    override fun lost() { events.trySend(CallEvent.AudioLost(id)) }
+                    override fun connected() { post(CallEvent.AudioConnected(id)) }
+                    override fun lost() { post(CallEvent.AudioLost(id)) }
+                    override fun told(note: String) {
+                        if (heard.getAndSet(note) == null) changeIn(id) { heard.getAndSet(null)?.let(picture::told) }
+                    }
+                    override fun videoRefused() { changeIn(id) { picture.refused() } }
+                    override fun cameraLost() { changeIn(id) { picture.lost() } }
                 })
-                voice.muted = mutedState.value
-                events.trySend(begin(voice))
-                for (order in orders) order(voice)
+                // Wer während des Verbindens auf „Stumm“ tippt, ändert nur [goal]. [follow] muss den Unterschied sehen.
+                val muted = goal.value.muted
+                voice.muted = muted
+                post(begin(voice))
+                follow(id, voice, goal, muted)
             } catch (e: Exception) {
                 if (e is CancellationException) throw e
-                events.trySend(CallEvent.Failed(id))
+                post(CallEvent.Failed(id))
             } finally {
                 voice?.close()
             }
         }
-        line = Line(id, job, orders)
+        line = Line(id, job, goal)
         job.start()
     }
 
-    private class Line(val id: String, val job: Job, val orders: Channel<suspend (CallVoice) -> Unit>)
+    /**
+     * Bringt die Verbindung immer auf den neuesten Stand. Was inzwischen überholt ist, entfällt. So staut sich nichts
+     * vor dem Ausschalten der Kamera oder dem Auflegen, egal wie oft das Gegenüber seinen Stand ändert.
+     */
+    private suspend fun follow(id: String, voice: CallVoice, goal: StateFlow<Goal>, muted: Boolean) {
+        var has = Goal(muted = muted)
+        goal.collect {
+            val answer = goal.value.answer
+            if (answer != null && has.answer == null) {
+                has = has.copy(answer = answer)
+                voice.accept(answer)
+            }
+            goal.value.muted.let { now ->
+                if (now != has.muted) voice.muted = now
+                has = has.copy(muted = now)
+            }
+            val camera = goal.value.camera
+            if (camera != has.camera) {
+                if (has.camera != 0) voice.camera(false)
+                has = has.copy(camera = 0)
+                if (camera != 0) try {
+                    if (openCamera(voice, camera, goal)) has = has.copy(camera = camera)
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    has = has.copy(camera = camera)
+                    changeIn(id) { picture.lost() }
+                }
+            }
+            goal.value.let { now ->
+                if (now.switches != has.switches) voice.switchCamera()
+                has = has.copy(switches = now.switches)
+                // Nach einem abgebrochenen Öffnen kommt gleich der nächste Durchgang.
+                val sending = now.sending && has.camera != 0 && has.camera == now.camera
+                if (sending != has.sending || now.small != has.small) voice.send(sending, now.small)
+                has = has.copy(sending = sending, small = now.small)
+                if (now.note != null && now.note != has.note) voice.tell(now.note.encode())
+                has = has.copy(note = now.note)
+            }
+        }
+    }
+
+    /** false, wenn die Kamera vorher schon nicht mehr gewünscht war. Sie ist dann wieder zu. */
+    private suspend fun openCamera(voice: CallVoice, run: Int, goal: StateFlow<Goal>): Boolean = coroutineScope {
+        val opening = async { voice.camera(true) }
+        val watch = launch {
+            goal.first { it.camera != run }
+            opening.cancel()
+        }
+        try {
+            opening.await()
+            true
+        } catch (_: CancellationException) {
+            ensureActive()
+            false
+        } finally {
+            watch.cancel()
+        }
+    }
+
+    private var cameraOn = false
+    private var cameraRuns = 0
+
+    /** Was die Verbindung tun soll. [camera] zählt die Einschaltungen, 0 heißt aus. */
+    private data class Goal(
+        val muted: Boolean, val answer: String? = null, val camera: Int = 0, val switches: Int = 0, val sending: Boolean = false,
+        val small: Boolean = true, val note: VideoNote? = null,
+    )
+
+    private class Line(val id: String, val job: Job, val goal: MutableStateFlow<Goal>)
 }

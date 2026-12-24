@@ -11,6 +11,8 @@ import android.net.ConnectivityManager
 import android.net.Network
 import androidx.core.content.ContextCompat
 import de.kumpelfunk.app.call.CallAudio
+import de.kumpelfunk.app.call.CallNetwork
+import de.kumpelfunk.app.call.CallPictures
 import de.kumpelfunk.app.call.CallNotifications
 import de.kumpelfunk.app.call.CallRoute
 import de.kumpelfunk.app.service.ExpiryWorker
@@ -42,6 +44,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -79,8 +82,11 @@ class AppContainer(
     private val backups = Backups(store, crypto, images, Clock.systemUTC())
     val client = KumpelfunkClient(store, crypto, api ?: HttpServerApi.create { settings.serverUrl }, images, Clock.systemUTC())
 
+    /** Beim letzten Wählen kam schon der Hinweis auf das Datenvolumen. */
+    @Volatile var mobileVideoAsked = false
+    val callPictures = CallPictures()
     val calls = Calls(
-        client, scope, { relay, events -> CallAudio(context, relay, events) },
+        client, scope, { relay, events -> CallAudio(context, relay, callPictures, events) },
         SystemClock::elapsedRealtime, ::phoneBusy,
     )
     val callRoute = CallRoute(context.applicationContext, calls)
@@ -150,6 +156,9 @@ class AppContainer(
                     holdForCall()
                     showCall(it)
                 }
+        }
+        scope.launch {
+            calls.state.map(::calling).distinctUntilChanged().collectLatest { if (it) CallNetwork.watch(appContext, calls::setMobile) }
         }
         scope.launch {
             calls.state.collectLatest {

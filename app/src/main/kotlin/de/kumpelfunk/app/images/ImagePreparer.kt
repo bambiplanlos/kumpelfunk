@@ -93,8 +93,12 @@ fun profilePicture(jpeg: ByteArray): ByteArray {
     }
 }
 
-/** Dekodiert höchstens doppelt so groß wie nötig. null, wenn die Daten kein Bild sind. */
+/**
+ * Dekodiert höchstens doppelt so groß wie nötig. null, wenn die Daten kein JPEG sind. Anderes verschickt die App nie, und
+ * die übrigen Bildformate alter Android-Versionen haben bekannte Lücken.
+ */
 fun decodeForDisplay(data: ByteArray, maxSide: Int): Bitmap? {
+    if (data.size < 3 || data[0] != 0xFF.toByte() || data[1] != 0xD8.toByte() || data[2] != 0xFF.toByte()) return null
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     BitmapFactory.decodeByteArray(data, 0, data.size, bounds)
     val options = sampleOptions(bounds, maxSide) ?: return null

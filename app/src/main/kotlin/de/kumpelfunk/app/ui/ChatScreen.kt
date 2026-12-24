@@ -33,6 +33,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import de.kumpelfunk.app.call.CallActivity
+import de.kumpelfunk.app.call.CallNetwork
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
@@ -63,14 +64,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
@@ -279,7 +279,7 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
             navigationIcon = { BackButton(onBack) },
             actions = {
                 val reachable = contact?.let { it.listed && !it.request && !it.blocked && it.pendingIdentityKey == null } == true
-                if (groupId == null && reachable) CallButton(container, username) { callError = it }
+                if (groupId == null && reachable) CallButtons(container, username) { callError = it }
             },
         )
     }) { padding ->
@@ -375,25 +375,41 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     }
 }
 
-/** Fragt beim ersten Mal nach dem Mikrofon. */
+/** Hörer und Kamera. Fragt beim ersten Mal nach dem, was der Anruf braucht. Ohne Kamera wird es ein Sprachanruf. */
 @Composable
-private fun CallButton(container: AppContainer, username: String, onError: (Int?) -> Unit) {
+private fun CallButtons(container: AppContainer, username: String, onError: (Int?) -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    fun call() {
+    fun allowed(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    fun call(video: Boolean) {
         onError(null)
+        val camera = allowed(Manifest.permission.CAMERA)
         scope.launch {
-            if (withContext(Dispatchers.IO) { container.calls.dial(username) }) context.startActivity(CallActivity.intent(context))
+            if (withContext(Dispatchers.IO) { container.calls.dial(username, video && camera) })
+                context.startActivity(CallActivity.intent(context, cameraDenied = video && !camera))
             else onError(R.string.call_not_possible)
         }
     }
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) call() else onError(R.string.voice_permission)
+    var video by rememberSaveable { mutableStateOf(false) }
+    var asking by rememberSaveable { mutableStateOf(false) }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (allowed(Manifest.permission.RECORD_AUDIO)) call(video) else onError(R.string.voice_permission)
     }
-    IconButton({
-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) call()
-        else permission.launch(Manifest.permission.RECORD_AUDIO)
-    }) { Icon(Icons.Default.Call, stringResource(R.string.call)) }
+    fun start(withVideo: Boolean, asked: Boolean = false) {
+        container.mobileVideoAsked = asked
+        video = withVideo
+        val needed = listOfNotNull(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA.takeIf { withVideo })
+        if (needed.all(::allowed)) call(withVideo) else permission.launch(needed.toTypedArray())
+    }
+    if (asking) MobileVideoDialog(onStart = { never ->
+        if (never) container.settings.setAskMobileVideo(false)
+        asking = false
+        start(withVideo = true, asked = true)
+    }, onCancel = { asking = false })
+    IconButton({ if (container.settings.askMobileVideo.value && CallNetwork.isMobile(context)) asking = true else start(withVideo = true) }) {
+        Icon(painterResource(R.drawable.ic_videocam), stringResource(R.string.call_video))
+    }
+    IconButton({ start(withVideo = false) }) { Icon(Icons.Default.Call, stringResource(R.string.call)) }
 }
 
 @Composable
@@ -464,7 +480,6 @@ private fun MessageBubble(
 ) {
     var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
     val text = (message.content as? Content.Text)?.text
     var showDelivery by remember { mutableStateOf(false) }
     if (showDelivery) DeliveryDialog(container, message) { showDelivery = false }
@@ -529,7 +544,7 @@ private fun MessageBubble(
                     onReply = onReply,
                     onCopy = text?.let {
                         {
-                            clipboard.setText(AnnotatedString(it))
+                            copyPrivately(context, it)
                             // Ab Android 13 bestätigt das System selbst.
                             if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
                         }

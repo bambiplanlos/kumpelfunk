@@ -12,6 +12,12 @@ data class Limits(
     val blobBytesPerAccount: Long = 500L * 1024 * 1024,
     /** Eine Nachricht an eine volle Gruppe sind 49 Umschläge. */
     val messagesPerMinute: Int = 1_500,
+    /** Damit ein Absender nicht das ganze Postfach belegt und alle anderen aussperrt. */
+    val waitingPerSender: Int = 300,
+    val receiptsPerAccount: Int = 10_000,
+    val uploadsAtOnce: Int = 3,
+    /** So viel Platz bleibt auf der Festplatte immer frei, für Datenbank, Sicherung und andere Dienste. */
+    val freeDiskBytes: Long = 2L * 1024 * 1024 * 1024,
 )
 
 private val LOOPBACK = setOf("127.0.0.1", "0:0:0:0:0:0:0:1", "::1", "localhost")

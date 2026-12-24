@@ -20,7 +20,7 @@ ssh kumpelfunk kumpelfunk unlimited KENNUNG on # Dieses Konto lädt ohne Grenze 
 ssh kumpelfunk kumpelfunk revoke <name>    # Konto sperren, Name wird frei
 ```
 
-### Sprachanrufe
+### Sprach- und Videoanrufe
 
 Gespräche laufen über [coturn](https://github.com/coturn/coturn) auf demselben Rechner, die Vorlagen liegen in `deploy/turn`.
 `deploy.sh` richtet das nicht ein. Ohne `calls.conf` läuft der Server normal, nur Anrufe sind aus.
@@ -52,7 +52,7 @@ In `local.properties` stehen `kumpelfunk.firebase` (Pfad zu `google-services.jso
 
 - Handy verloren heißt Chats verloren, außer du hast vorher in der App eine Sicherungsdatei erstellt und kennst ihren Code.
 - Der Server sieht, wer wem wann schreibt, aber nicht den Inhalt. Er löscht das nach der Zustellung.
-- Anrufe laufen immer über den Vermittler. Er kennt während des Gesprächs beide IP-Adressen, aber nicht den Inhalt.
+- Anrufe laufen immer über den Vermittler. Er kennt während des Gesprächs beide IP-Adressen und die Datenmenge, aber nicht den Inhalt.
 - Google sieht, dass und wann ein Handy geweckt wird, aber weder Absender noch Text.
 - Nicht abgeholte Nachrichten, Bilder, Videos und Sprachnachrichten verfallen nach 30 Tagen.
 - Selbstlöschende Nachrichten verhindern keine Screenshots und wirken erst ab Version 1.2 auf beiden Seiten.

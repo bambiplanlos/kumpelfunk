@@ -98,7 +98,7 @@ class CallService : Service() {
     private fun foreground(state: CallState, name: String?) {
         val incoming = state is CallState.Incoming
         val notification = when (state) {
-            is CallState.Incoming -> notifications.incoming(name, state.id)
+            is CallState.Incoming -> notifications.incoming(name, state.id, state.video)
             is CallState.Ended, CallState.Idle -> notifications.over()
             is CallState.Call -> notifications.ongoing(name, state)
         }
@@ -172,7 +172,7 @@ class CallService : Service() {
                 // Nach einem Weckruf ist der Start erlaubt, beim bloßen Nachsehen im Hintergrund nicht. Dann klingelt nur die Mitteilung.
                 Log.w("Anruf", "Dienst nicht erlaubt")
                 if (call is CallState.Incoming) context.getSystemService(NotificationManager::class.java)
-                    .notify(CallNotifications.RINGING_ID, CallNotifications(context).incoming(null, call.id))
+                    .notify(CallNotifications.RINGING_ID, CallNotifications(context).incoming(null, call.id, call.video))
             }
         }
     }

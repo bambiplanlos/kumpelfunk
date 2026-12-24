@@ -7,7 +7,7 @@ Wants=network-online.target
 User=kumpelfunk
 Environment=KUMPELFUNK_DATA=/var/lib/kumpelfunk
 Environment=KUMPELFUNK_FCM=/etc/kumpelfunk/firebase.json
-ExecStart=/usr/bin/java -Xmx1g -cp /opt/kumpelfunk/lib/* de.kumpelfunk.server.MainKt serve
+ExecStart=/usr/bin/java -Xmx1g -XX:+ExitOnOutOfMemoryError -cp /opt/kumpelfunk/lib/* de.kumpelfunk.server.MainKt serve
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
@@ -18,6 +18,12 @@ ProtectHome=true
 ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictSUIDSGID=true
+PrivateDevices=true
+ProtectKernelModules=true
+LockPersonality=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=1600M
+TasksMax=512
 CapabilityBoundingSet=
 UMask=0077
 

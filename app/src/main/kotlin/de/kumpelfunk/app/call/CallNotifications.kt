@@ -35,16 +35,17 @@ class CallNotifications(private val context: Context) {
     }
 
     /** [name] ist null, wenn niemand sehen soll, wer es ist. */
-    fun incoming(name: String?, id: String): Notification {
-        val person = person(name, R.string.call_incoming)
+    fun incoming(name: String?, id: String, video: Boolean = false): Notification {
+        val text = if (video) R.string.call_incoming_video else R.string.call_incoming
+        val person = person(name, text)
         val builder = NotificationCompat.Builder(context, RINGING)
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, hangUp(id), screen(accept = id)))
-            .setContentText(context.getString(R.string.call_incoming))
+            .setContentText(context.getString(text))
             .setFullScreenIntent(screen(), true)
             .setPriority(NotificationCompat.PRIORITY_MAX)
             // Falls Android die App anhält und niemand mehr das Klingeln beendet.
             .setTimeoutAfter(RING_MILLIS)
-        return common(builder).setPublicVersion(public(RINGING, R.string.call_incoming)).build()
+        return common(builder).setPublicVersion(public(RINGING, text)).build()
             // Klingelt weiter, bis jemand reagiert oder der Anruf endet.
             .apply { flags = flags or Notification.FLAG_INSISTENT }
     }

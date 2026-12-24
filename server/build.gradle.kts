@@ -13,10 +13,12 @@ val ktor = "3.3.0"
 dependencies {
     implementation(project(":core"))
     implementation("io.ktor:ktor-server-netty:$ktor")
+    // Ktor bringt ein älteres Netty mit bekannten Lücken mit.
+    implementation(platform("io.netty:netty-bom:4.2.22.Final"))
     implementation("io.ktor:ktor-server-websockets:$ktor")
     implementation("io.ktor:ktor-server-status-pages:$ktor")
-    implementation("org.xerial:sqlite-jdbc:3.50.3.0")
-    implementation("ch.qos.logback:logback-classic:1.5.18")
+    implementation("org.xerial:sqlite-jdbc:3.53.4.0")
+    implementation("ch.qos.logback:logback-classic:1.5.38")
     testImplementation("io.ktor:ktor-server-test-host:$ktor")
     testImplementation("io.ktor:ktor-client-websockets:$ktor")
     testImplementation(kotlin("test"))

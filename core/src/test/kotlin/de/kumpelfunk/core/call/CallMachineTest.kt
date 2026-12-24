@@ -271,4 +271,59 @@ class CallMachineTest {
         assertEquals(emptyList(), machine.on(CallEvent.HangUp("a")))
         assertEquals("b", assertIs<Incoming>(machine.state).id)
     }
+
+    @Test
+    fun videoBleibtVomWaehlenBisZumEintrag() {
+        machine.on(CallEvent.Dial("bob", "a", video = true))
+        assertEquals(
+            listOf<CallAction>(Send("bob", signal(Kind.OFFER, sdp = "angebot").copy(video = true))), machine.on(CallEvent.OfferReady("a", "angebot")),
+        )
+        from("bob", signal(Kind.RINGING))
+        assertEquals(true, assertIs<Calling>(machine.state).video)
+        from("bob", signal(Kind.ANSWER, sdp = "antwort"))
+        assertEquals(true, assertIs<Connecting>(machine.state).video)
+        machine.on(CallEvent.AudioConnected("a"))
+        assertEquals(true, assertIs<Active>(machine.state).video)
+        assertEquals(Log("bob", "a", true, EndReason.HANGUP, 0, video = true), machine.on(CallEvent.HangUp("a")).last())
+        assertEquals(true, assertIs<Ended>(machine.state).video)
+
+        from("bob", offer("b").copy(video = true))
+        assertEquals(true, assertIs<Incoming>(machine.state).video)
+        machine.on(CallEvent.Accept("b"))
+        assertEquals(true, assertIs<Connecting>(machine.state).video)
+    }
+
+    @Test
+    fun verpassterVideoanrufStehtAlsVideoImChat() {
+        assertEquals(
+            listOf<CallAction>(Log("bob", "a", false, EndReason.MISSED, null, video = true)), from("bob", offer("a").copy(video = true), age = 90_001),
+        )
+        from("bob", offer("b").copy(video = true))
+        assertEquals(listOf<CallAction>(Log("bob", "b", false, EndReason.MISSED, null, video = true)), from("bob", end(EndReason.HANGUP, "b")))
+    }
+
+    @Test
+    fun ohneFeldIstEsEinSprachanruf() {
+        from("bob", offer())
+        assertEquals(false, assertIs<Incoming>(machine.state).video)
+    }
+
+    @Test
+    fun gleichzeitigMitUndOhneVideoWirdVideo() {
+        for ((annasVideo, bobsVideo) in listOf(true to false, false to true, true to true, false to false)) {
+            // Annas Kennung ist die kleinere, ihr Anruf bleibt.
+            val anna = CallMachine { time }
+            val bob = CallMachine { time }
+            anna.on(CallEvent.Dial("bob", "a", annasVideo))
+            bob.on(CallEvent.Dial("anna", "b", bobsVideo))
+            val annasOffer = anna.on(CallEvent.OfferReady("a", "x")).filterIsInstance<Send>().single().signal
+            val bobsOffer = bob.on(CallEvent.OfferReady("b", "y")).filterIsInstance<Send>().single().signal
+            anna.on(CallEvent.Signals(listOf(IncomingSignal("bob", bobsOffer))))
+            bob.on(CallEvent.Signals(listOf(IncomingSignal("anna", annasOffer))))
+            for (state in listOf(anna.state, bob.state)) {
+                assertEquals("a", assertIs<CallState.Call>(state).id)
+                assertEquals(annasVideo || bobsVideo, state.video, "$annasVideo $bobsVideo $state")
+            }
+        }
+    }
 }

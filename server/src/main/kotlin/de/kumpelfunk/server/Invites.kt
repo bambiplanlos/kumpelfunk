@@ -26,8 +26,10 @@ class Invites(private val db: Database, private val clock: Clock) {
     fun create(username: String, code: String): Invited = db.tx {
         val now = clock.millis()
         val hash = InviteCode.hash(code)
-        query("SELECT expires_at FROM invites WHERE hash = ? AND expires_at > ?", hash, now) { it.getLong(1) }
-            .singleOrNull()?.let { return@tx Invited.Ok(it) }
+        // Codes des Betreibers laufen womöglich nie ab. Auch sie darf niemand durch einen eigenen ersetzen.
+        query("SELECT coalesce(expires_at, ?) FROM invites WHERE hash = ? AND (expires_at IS NULL OR expires_at > ?)", now + INVITE_PERIOD.toMillis(), hash, now) {
+            it.getLong(1)
+        }.singleOrNull()?.let { return@tx Invited.Ok(it) }
         val unlimited = query("SELECT 1 FROM free_inviters WHERE username = ?", username) { true }.isNotEmpty()
         if (!unlimited) {
             if (query("SELECT 1 FROM settings WHERE name = '$INVITING' AND value = '$OPERATOR'") { true }.isNotEmpty()) {

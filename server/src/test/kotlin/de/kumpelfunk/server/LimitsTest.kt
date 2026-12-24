@@ -1,5 +1,7 @@
 package de.kumpelfunk.server
 
+import kotlinx.coroutines.async
+import io.ktor.utils.io.writeByte
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.ErrorCodes
 import de.kumpelfunk.core.wire.ServerFrame
@@ -59,5 +61,49 @@ class LimitsTest {
         clock.advance(Duration.ofDays(30))
         Blobs(dir.resolve("blobs"), db, clock).cleanup()
         assertEquals(0, count("blobs"))
+    }
+
+    @Test
+    fun einAbsenderVerstopftNichtDasGanzePostfach() = serverTest {
+        val (anna, bob, carl) = Triple(user("anna"), user("bob"), user("carl"))
+        val a = connect(anna)
+        repeat(300) { a.send(message("m$it", bob)); assertEquals(ServerFrame.Accepted("m$it"), a.next()) }
+        a.send(message("zuviel", bob))
+        assertEquals(ServerFrame.Rejected("zuviel", ErrorCodes.BUSY), a.next())
+        val c = connect(carl)
+        c.send(message("c1", bob))
+        assertEquals(ServerFrame.Accepted("c1"), c.next())
+    }
+
+    @Test
+    fun quittungenHabenEineObergrenze() = serverTest {
+        val (anna, bob) = user("anna") to user("bob")
+        val a = connect(anna)
+        a.send(message("letzte", bob)); a.next(); a.close()
+        db.tx {
+            repeat(10_000) { update("INSERT INTO receipts (account_id, id, kind, created_at) VALUES (?, ?, 'DELIVERED', ?)", anna.accountId, "r$it", clock.millis()) }
+        }
+        val b = connect(bob)
+        b.next()
+        b.send(ClientFrame.Ack("anna", "letzte"))
+        while (count("envelopes") > 0) kotlinx.coroutines.delay(10)
+        assertEquals(10_000, count("receipts"))
+    }
+
+    @Test
+    fun hoechstensDreiUploadsGleichzeitig() = serverTest {
+        val (anna, bob) = user("anna") to user("bob")
+        suspend fun upload(user: TestUser, body: Any) = http.post("/v1/blobs") { bearerAuth(user.token); setBody(body) }.status.value
+        kotlinx.coroutines.coroutineScope {
+            val open = List(3) { io.ktor.utils.io.ByteChannel(autoFlush = true) }
+            val running = open.map { channel -> async { upload(anna, channel) } }
+            open.forEach { it.writeByte(1) }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { kotlinx.coroutines.delay(1_000) }
+            assertEquals(429, upload(anna, ByteArray(1)))
+            assertEquals(201, upload(bob, ByteArray(1)))
+            open.forEach { it.flushAndClose() }
+            assertEquals(listOf(201, 201, 201), running.map { it.await() })
+            assertEquals(201, upload(anna, ByteArray(1)))
+        }
     }
 }

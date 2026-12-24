@@ -76,7 +76,7 @@ class Services(
     val invites = Invites(db, clock)
     val auth = Auth(accounts, clock)
     val limiter = RateLimiter(clock)
-    val blobs = Blobs(blobDir, db, clock, limits.blobBytesPerAccount)
+    val blobs = Blobs(blobDir, db, clock, limits)
     val delivery = Delivery(db, accounts, clock, limiter, limits, push)
 
     fun limit(key: String, perMinute: Int) {
@@ -136,7 +136,12 @@ fun Application.kumpelfunkModule(
                 log.warn("Aufräumen fehlgeschlagen: {}", e.javaClass.simpleName)
             }
             services.delivery.wakeAll()
-            services.push.remind()
+            try {
+                services.push.remind()
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                log.warn("Erinnern fehlgeschlagen: {}", e.javaClass.simpleName)
+            }
             delay(1.hours)
         }
     }
@@ -184,7 +189,8 @@ fun Application.kumpelfunkModule(
                 AuthSignature.verifyRestore(identity, request.username, request.nonce, request.signature)
             if (!proven) throw ApiException(HttpStatusCode.Unauthorized)
             if (!identity.contentEquals(request.keys.identityKey)) badRequest()
-            val next = accounts.restore(known!!.first, request)
+            // Zwei Umzüge zugleich: Nur der erste gilt.
+            val next = accounts.restore(known!!.first, request) ?: throw ApiException(HttpStatusCode.Unauthorized)
             services.delivery.wakeAll()
             call.respondJson(HttpStatusCode.OK, RegisterResponse(next))
         }
@@ -215,7 +221,7 @@ fun Application.kumpelfunkModule(
             val session = services.session(call)
             if (relay == null) throw ApiException(HttpStatusCode.ServiceUnavailable)
             services.limit("calls:" + session.accountId, 10)
-            call.respondJson(HttpStatusCode.OK, relay.access(clock))
+            call.respondJson(HttpStatusCode.OK, relay.access(clock, session.accountId))
         }
         get("/v1/keys/{username}") {
             val session = services.session(call)
@@ -227,6 +233,7 @@ fun Application.kumpelfunkModule(
         }
         post("/v1/keys/one-time") {
             val session = services.session(call)
+            services.limit("upload-keys:" + session.accountId, 30)
             val keys = call.receiveJson<List<OneTimeKey>>()
             if (!valid(keys)) badRequest()
             accounts.addOneTimeKeys(session.accountId, keys)
@@ -234,6 +241,7 @@ fun Application.kumpelfunkModule(
         }
         put("/v1/keys/signed") {
             val session = services.session(call)
+            services.limit("upload-keys:" + session.accountId, 30)
             val keys = call.receiveJson<SignedKeysUpload>()
             val identity = accounts.identityKey(session.accountId)
             if (!KeySignatures.valid(identity, keys.signedPreKey, keys.kyberPreKey)) badRequest()
@@ -242,6 +250,7 @@ fun Application.kumpelfunkModule(
         }
         put("/v1/push-token") {
             val session = services.session(call)
+            services.limit("push:" + session.accountId, 30)
             val token = call.receiveJson<PushTokenRequest>().token
             if (token.isBlank() || token.length > MAX_PUSH_TOKEN) badRequest()
             services.push.register(session.accountId, token)
@@ -253,13 +262,16 @@ fun Application.kumpelfunkModule(
         }
         put("/v1/blocks/{username}") {
             val session = services.session(call)
+            services.limit("blocks:" + session.accountId, 120)
             if (!accounts.block(session.accountId, call.parameters["username"].orEmpty())) {
                 throw ApiException(HttpStatusCode.NotFound, ErrorCodes.UNKNOWN_USER)
             }
             call.respond(HttpStatusCode.NoContent)
         }
         delete("/v1/blocks/{username}") {
-            accounts.unblock(services.session(call).accountId, call.parameters["username"].orEmpty())
+            val session = services.session(call)
+            services.limit("blocks:" + session.accountId, 120)
+            accounts.unblock(session.accountId, call.parameters["username"].orEmpty())
             call.respond(HttpStatusCode.NoContent)
         }
         delete("/v1/account") {
@@ -273,8 +285,11 @@ fun Application.kumpelfunkModule(
             services.limit("blobs:" + session.accountId, 60)
             val tooLarge = ApiException(HttpStatusCode.PayloadTooLarge, ErrorCodes.TOO_LARGE)
             if ((call.request.contentLength() ?: 0) > Blobs.MAX_SIZE) throw tooLarge
-            val id = services.blobs.save(session.accountId, call.receiveChannel()) ?: throw tooLarge
-            call.respondJson(HttpStatusCode.Created, BlobResponse(id))
+            when (val saved = services.blobs.save(session.accountId, call.receiveChannel(), call.request.contentLength())) {
+                is Blobs.Saved.Ok -> call.respondJson(HttpStatusCode.Created, BlobResponse(saved.id))
+                Blobs.Saved.TooLarge -> throw tooLarge
+                Blobs.Saved.Busy -> throw ApiException(HttpStatusCode.TooManyRequests)
+            }
         }
         get("/v1/blobs/{id}") {
             services.session(call)

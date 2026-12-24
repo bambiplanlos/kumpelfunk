@@ -438,9 +438,12 @@ class KumpelfunkClient(
                     store.saveContact(store.contact(username)!!.copy(hasPicture = false, knowsName = false))
                     if (!crypto.hasSession(username)) crypto.startSession(username, bundle)
                     store.saveContact(store.contact(username)!!.copy(accountId = bundle.accountId))
+                    releaseConfirmed(username, pending)
                 }
-                bundle.identityKey.contentEquals(contact.identityKey) ->
+                bundle.identityKey.contentEquals(contact.identityKey) -> {
                     store.saveContact(contact.copy(pendingIdentityKey = null, accountId = bundle.accountId))
+                    store.deleteMessages(UNCONFIRMED + username)
+                }
                 else -> {
                     store.saveContact(contact.copy(pendingIdentityKey = bundle.identityKey))
                     return@transaction false
@@ -814,12 +817,12 @@ class KumpelfunkClient(
     }
 
     /** Eintrag im Chat. Nur ein verpasster Anruf meldet sich wie eine neue Nachricht. */
-    fun noteCall(peer: String, outgoing: Boolean, reason: EndReason, seconds: Int?) {
+    fun noteCall(peer: String, outgoing: Boolean, reason: EndReason, seconds: Int?, video: Boolean = false) {
         val missed = !outgoing && reason == EndReason.MISSED
         val note = store.transaction {
             if (store.contact(peer) == null) return@transaction null
             val message = StoredMessage(
-                UUID.randomUUID().toString(), peer, outgoing, Content.CallNotice(reason, seconds, timer(peer)),
+                UUID.randomUUID().toString(), peer, outgoing, Content.CallNotice(reason, seconds, timer(peer), video),
                 if (outgoing) MessageState.DELIVERED else MessageState.RECEIVED, clock.millis(), read = !missed,
             )
             (if (missed) message else startExpiry(message)).also(store::saveMessage)
@@ -1146,7 +1149,10 @@ class KumpelfunkClient(
 
     private suspend fun CoroutineScope.handle(frame: ServerFrame) {
         when (frame) {
-            is ServerFrame.Deliver -> if (store.contact(frame.from)?.blocked == true) {
+            is ServerFrame.Deliver -> if (Username.normalize(frame.from) != frame.from || frame.id.length !in 1..MAX_ID) {
+                // So etwas verschickt keine App. Interne Namen wie „#…“ dürfen von außen nie ankommen.
+                api.send(ClientFrame.Ack(frame.from, frame.id))
+            } else if (store.contact(frame.from)?.blocked == true) {
                 // Neues Konto unter einem blockierten Namen. Nicht bestätigen, sonst sähe der Absender „zugestellt“.
                 launch {
                     work {
@@ -1255,8 +1261,13 @@ class KumpelfunkClient(
                 val deviceBefore = crypto.sessionDevice(frame.from)
                 val plain = crypto.decrypt(frame.from, Ciphertext(frame.type, frame.body))
                 val content = try {
-                    // Einträge über Anrufe schreibt nur das eigene Handy.
-                    Content.decode(plain).let { if (it is Content.CallNotice) Content.Unknown else it }
+                    Content.decode(plain).let {
+                        when (it) {
+                            // Einträge und Hinweise schreibt nur das eigene Handy, Verwaltung gehört in eine Gruppe.
+                            is Content.CallNotice, is Content.GroupNotice, is Content.GroupState, Content.GroupLeave -> Content.Unknown
+                            else -> it
+                        }
+                    }
                 } catch (e: IllegalArgumentException) {
                     throw UndecryptableException(e)
                 }
@@ -1269,6 +1280,13 @@ class KumpelfunkClient(
                     store.saveContact(contact.copy(accountId = frame.fromAccountId))
                     // Gleicher Schlüssel, neues Handy: aus einer Sicherung. Deren Gruppen können veraltet sein.
                     if (contact.accountId != null) announceGroupsTo(frame.from)
+                }
+                val pending = store.contact(frame.from)!!.pendingIdentityKey
+                if (pending != null && needsTrust(content)) {
+                    store.markSeen(frame.from, frame.id, clock.millis())
+                    if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
+                    holdUntilConfirmed(frame.from, frame.id, content, pending)
+                    return@transaction null
                 }
                 if (content is Content.InGroup) {
                     store.markSeen(frame.from, frame.id, clock.millis())
@@ -1286,7 +1304,7 @@ class KumpelfunkClient(
                     store.markSeen(frame.from, frame.id, clock.millis())
                     // Ein Anruf allein macht niemanden zur Anfrage, sonst könnte jeder Fremde so auf sich aufmerksam machen.
                     if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
-                    if (canCall(frame.from)) waitingSignals += IncomingSignal(frame.from, content.call, content.call.waited + frame.age)
+                    if (canCall(frame.from) && content.call.id.length in 1..MAX_ID) waitingSignals += IncomingSignal(frame.from, content.call, content.call.waited + frame.age)
                     return@transaction null
                 }
                 if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = true, request = true))
@@ -1311,6 +1329,41 @@ class KumpelfunkClient(
                 store.saveContact(contact.copy(listed = true, request = contact.request || store.contact(frame.from)?.listed != true))
                 save(frame, null, MessageState.UNDECRYPTABLE)
             }
+        }
+    }
+
+    /** Was eine Gruppe oder das Bild eines Kontakts ändert, soll niemand mit einem unbestätigten Schlüssel können. */
+    private fun needsTrust(content: Content): Boolean = when (content) {
+        is Content.InGroup -> content.content is Content.GroupState || content.content is Content.GroupLeave
+        is Content.Reaction -> content.picture != null || content.name != null
+        else -> false
+    }
+
+    /** Wartet unsichtbar. [StoredMessage.sender] merkt sich, für welchen Schlüssel. */
+    private fun holdUntilConfirmed(from: String, id: String, content: Content, key: ByteArray) {
+        val chat = UNCONFIRMED + from
+        if (store.messages(chat).size + store.reactions(chat).size >= MAX_HELD) return
+        store.saveMessage(StoredMessage(id, chat, false, content, MessageState.RECEIVED, clock.millis(), true, sender = keyName(key)))
+    }
+
+    private fun keyName(key: ByteArray) = sha256(key).joinToString("") { "%02x".format(it) }
+
+    /** Nur was unter genau dem bestätigten Schlüssel kam, gilt jetzt. */
+    private fun releaseConfirmed(username: String, key: ByteArray) {
+        val chat = UNCONFIRMED + username
+        val waiting = (store.messages(chat) + store.reactions(chat)).filter { it.sender == keyName(key) }
+        store.deleteMessages(chat)
+        val listed = store.contact(username)?.listed == true
+        for (message in waiting) when (val content = message.content) {
+            is Content.InGroup -> {
+                receiveName(username, content.name)
+                receiveInGroup(username, content, listed && !isRequest(username))
+            }
+            is Content.Reaction -> {
+                content.picture?.let { receivePicture(username, it, listed) }
+                content.name?.let { receiveName(username, it) }
+            }
+            else -> Unit
         }
     }
 
@@ -1578,6 +1631,8 @@ class KumpelfunkClient(
         const val MAX_VIDEO = 29 * 1024 * 1024
         const val MAX_PREVIEW = 20 * 1024
         private const val HELD = "?"
+        /** Wartet auf die Bestätigung eines neuen Schlüssels. Der Doppelpunkt kommt in keiner Gruppenkennung vor. */
+        private const val UNCONFIRMED = HELD + "key:"
         private const val MAX_HELD = 100
         private const val MAX_ID = 64
         private val GROUP_ID = Regex("[A-Za-z0-9_-]{16,64}")

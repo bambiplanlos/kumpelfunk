@@ -4,6 +4,7 @@ import de.kumpelfunk.core.call.CallState
 import de.kumpelfunk.core.call.CallVoice
 import de.kumpelfunk.core.call.Calls
 import de.kumpelfunk.core.call.EndReason
+import de.kumpelfunk.core.call.VideoView
 import de.kumpelfunk.core.client.KumpelfunkClient
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
@@ -24,8 +25,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.jupiter.api.Test
 
@@ -40,7 +43,36 @@ class CallsTest {
         override suspend fun answer(offer: String): String = "antwort auf $offer".also { answering += this }
         override suspend fun accept(answer: String) {
             accepted = answer
-            (answering.filter { !it.closed } + this).forEach { it.events.connected() }
+            val both = answering.filter { !it.closed } + this
+            both.forEach { voice ->
+                voice.others = both - voice
+                voice.events.connected()
+                voice.note?.let(voice::tell)
+            }
+        }
+        @Volatile var camera = false
+        @Volatile var sent: Pair<Boolean, Boolean>? = null
+        @Volatile var note: String? = null
+        @Volatile private var others = emptyList<FakeVoice>()
+        @Volatile var opening: CompletableDeferred<Unit>? = null
+        override suspend fun camera(on: Boolean) {
+            camera = on
+            try {
+                if (on) opening?.await()
+            } catch (e: Exception) {
+                camera = false
+                throw e
+            }
+        }
+        override fun switchCamera() = Unit
+        @Volatile var slow = 0L
+        override fun send(on: Boolean, small: Boolean) {
+            Thread.sleep(slow)
+            sent = on to small
+        }
+        override fun tell(note: String) {
+            this.note = note
+            others.forEach { it.events.told(note) }
         }
         override fun close() { closed = true }
     }
@@ -203,5 +235,187 @@ class CallsTest {
         anna.client.sendText("bob", "danach")
         eventually("angekommen") { bob.store.messages("anna").any { (it.content as? Content.Text)?.text == "danach" } }
         assertTrue(bob.notices("anna").isEmpty())
+    }
+
+    @Test
+    fun videoanrufStehtBeiBeidenImChat() = calling { anna, bob ->
+        anna.calls.dial("bob", video = true)
+        eventually("klingelt") { (bob.state as? CallState.Incoming)?.video == true }
+        bob.calls.accept(bob.id)
+        eventually("sprechen") { anna.state is CallState.Active && bob.state is CallState.Active }
+        anna.calls.hangUp(anna.id)
+        eventually("Einträge") { anna.notices("bob").size == 1 && bob.notices("anna").size == 1 }
+        for (notice in anna.notices("bob") + bob.notices("anna")) assertTrue((notice.content as Content.CallNotice).video)
+    }
+
+    private suspend fun talk(anna: Phone, bob: Phone, video: Boolean = false) {
+        for (phone in listOf(anna, bob)) phone.calls.setScreen(visible = true, unlocked = true)
+        anna.calls.dial("bob", video)
+        eventually("klingelt") { bob.state is CallState.Incoming }
+        bob.calls.accept(bob.id)
+        eventually("sprechen") { anna.state is CallState.Active && bob.state is CallState.Active }
+        eventually("Video möglich") { listOf(anna, bob).all { it.calls.video.value.support == VideoView.Support.YES } }
+    }
+
+    @Test
+    fun kameraZeigtSichBeimAnderenUndRichtetSichNachDemNetz() = calling { anna, bob ->
+        talk(anna, bob)
+        assertFalse(anna.voices.single().camera || bob.voices.single().camera)
+        anna.calls.setCamera(true)
+        eventually("Bild") { bob.calls.video.value.peerCamera && anna.voices.single().camera && anna.voices.single().sent == (true to false) }
+        assertFalse(bob.voices.single().camera, "Fremde Kamera schaltet die eigene nicht ein")
+        bob.calls.setMobile(true)
+        eventually("klein") { anna.voices.single().sent == (true to true) && bob.voices.single().sent == (false to true) }
+        bob.calls.setHold(true)
+        eventually("angehalten") { anna.voices.single().sent == (false to true) && anna.calls.video.value.held }
+        assertTrue(anna.voices.single().camera)
+        anna.calls.setScreen(visible = false, unlocked = true)
+        eventually("aus") { !anna.voices.single().camera && !bob.calls.video.value.peerCamera }
+    }
+
+    @Test
+    fun lautsprecherNurNachEigenemTun() = calling { anna, bob ->
+        talk(anna, bob)
+        assertEquals(listOf(null, null), listOf(anna.calls.loud.value, bob.calls.loud.value))
+        anna.calls.setCamera(true)
+        eventually("Bild") { bob.calls.video.value.peerCamera }
+        assertEquals(anna.id, anna.calls.loud.value)
+        assertEquals(null, bob.calls.loud.value)
+        anna.calls.hangUp(anna.id)
+        eventually("aus") { anna.state is CallState.Ended && bob.state is CallState.Ended && anna.calls.loud.value == null }
+        talk(anna, bob, video = true)
+        assertEquals(anna.id, anna.calls.loud.value, "per Video angerufen")
+        assertEquals(bob.id, bob.calls.loud.value, "Videoanruf angenommen")
+    }
+
+    @Test
+    fun videoWaehlenZeigtNurDieKameraDesAnrufers() = calling { anna, bob ->
+        talk(anna, bob, video = true)
+        eventually("Bild") { anna.voices.single().camera && bob.calls.video.value.peerCamera && anna.voices.single().sent == (true to false) }
+        assertFalse(bob.voices.single().camera)
+    }
+
+    @Test
+    fun auflegenSchaltetDieKameraAus() = calling { anna, bob ->
+        talk(anna, bob, video = true)
+        eventually("an") { anna.voices.single().camera }
+        anna.calls.hangUp(anna.id)
+        eventually("aus") { anna.voices.single().closed && !anna.calls.video.value.camera }
+        anna.calls.dismiss()
+        eventually("weg") { anna.state is CallState.Idle }
+        anna.calls.dial("bob")
+        eventually("neu") { anna.voices.size == 2 }
+        assertFalse(anna.calls.video.value.camera)
+    }
+
+    @Test
+    fun gleichzeitigerAnrufBehaeltNurDieEigeneKamera() = calling { anna, bob ->
+        for (phone in listOf(anna, bob)) phone.calls.setScreen(visible = true, unlocked = true)
+        anna.calls.dial("bob", video = true)
+        bob.calls.dial("anna")
+        eventually("verbunden") {
+            if (anna.state is CallState.Incoming) anna.calls.accept(anna.id)
+            if (bob.state is CallState.Incoming) bob.calls.accept(bob.id)
+            anna.state is CallState.Active && bob.state is CallState.Active
+        }
+        // Wurde Annas Anruf ganz normal angenommen oder ihrer verworfen: Nur ihre Kamera läuft.
+        eventually("Annas Bild") { bob.calls.video.value.peerCamera && anna.voices.last().camera }
+        assertFalse(bob.voices.any { it.camera })
+        assertTrue((anna.state as CallState.Call).video && (bob.state as CallState.Call).video)
+    }
+
+    /** Eine veränderte App könnte den Zustandskanal fluten. Kamera und Mikrofon müssen trotzdem sofort ausgehen. */
+    @Test
+    fun flutVomGegenueberHaeltNichtsAuf() = calling { anna, bob ->
+        talk(anna, bob, video = true)
+        val voice = anna.voices.single()
+        eventually("an") { voice.camera }
+        voice.slow = 20
+        val flood = CoroutineScope(Dispatchers.Default).launch {
+            var on = false
+            while (isActive) {
+                repeat(100) {
+                    on = !on
+                    voice.events.told("{\"mobile\":$on}")
+                }
+                delay(1)
+            }
+        }
+        try {
+            delay(1_000)
+            anna.calls.setScreen(visible = false, unlocked = true)
+            withTimeout(500) { while (voice.camera) delay(5) }
+            anna.calls.hangUp(anna.id)
+            withTimeout(500) { while (!voice.closed) delay(5) }
+        } finally {
+            flood.cancel()
+        }
+    }
+
+    @Test
+    fun verlassenBrichtDasOeffnenDerKameraAb() = calling { anna, bob ->
+        talk(anna, bob)
+        val voice = anna.voices.single()
+        voice.opening = CompletableDeferred()
+        anna.calls.setCamera(true)
+        eventually("öffnet") { voice.camera }
+        anna.calls.setScreen(visible = false, unlocked = true)
+        eventually("abgebrochen") { !voice.camera }
+        assertFalse(anna.calls.video.value.cameraFailed)
+        assertTrue(voice.sent?.first != true)
+        voice.opening = null
+        anna.calls.setScreen(visible = true, unlocked = true)
+        anna.calls.setCamera(true)
+        eventually("geht wieder") { voice.camera && voice.sent?.first == true }
+    }
+
+    @Test
+    fun kameraLaesstSichBeimKlingelnNichtVormerken() = calling { anna, bob ->
+        bob.calls.setScreen(visible = true, unlocked = true)
+        anna.calls.dial("bob")
+        eventually("klingelt") { bob.state is CallState.Incoming }
+        bob.calls.setCamera(true)
+        bob.calls.accept(bob.id)
+        eventually("sprechen") { bob.state is CallState.Active }
+        delay(200)
+        assertFalse(bob.calls.video.value.camera || bob.voices.single().camera)
+    }
+
+    @Test
+    fun gegenueberOhneVideoUndKameraDefekt() = calling { anna, bob ->
+        talk(anna, bob)
+        anna.calls.setCamera(true)
+        eventually("an") { anna.voices.single().camera }
+        anna.voices.single().events.cameraLost()
+        eventually("gemeldet") { anna.calls.video.value.cameraFailed && !anna.voices.single().camera }
+        assertTrue(anna.state is CallState.Active, "Der Ton läuft weiter")
+        bob.calls.hangUp(bob.id)
+        eventually("aus") { anna.state is CallState.Ended && bob.state is CallState.Ended }
+        anna.calls.dial("bob")
+        eventually("neu") { anna.voices.size == 2 }
+        anna.voices.last().events.videoRefused()
+        eventually("kein Video") { anna.calls.video.value.support == VideoView.Support.NO }
+    }
+
+    @Test
+    fun stummWaehrendDesVerbindensGilt() = calling { anna, _ ->
+        for (muted in listOf(true, false)) {
+            anna.calls.setMuted(!muted)
+            val gate = CompletableDeferred<Unit>().also { anna.gate = it }
+            assertTrue(anna.calls.dial("bob"))
+            val count = anna.voices.size
+            eventually("öffnet") { anna.voices.size > count || anna.voices.lastOrNull()?.closed == false }
+            anna.calls.setMuted(!muted)
+            eventually("Ausgangslage") { anna.calls.muted.value == !muted }
+            delay(200)
+            anna.calls.setMuted(muted)
+            eventually("Anzeige") { anna.calls.muted.value == muted }
+            gate.complete(Unit)
+            eventually("Mikrofon wie angezeigt ($muted)") { anna.voices.last().muted == muted }
+            delay(200)
+            assertEquals(muted, anna.voices.last().muted)
+            anna.calls.hangUp(anna.id)
+            eventually("vorbei") { anna.voices.all { it.closed } && anna.state !is CallState.Calling }
+        }
     }
 }

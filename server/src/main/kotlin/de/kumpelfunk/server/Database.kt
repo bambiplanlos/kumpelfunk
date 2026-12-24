@@ -28,7 +28,17 @@ class Database(file: Path) : AutoCloseable {
             done = true
             return result
         } finally {
-            connection.createStatement().use { it.execute(if (done) "COMMIT" else "ROLLBACK") }
+            connection.createStatement().use {
+                try {
+                    if (done) it.execute("COMMIT")
+                } catch (e: Exception) {
+                    // Sonst bliebe die Transaktion offen, und keine andere könnte mehr beginnen.
+                    done = false
+                    throw e
+                } finally {
+                    if (!done) it.execute("ROLLBACK")
+                }
+            }
         }
     }
 

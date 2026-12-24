@@ -120,5 +120,7 @@ class ImagePreparerTest {
         assertTrue(bitmap.width in 500..1000)
         assertNull(decodeForDisplay(byteArrayOf(1, 2, 3), 500))
         assertNull(decodeForDisplay(ByteArray(0), 500))
+        val png = java.io.ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        assertNull(decodeForDisplay(png, 500), "Nur JPEG, alles andere verschickt die App nie")
     }
 }

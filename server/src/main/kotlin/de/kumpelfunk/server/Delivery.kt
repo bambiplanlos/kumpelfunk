@@ -77,7 +77,8 @@ class Delivery(
                 lastEnvelope = seq
                 drainedReported = false
             }
-            for ((seq, frame) in receipts(session.accountId, lastReceipt)) {
+            val receipts = receipts(session.accountId, lastReceipt)
+            for ((seq, frame) in receipts) {
                 connection.socket.send(Frame.Text(frame.encode()))
                 lastReceipt = seq
             }
@@ -93,7 +94,7 @@ class Delivery(
                 connection.socket.send(Frame.Text(drained.encode()))
                 drainedReported = true
             }
-            if (envelopes.size < BATCH) withTimeoutOrNull(RECHECK_MILLIS) { connection.wake.receive() }
+            if (envelopes.size < BATCH && receipts.size < BATCH) withTimeoutOrNull(RECHECK_MILLIS) { connection.wake.receive() }
         }
     }
 
@@ -132,7 +133,10 @@ class Delivery(
             ) { 1 }
             if (known.isEmpty()) {
                 val waiting = query("SELECT count(*) FROM envelopes WHERE to_account = ?", account) { it.getInt(1) }.single()
-                if (waiting >= limits.waitingPerRecipient) return@tx ErrorCodes.BUSY
+                val own = query("SELECT count(*) FROM envelopes WHERE to_account = ? AND from_account = ?", account, session.accountId) {
+                    it.getInt(1)
+                }.single()
+                if (waiting >= limits.waitingPerRecipient || own >= limits.waitingPerSender) return@tx ErrorCodes.BUSY
                 stored = true
                 update(
                     "INSERT INTO envelopes (id, from_account, from_user, to_account, type, body, created_at) " +
@@ -157,8 +161,9 @@ class Delivery(
         update("DELETE FROM envelopes WHERE seq = ?", seq)
         update(
             "INSERT OR IGNORE INTO receipts (account_id, id, kind, created_at) " +
-                "SELECT account_id, ?, 'DELIVERED', ? FROM accounts WHERE account_id = ?",
-            frame.id, clock.millis(), sender,
+                "SELECT account_id, ?, 'DELIVERED', ? FROM accounts WHERE account_id = ? " +
+                "AND (SELECT count(*) FROM receipts WHERE account_id = ?) < ?",
+            frame.id, clock.millis(), sender, sender, limits.receiptsPerAccount,
         )
         sender
     }
@@ -178,7 +183,7 @@ class Delivery(
     }
 
     private fun receipts(accountId: String, after: Long): List<Pair<Long, ServerFrame>> = db.tx {
-        query("SELECT seq, id, kind FROM receipts WHERE account_id = ? AND seq > ? ORDER BY seq", accountId, after) {
+        query("SELECT seq, id, kind FROM receipts WHERE account_id = ? AND seq > ? ORDER BY seq LIMIT $BATCH", accountId, after) {
             it.getLong(1) to ServerFrame.Receipt(it.getString(2), ReceiptKind.valueOf(it.getString(3)))
         }
     }

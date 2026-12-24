@@ -61,7 +61,7 @@ import de.kumpelfunk.core.store.cleanNickname
 @Composable
 fun SettingsScreen(
     container: AppContainer, deviceSecure: Boolean, bottomBar: @Composable () -> Unit,
-    onWallpaper: () -> Unit, onAppWallpaper: () -> Unit, onBackup: () -> Unit,
+    onWallpaper: () -> Unit, onAppWallpaper: () -> Unit, onBackup: () -> Unit, onLicenses: () -> Unit,
 ) {
     val settings = container.settings
     val lock by settings.lockEnabled.collectAsStateWithLifecycle()
@@ -100,13 +100,17 @@ fun SettingsScreen(
                 GroupDivider()
                 val callName by settings.callNameLocked.collectAsStateWithLifecycle()
                 SwitchRow(R.string.settings_call_name, R.string.settings_call_name_hint, "callName", callName, true, settings::setCallNameLocked)
+                FullScreenCallSetting()
             }
             Group {
                 val last by settings.lastBackup.collectAsStateWithLifecycle()
                 ActionRow(painterResource(R.drawable.ic_backup), stringResource(R.string.backup), lastBackupText(last), onClick = onBackup)
             }
             if (BuildConfig.DEBUG) ServerAddress(container)
-            Group(stringResource(R.string.settings_more)) { Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { LegalLinks() } }
+            Group(stringResource(R.string.settings_more)) { Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                LegalLinks()
+                TextButton(onLicenses) { Text(stringResource(R.string.licenses)) }
+            } }
             DeleteAccount(container, name.orEmpty())
             SelectionContainer {
                 Text(

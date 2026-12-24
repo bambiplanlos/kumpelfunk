@@ -46,6 +46,15 @@ class Settings(context: Context, name: String = "main") {
         callNameState.value = value
     }
 
+    private val mobileVideoState = MutableStateFlow(preferences.getBoolean("askMobileVideo", true))
+    /** Ob vor der eigenen Kamera im Mobilfunk der Hinweis auf das Datenvolumen kommt. */
+    val askMobileVideo: StateFlow<Boolean> = mobileVideoState.asStateFlow()
+
+    fun setAskMobileVideo(value: Boolean) {
+        preferences.edit { putBoolean("askMobileVideo", value) }
+        mobileVideoState.value = value
+    }
+
     private val themeState = MutableStateFlow(stored("theme", ThemeMode.AUTO))
     private val accentState = MutableStateFlow(stored("accent", Accent.COPPER))
     private val backgroundState = MutableStateFlow(stored("chatBackground", ChatBackground.PLAIN))
