@@ -151,8 +151,8 @@ class VerifyTest {
         compose.await("bob")
         compose.onNodeWithText("bob").performClick()
         compose.await(
-            "Der Sicherheitsschlüssel von bob hat sich geändert. Das passiert bei einem neuen Handy, " +
-                "kann aber auch ein Angriff sein.",
+            "Der Sicherheitsschlüssel von bob hat sich geändert. Das ist ungewöhnlich und kann ein Angriff sein. " +
+                "Prüft euch neu, bevor du etwas schreibst.",
         )
         return newKey
     }

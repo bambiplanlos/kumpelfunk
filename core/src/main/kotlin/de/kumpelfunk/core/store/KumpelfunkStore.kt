@@ -85,7 +85,11 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     abstract fun groups(): List<Group>
     abstract fun saveGroup(group: Group)
 
-    /** Nur die Gruppe selbst, nicht ihre Nachrichten. */
+    abstract fun groupPeer(group: String, member: String): GroupPeer?
+    abstract fun groupPeers(group: String): List<GroupPeer>
+    abstract fun saveGroupPeer(peer: GroupPeer)
+
+    /** Die Gruppe und was ihre Mitglieder über Schlüssel gesagt haben, nicht ihre Nachrichten. */
     abstract fun deleteGroup(id: String)
 
     abstract fun delivery(envelopeId: String): Delivery?

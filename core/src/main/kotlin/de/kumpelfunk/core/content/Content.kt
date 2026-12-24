@@ -119,22 +119,28 @@ sealed interface Content {
      * Nachricht an eine Gruppe. Jedes Mitglied bekommt einen eigenen Umschlag, [id] ist in allen gleich,
      * damit sich Antworten und Reaktionen darauf beziehen können. Der Server sieht nichts davon.
      * [name] ist der Name des Absenders, denn nicht jedes Mitglied ist ein Kontakt.
+     * [keys] sind die Fingerabdrücke der Schlüssel, die der Absender bei den Mitgliedern sieht, [revision] der Stand
+     * der Gruppe dabei. So ersetzt eine verspätete Angabe des Verwalters keine neuere.
      */
     @Serializable
     @SerialName("group")
-    data class InGroup(val group: String, val id: String, val content: Content, val name: String? = null) : Content {
+    data class InGroup(
+        val group: String, val id: String, val content: Content, val name: String? = null, val keys: Map<String, String>? = null,
+        val revision: Int? = null,
+    ) : Content {
         override val expiresAfter: Int? get() = null
     }
 
     /**
      * Vollständiger Stand einer Gruppe. Gilt nur vom Verwalter und mit höherer [revision] als bisher.
      * [names] sagt, wie sich die Mitglieder nennen, bis sie es selbst tun.
+     * Mit [keys] bürgt der Verwalter für ihre Schlüssel.
      */
     @Serializable
     @SerialName("groupState")
     data class GroupState(
         val name: String, val members: List<String>, val admin: String, val revision: Int, val timer: Int? = null,
-        val names: Map<String, String> = emptyMap(),
+        val names: Map<String, String> = emptyMap(), val keys: Map<String, String> = emptyMap(),
     ) : Content {
         override val expiresAfter: Int? get() = null
     }

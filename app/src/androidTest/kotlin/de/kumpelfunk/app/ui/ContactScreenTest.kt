@@ -11,8 +11,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import de.kumpelfunk.core.client.fingerprint
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
+import de.kumpelfunk.core.store.Group
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
 import kotlin.test.assertEquals
@@ -38,8 +40,8 @@ class ContactScreenTest {
     @After
     fun closeScreen() = screen.close()
 
-    private fun openChat() {
-        container.store.saveContact(Contact("bob"))
+    private fun openChat(contact: Contact = Contact("bob")) {
+        container.store.saveContact(contact)
         screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
         compose.await("bob")
         compose.onNodeWithText("bob").performClick()
@@ -169,6 +171,29 @@ class ContactScreenTest {
         compose.await("Nicht zugestellt. Erneut senden")
         compose.onNodeWithText("Nicht zugestellt. Erneut senden").performClick()
         compose.waitUntil(WAIT) { container.store.outgoing("1")!!.state != MessageState.NOT_DELIVERED }
+    }
+
+    @Test
+    fun einzelchatZeigtNurHinweisUndSendet() {
+        val key = api.addUser("bob")
+        val group = Group("gruppe-0123456789", "Wandern", listOf("anna", "bob", "uwe"), "uwe", 1, keys = mapOf("bob" to fingerprint(ByteArray(33))))
+        container.store.saveGroup(group)
+        openChat(Contact("bob", identityKey = key))
+        val hint = "In einer gemeinsamen Gruppe passt der Schlüssel von bob nicht. Prüft euch per Code."
+        compose.await(hint)
+        assertEquals(0, compose.count("Trotzdem senden") + compose.count("Code scannen"))
+        compose.onNodeWithTag("message").performTextInput("Hallo")
+        compose.onNodeWithContentDescription("Senden").performClick()
+        // Der Server im Test bestätigt nichts. Ist sie verschlüsselt, wurde sie nicht angehalten.
+        compose.waitUntil(WAIT) { container.store.outbox().any { it.chat == "bob" && it.ciphertext != null } }
+        assertFalse(container.store.messages("bob").last().state in setOf(MessageState.BLOCKED_KEY_CHANGE, MessageState.BLOCKED_GROUP_KEY))
+        // Eine versteckte Gruppe darf sich hier nicht verraten.
+        container.store.setHidden(group.chat, true)
+        compose.waitUntil(WAIT) { compose.count(hint) == 0 }
+        container.store.setHidden(group.chat, false)
+        compose.await(hint)
+        compose.onNodeWithText(hint).performClick()
+        compose.await("Code von bob scannen")
     }
 
     @Test

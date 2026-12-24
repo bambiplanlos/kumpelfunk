@@ -9,6 +9,7 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         val messages: List<StoredMessage> = emptyList(),
         val outbox: List<OutboxItem> = emptyList(),
         val groups: Map<String, Group> = emptyMap(),
+        val peers: Map<Pair<String, String>, GroupPeer> = emptyMap(),
         val deliveries: Map<String, Delivery> = emptyMap(),
         val seen: Map<Pair<String, String>, Long> = emptyMap(),
         val pictures: Map<String, ByteArray> = emptyMap(),
@@ -91,7 +92,12 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
     override fun group(id: String) = state.groups[id]
     override fun groups() = state.groups.values.toList()
     override fun saveGroup(group: Group) { state = state.copy(groups = state.groups + (group.id to group)) }
-    override fun deleteGroup(id: String) { state = state.copy(groups = state.groups - id) }
+    override fun groupPeer(group: String, member: String) = state.peers[group to member]
+    override fun groupPeers(group: String) = state.peers.values.filter { it.group == group }
+    override fun saveGroupPeer(peer: GroupPeer) { state = state.copy(peers = state.peers + ((peer.group to peer.member) to peer)) }
+    override fun deleteGroup(id: String) {
+        state = state.copy(groups = state.groups - id, peers = state.peers.filterKeys { it.first != id })
+    }
     override fun delivery(envelopeId: String) = state.deliveries[envelopeId]
     override fun deliveries(chat: String, messageId: String) =
         state.deliveries.values.filter { it.chat == chat && it.messageId == messageId }

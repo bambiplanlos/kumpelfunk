@@ -6,6 +6,7 @@ import de.kumpelfunk.core.crypto.Ciphertext
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Delivery
 import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.GroupPeer
 import de.kumpelfunk.core.store.GroupStatus
 import de.kumpelfunk.core.store.KumpelfunkStore
 import de.kumpelfunk.core.store.MessageState
@@ -19,6 +20,9 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.Json
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import de.kumpelfunk.core.store.title
 
@@ -61,7 +65,8 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         if (version < 6) for (sql in VERSION_6) db.execSQL(sql)
         if (version < 7) for (sql in VERSION_7) db.execSQL(sql)
         if (version < 8) for (sql in VERSION_8) db.execSQL(sql)
-        if (version < 8) db.execSQL("PRAGMA user_version = 8")
+        if (version < 9) for (sql in VERSION_9) db.execSQL(sql)
+        if (version < 9) db.execSQL("PRAGMA user_version = 9")
     }
 
     override fun <T> transaction(block: () -> T): T {
@@ -207,7 +212,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         query("SELECT $MESSAGE FROM messages WHERE expires_at <= CAST(? AS INTEGER)", now.toString(), read = ::readMessage)
 
     override fun wipe() = transaction {
-        for (table in listOf("outbox", "messages", "contacts", "key_values", "chat_groups", "deliveries", "seen", "pictures")) execute("DELETE FROM $table")
+        for (table in listOf("outbox", "messages", "contacts", "key_values", "chat_groups", "deliveries", "seen", "pictures", "group_peers")) execute("DELETE FROM $table")
     }
 
     // --- Profilbilder ---
@@ -240,18 +245,41 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     override fun saveGroup(group: Group) {
         execute(
-            "INSERT OR REPLACE INTO chat_groups ($GROUP) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO chat_groups ($GROUP) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             group.id, group.name, group.members.joinToString(","), group.admin, group.revision, group.timer, group.status.name,
-            group.muted, group.hidden,
+            group.muted, group.hidden, marks(group.keys),
         )
     }
 
     private fun readGroup(row: Cursor) = Group(
         row.getString(0), row.getString(1), row.getString(2).split(",").filter { it.isNotEmpty() }, row.getString(3), row.getInt(4),
         if (row.isNull(5)) null else row.getInt(5), GroupStatus.valueOf(row.getString(6)), row.getInt(7) == 1, row.getInt(8) == 1,
+        marks(row.getString(9)),
     )
 
-    override fun deleteGroup(id: String) { execute("DELETE FROM chat_groups WHERE id = ?", id) }
+    private fun marks(keys: Map<String, String>) = Json.encodeToString(MARKS, keys)
+    private fun marks(text: String) = if (text.isEmpty()) emptyMap() else Json.decodeFromString(MARKS, text)
+
+    override fun deleteGroup(id: String) = transaction {
+        for ((table, column) in listOf("chat_groups" to "id", "group_peers" to "group_id")) execute("DELETE FROM $table WHERE $column = ?", id)
+    }
+
+    override fun groupPeer(group: String, member: String): GroupPeer? =
+        query("SELECT $PEER FROM group_peers WHERE group_id = ? AND member = ?", group, member, read = ::readPeer).singleOrNull()
+
+    override fun groupPeers(group: String): List<GroupPeer> =
+        query("SELECT $PEER FROM group_peers WHERE group_id = ? ORDER BY member", group, read = ::readPeer)
+
+    override fun saveGroupPeer(peer: GroupPeer) {
+        execute(
+            "INSERT OR REPLACE INTO group_peers ($PEER) VALUES (?, ?, ?, ?, ?, ?)",
+            peer.group, peer.member, peer.report?.let(::marks), peer.told, peer.toldAt, peer.dismissed,
+        )
+    }
+
+    private fun readPeer(row: Cursor) = GroupPeer(
+        row.getString(0), row.getString(1), row.getString(2)?.let(::marks), row.getString(3), row.getLong(4), row.getString(5),
+    )
 
     override fun delivery(envelopeId: String): Delivery? =
         query("SELECT $DELIVERY FROM deliveries WHERE envelope_id = ?", envelopeId, read = ::readDelivery).singleOrNull()
@@ -379,7 +407,9 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         const val SEARCH_LIMIT = 100
         const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname, hidden, name, request, knows_name"
         const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at, sender"
-        const val GROUP = "id, name, members, admin, revision, timer, status, muted, hidden"
+        const val GROUP = "id, name, members, admin, revision, timer, status, muted, hidden, key_marks"
+        const val PEER = "group_id, member, report, told, told_at, dismissed"
+        val MARKS = MapSerializer(String.serializer(), String.serializer())
         const val DELIVERY = "envelope_id, chat, message_id, member, state"
         val VERSION_1 = listOf(
             "CREATE TABLE IF NOT EXISTS key_values (kind TEXT, name TEXT, value BLOB NOT NULL, PRIMARY KEY (kind, name))",
@@ -421,6 +451,12 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
             "ALTER TABLE contacts ADD COLUMN name TEXT",
             "ALTER TABLE contacts ADD COLUMN request INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE contacts ADD COLUMN knows_name INTEGER NOT NULL DEFAULT 0",
+        )
+
+        val VERSION_9 = listOf(
+            "ALTER TABLE chat_groups ADD COLUMN key_marks TEXT NOT NULL DEFAULT ''",
+            """CREATE TABLE group_peers (group_id TEXT NOT NULL, member TEXT NOT NULL, report TEXT, told TEXT,
+                told_at INTEGER NOT NULL, dismissed TEXT, PRIMARY KEY (group_id, member))""",
         )
 
         /** Nur bei Reaktionen gesetzt. Solche Zeilen sind keine eigenen Nachrichten. */

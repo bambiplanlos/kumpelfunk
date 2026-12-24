@@ -102,4 +102,15 @@ class ContentTest {
         val text = Content.Text("{[".repeat(500) + "\\\"{")
         assertEquals(text, Content.decode(text.encode()))
     }
+
+    @Test
+    fun schluesselangabenFehlenBisVersion114() {
+        val state = """{"t":"group","group":"g","id":"i","content":{"t":"groupState","name":"G","members":["anna"],"admin":"anna","revision":1}}"""
+        val old = Content.decode(state.toByteArray()) as Content.InGroup
+        assertEquals(null, old.keys)
+        assertEquals(emptyMap(), (old.content as Content.GroupState).keys)
+        assertEquals(state, old.encode().decodeToString())
+        val new = Content.InGroup("g", "i", Content.GroupState("G", listOf("anna"), "anna", 1, keys = mapOf("anna" to "k")), keys = mapOf("anna" to "k"))
+        assertEquals(new, Content.decode(new.encode()))
+    }
 }

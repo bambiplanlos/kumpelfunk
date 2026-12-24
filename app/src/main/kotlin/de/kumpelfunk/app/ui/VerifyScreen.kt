@@ -1,8 +1,11 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -81,19 +84,32 @@ fun VerifyScreen(container: AppContainer, username: String, onBack: () -> Unit) 
 fun KeyChangeCard(container: AppContainer, username: String, onVerify: () -> Unit) {
     val task = viewModel<TaskViewModel>(key = "confirm/$username")
     val state by task.state.collectAsStateWithLifecycle()
-    Card(
-        Modifier.fillMaxWidth().padding(12.dp),
-        colors = CardDefaults.cardColors(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer),
-    ) {
-        Column(Modifier.padding(16.dp)) {
-            Text(stringResource(R.string.key_changed, displayName(username)))
-            state.error?.let { Text(stringResource(it), Modifier.padding(top = 8.dp)) }
-            Row(Modifier.align(Alignment.End)) {
-                TextButton({ task.start { container.client.confirmNewKey(username); "" } }, enabled = !state.busy) {
-                    Text(stringResource(R.string.key_send_anyway))
-                }
-                Button(onVerify) { Text(stringResource(R.string.key_verify_again)) }
-            }
+    KeyCard(stringResource(R.string.key_changed, displayName(username)), state.error?.let { stringResource(it) }) {
+        TextButton({ task.start { container.client.confirmNewKey(username); "" } }, enabled = !state.busy) {
+            Text(stringResource(R.string.key_send_anyway))
         }
+        Button(onVerify) { Text(stringResource(R.string.key_verify_again)) }
     }
 }
+
+/** Alles, was an einem Schlüssel zu klären ist. [more] steht als eigener Absatz darunter. */
+@Composable
+fun KeyCard(text: String, more: String? = null, buttons: @Composable RowScope.() -> Unit) = Card(
+    Modifier.fillMaxWidth().padding(12.dp),
+    colors = CardDefaults.cardColors(MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer),
+) {
+    Column(Modifier.padding(16.dp)) {
+        Text(text)
+        if (more != null) Text(more, Modifier.padding(top = 8.dp))
+        Row(Modifier.align(Alignment.End), content = buttons)
+    }
+}
+
+/** Schmaler Hinweis im Chat, der beim Antippen weiterführt. */
+@Composable
+fun KeyStrip(text: String, onClick: () -> Unit) = Text(
+    text,
+    Modifier.fillMaxWidth().clickable(onClick = onClick).background(MaterialTheme.colorScheme.errorContainer)
+        .padding(horizontal = 16.dp, vertical = 8.dp),
+    color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium,
+)

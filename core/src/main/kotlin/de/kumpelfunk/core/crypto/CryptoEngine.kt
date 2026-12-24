@@ -43,6 +43,9 @@ interface CryptoEngine {
     /** Kennung des Handys, zu dem die Sitzung gehört, sonst null. Nach einem Umzug ist es ein anderes. */
     fun sessionDevice(username: String): Int?
 
+    /** Schlüssel des Gegenübers in der Sitzung. Direkt nach [decrypt] ist es der, unter dem die Nachricht kam. */
+    fun sessionKey(username: String): ByteArray?
+
     /** Wirft [IdentityChangedException] oder [InvalidBundleException]. */
     fun startSession(username: String, bundle: KeyBundle)
 

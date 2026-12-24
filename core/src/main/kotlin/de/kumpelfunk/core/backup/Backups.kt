@@ -5,6 +5,7 @@ import de.kumpelfunk.core.crypto.CryptoEngine
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Delivery
 import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.GroupPeer
 import de.kumpelfunk.core.store.GroupStatus
 import de.kumpelfunk.core.store.ImageFiles
 import de.kumpelfunk.core.store.KumpelfunkStore
@@ -44,6 +45,9 @@ private class ContactRow(
 private class GroupRow(
     val id: String, val name: String, val members: List<String>, val admin: String, val revision: Int, val timer: Int?,
     val status: GroupStatus, val muted: Boolean, val hidden: Boolean = false,
+    /** Fehlt bis Version 1.14, ebenso [reports]. */
+    val keys: Map<String, String> = emptyMap(), val reports: Map<String, Map<String, String>> = emptyMap(),
+    val dismissed: Map<String, String> = emptyMap(),
 )
 
 @Serializable
@@ -98,7 +102,12 @@ class Backups(
         }
         val groups = store.groups()
         for (g in groups) {
-            val row = GroupRow(g.id, g.name, g.members, g.admin, g.revision, g.timer, g.status, g.muted, g.hidden)
+            val peers = store.groupPeers(g.id)
+            val row = GroupRow(
+                g.id, g.name, g.members, g.admin, g.revision, g.timer, g.status, g.muted, g.hidden, g.keys,
+                peers.mapNotNull { p -> p.report?.let { p.member to it } }.toMap(),
+                peers.mapNotNull { p -> p.dismissed?.let { p.member to it } }.toMap(),
+            )
             add { it.json(GROUP, GroupRow.serializer(), row) }
         }
         for (chat in contacts.map { it.username } + groups.map { it.chat }) {
@@ -129,7 +138,9 @@ class Backups(
     }
 
     private fun settled(state: MessageState) =
-        if (state == MessageState.WAITING || state == MessageState.BLOCKED_KEY_CHANGE) MessageState.NOT_DELIVERED else state
+        if (state == MessageState.WAITING || state == MessageState.BLOCKED_KEY_CHANGE || state == MessageState.BLOCKED_GROUP_KEY) {
+            MessageState.NOT_DELIVERED
+        } else state
 
     /** Liest alles zur Probe, ohne etwas zu ändern. [input] wird geschlossen. */
     fun check(input: InputStream, code: String): BackupInfo = read(input, code) { }
@@ -155,14 +166,18 @@ class Backups(
                                 record.name, record.request, record.knowsName,
                             ),
                         )
-                        is GroupRow -> store.saveGroup(
-                            Group(
+                        is GroupRow -> {
+                            // Was man den anderen schon gesagt hat, fehlt mit Absicht. Sie erfahren es einmal neu.
+                            for (name in record.reports.keys + record.dismissed.keys) {
+                                store.saveGroupPeer(GroupPeer(record.id, name, record.reports[name], dismissed = record.dismissed[name]))
+                            }
+                            store.saveGroup(Group(
                                 record.id, record.name, record.members, record.admin,
                                 // Seit der Sicherung kann es neuere Stände gegeben haben. Eigene Änderungen müssen trotzdem gelten.
                                 if (record.admin == head.username) record.revision + REVISION_JUMP else record.revision,
-                                record.timer, record.status, record.muted, record.hidden,
-                            ),
-                        )
+                                record.timer, record.status, record.muted, record.hidden, record.keys,
+                            ))
+                        }
                         is MessageRow -> store.saveMessage(
                             StoredMessage(
                                 record.id, record.chat, record.outgoing, record.content?.let(Content::decode), record.state, record.time,

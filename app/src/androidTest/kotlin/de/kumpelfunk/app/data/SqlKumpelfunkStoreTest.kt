@@ -9,6 +9,7 @@ import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Delivery
 import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.GroupPeer
 import de.kumpelfunk.core.store.GroupStatus
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.OutboxItem
@@ -171,6 +172,42 @@ class SqlKumpelfunkStoreTest {
             assertEquals(listOf("2"), store.expired(100).map { it.id })
             store.expired(100).forEach(store::deleteMessage)
             assertEquals(listOf("1"), store.messages("bob").map { it.id })
+        }
+    }
+
+    @Test
+    fun umstiegVon8Auf9BehaeltGruppen() {
+        val group = Group("g", "Gruppe", listOf("anna", "bob"), "anna", 3, 60, GroupStatus.ACTIVE, muted = true, hidden = true)
+        open().use { it.saveGroup(group) }
+        val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
+        SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
+            for (sql in listOf(
+                "ALTER TABLE chat_groups DROP COLUMN key_marks", "DROP TABLE group_peers", "PRAGMA user_version = 8",
+            )) db.execSQL(sql)
+        }
+        repeat(2) { open().use { assertEquals(group, it.group("g")) } }
+    }
+
+    @Test
+    fun gruppeUndPeersUeberlebenNeustartUndGehenZusammen() {
+        val group = Group("g", "Gruppe", listOf("anna", "bob"), "anna", 1, keys = mapOf("anna" to "k1", "bob" to "k2"))
+        val peer = GroupPeer("g", "bob", mapOf("anna" to "k3"), "gesagt", 7, "weg")
+        open().use { store ->
+            store.saveGroup(group)
+            store.saveGroupPeer(peer.copy(report = null, dismissed = null))
+            store.saveGroupPeer(peer)
+            store.saveGroupPeer(GroupPeer("h", "bob"))
+        }
+        open().use { store ->
+            assertEquals(group, store.group("g"))
+            assertEquals(peer, store.groupPeer("g", "bob"))
+            assertEquals(listOf(peer), store.groupPeers("g"))
+            assertNull(store.groupPeer("g", "anna"))
+            store.deleteGroup("g")
+            assertTrue(store.groupPeers("g").isEmpty())
+            assertEquals(GroupPeer("h", "bob"), store.groupPeer("h", "bob"))
+            store.wipe()
+            assertNull(store.groupPeer("h", "bob"))
         }
     }
 

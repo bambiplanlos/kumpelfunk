@@ -153,7 +153,7 @@
     <string name="verify_explain">Trefft euch und scannt gegenseitig eure Codes. Danach weißt du sicher, dass du wirklich mit %1$s schreibst. Das hier ist dein Code:</string>
     <string name="verify_scan">Code von %1$s scannen</string>
     <string name="verify_mismatch">Achtung: Der Schlüssel passt nicht zu %1$s.</string>
-    <string name="key_changed">Der Sicherheitsschlüssel von %1$s hat sich geändert. Das passiert bei einem neuen Handy, kann aber auch ein Angriff sein.</string>
+    <string name="key_changed">Der Sicherheitsschlüssel von %1$s hat sich geändert. Das ist ungewöhnlich und kann ein Angriff sein. Prüft euch neu, bevor du etwas schreibst.</string>
     <string name="key_verify_again">Neu prüfen</string>
     <string name="key_send_anyway">Trotzdem senden</string>
 
@@ -312,6 +312,25 @@
     <string name="group_accept">Beitreten</string>
     <string name="group_decline">Ablehnen</string>
     <string name="group_key_changed">Neuer Schlüssel bei %1$s. Tippe hier, damit deine Nachrichten dort ankommen.</string>
+    <string name="group_key_verified">Von dir geprüft</string>
+    <string name="group_key_open">Noch nicht von dir geprüft</string>
+    <string name="group_key_stopped_admin">Der Schlüssel von %1$s ist ein anderer als bisher. Deine Gruppennachrichten an %1$s und die Antworten an dich warten. Scannt gegenseitig eure Codes.</string>
+    <string name="group_key_matches">Passt zum Verwalter</string>
+    <string name="group_key_unknown">Noch nicht geprüft, der Verwalter hat nichts bestätigt</string>
+    <string name="group_key_mismatch">Schlüssel passt nicht</string>
+    <string name="group_key_admin">Verwalter, noch nicht von dir geprüft</string>
+    <string name="group_key_sign_open">nicht geprüft</string>
+    <string name="group_key_sign_mismatch">Achtung</string>
+    <string name="group_key_count">%1$d von %2$d hast du noch nicht geprüft</string>
+    <string name="group_key_stopped">Der Schlüssel von %1$s passt nicht zu dem, den der Verwalter kennt. Deine Gruppennachrichten an %1$s und die Antworten an dich warten. Scannt gegenseitig eure Codes.</string>
+    <string name="group_key_full">Es warten schon 100 Nachrichten. Weitere gehen verloren.</string>
+    <string name="group_key_warning_me">%1$s hat einen falschen Schlüssel für dich. Scannt gegenseitig eure Codes.</string>
+    <string name="group_key_warning_self">Dein Schlüssel für %1$s passt nicht zu dem, den %1$s selbst nennt. Scannt gegenseitig eure Codes.</string>
+    <string name="group_key_warning_other">%1$s sieht bei %2$s einen anderen Schlüssel als du. Prüft euch gegenseitig.</string>
+    <string name="group_key_warning_verified">%1$s sollte %2$s neu prüfen.</string>
+    <string name="group_key_check">Prüfen</string>
+    <string name="group_key_hide">Ausblenden</string>
+    <string name="group_key_single_chat">In einer gemeinsamen Gruppe passt der Schlüssel von %1$s nicht. Prüft euch per Code.</string>
     <string name="group_created_own">Du hast die Gruppe erstellt.</string>
     <string name="group_joined">%1$s hat dich in die Gruppe aufgenommen.</string>
     <string name="group_renamed_own">Du hast die Gruppe in „%1$s“ umbenannt.</string>
@@ -347,6 +366,7 @@
     <string name="state_delivered">zugestellt</string>
     <string name="state_not_delivered">Nicht zugestellt. Erneut senden</string>
     <string name="state_blocked">Wartet auf deine Bestätigung</string>
+    <string name="state_group_key">Wartet, weil der Schlüssel nicht passt</string>
     <string name="save">Speichern</string>
     <string name="next">Weiter</string>
     <string name="later">Später</string>

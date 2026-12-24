@@ -5,8 +5,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -14,15 +16,16 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
+import de.kumpelfunk.core.client.fingerprint
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Delivery
 import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.GroupPeer
 import de.kumpelfunk.core.store.GroupStatus
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
@@ -156,7 +159,7 @@ class GroupScreensTest {
         compose.onNodeWithText("dora").performClick()
         press("Hinzufügen (1)")
         compose.await("4 Personen")
-        compose.onNodeWithTag("member/bob").performScrollTo().performClick()
+        compose.onNodeWithTag("member/bob").press()
         press("Aus der Gruppe entfernen")
         confirm()
         compose.waitUntil(WAIT) { store.group(id)!!.members == listOf("anna", "carla", "dora") }
@@ -178,7 +181,7 @@ class GroupScreensTest {
         openInfo()
         assertEquals(0, compose.count("Gruppe umbenennen") + compose.count("Leute hinzufügen"))
         compose.onNodeWithText("Selbstlöschende Nachrichten", useUnmergedTree = false).assertIsNotEnabled()
-        compose.onNodeWithTag("member/carla").performScrollTo().performClick()
+        compose.onNodeWithTag("member/carla").press()
         compose.await("Nachricht schreiben")
         assertEquals(0, compose.count("Aus der Gruppe entfernen"))
         compose.onNodeWithText("Nachricht schreiben").performClick()
@@ -239,10 +242,134 @@ class GroupScreensTest {
     fun neuerSchluesselInDerGruppe() {
         contacts("bob")
         store.saveContact(Contact("carla", identityKey = ByteArray(33), pendingIdentityKey = ByteArray(33) { 1 }, listed = false))
-        group()
+        // Als Verwalterin nennt man selbst den alten Schlüssel, und der neue passt dann nicht.
+        group(admin = "bob")
         openGroup()
         compose.await("Neuer Schlüssel bei carla. Tippe hier, damit deine Nachrichten dort ankommen.")
         compose.onNodeWithText("Neuer Schlüssel bei carla. Tippe hier, damit deine Nachrichten dort ankommen.").performClick()
         compose.await("Trotzdem senden")
+    }
+
+    private fun key(number: Int) = ByteArray(33) { number.toByte() }
+    private fun known(name: String, number: Int, verified: Boolean = false, pending: Int? = null) =
+        store.saveContact(Contact(name, identityKey = key(number), verified = verified, pendingIdentityKey = pending?.let(::key)))
+
+    /** [keys] nennt der Verwalter. Verwaltet man selbst, ergänzt die App sie beim Start. */
+    private fun keyGroup(vararg keys: Pair<String, Int>, admin: String = "bob") = store.saveGroup(
+        Group(id, "Wandern", listOf("anna", "bob", "uwe", "eve"), admin, 1, keys = keys.associate { (name, number) -> name to fingerprint(key(number)) }),
+    )
+
+    private val stopped = "Der Schlüssel von uwe passt nicht zu dem, den der Verwalter kennt. Deine Gruppennachrichten an uwe " +
+        "und die Antworten an dich warten. Scannt gegenseitig eure Codes."
+
+    @Test
+    fun jedesMitgliedZeigtSeinenStand() {
+        known("bob", 1)
+        known("uwe", 2, verified = true)
+        known("eve", 3)
+        keyGroup("bob" to 1, "eve" to 3)
+        openInfo()
+        compose.await("2 von 3 hast du noch nicht geprüft")
+        fun shows(name: String, text: String) = compose.onNodeWithTag("member/$name").assert(hasText(text))
+        shows("anna", "Du")
+        shows("bob", "Verwalter, noch nicht von dir geprüft")
+        shows("uwe", "Von dir geprüft")
+        shows("eve", "Passt zum Verwalter")
+        assertEquals(1, described("geprüft"))
+        assertEquals(1, described("nicht geprüft"))
+
+        keyGroup("bob" to 1)
+        compose.await("Noch nicht geprüft, der Verwalter hat nichts bestätigt")
+        shows("eve", "Noch nicht geprüft, der Verwalter hat nichts bestätigt")
+        assertEquals(2, described("nicht geprüft"))
+
+        keyGroup("bob" to 1, "eve" to 4)
+        compose.await("Schlüssel passt nicht")
+        shows("eve", "Schlüssel passt nicht")
+        assertEquals(1, described("Achtung"))
+
+        known("bob", 1, verified = true)
+        known("eve", 3, verified = true)
+        compose.await("Verwaltet die Gruppe · Von dir geprüft")
+        compose.waitUntil(WAIT) { described("geprüft") == 3 }
+        assertEquals(0, compose.count("2 von 3 hast du noch nicht geprüft") + compose.count("0 von 3 hast du noch nicht geprüft"))
+    }
+
+    @Test
+    fun karteBeimAnhaltenOhneTrotzdemSenden() {
+        known("bob", 1)
+        known("uwe", 2, pending = 3)
+        keyGroup("uwe" to 2)
+        store.saveMessage(
+            StoredMessage("1", chat, true, Content.Text("Hallo"), MessageState.BLOCKED_GROUP_KEY, System.currentTimeMillis(), true),
+        )
+        store.saveDelivery(Delivery("e1", chat, "1", "uwe", MessageState.BLOCKED_GROUP_KEY))
+        openGroup()
+        compose.await(stopped)
+        compose.await("Wartet, weil der Schlüssel nicht passt")
+        assertEquals(0, compose.count("Wartet auf deine Bestätigung") + compose.count("Trotzdem senden"))
+        assertEquals(0, compose.count("Neuer Schlüssel bei uwe. Tippe hier, damit deine Nachrichten dort ankommen."))
+        compose.onNodeWithTag("message").performTextInput("Entwurf")
+        compose.onNodeWithText("Code scannen").press()
+        compose.await("Code von uwe scannen")
+        compose.onNodeWithContentDescription("Zurück").performClick()
+        // Zurück in der Gruppe, und der Entwurf steht noch da.
+        compose.await(stopped)
+        compose.await("Entwurf")
+
+        compose.onNodeWithText("Wandern").performClick()
+        compose.await("Mitglieder")
+        compose.await(stopped)
+        assertEquals(0, compose.count("Trotzdem senden"))
+        // Ohne Angabe des Verwalters bleibt es bei der bisherigen Frage.
+        keyGroup()
+        compose.await("Trotzdem senden")
+        assertEquals(0, compose.count(stopped))
+    }
+
+    @Test
+    fun hinweisLaesstSichAusblenden() {
+        known("bob", 1)
+        known("uwe", 2, verified = true)
+        known("eve", 3)
+        keyGroup()
+        store.saveGroupPeer(GroupPeer(id, "eve", report = mapOf("uwe" to fingerprint(key(4)))))
+        openGroup()
+        compose.await("eve sollte uwe neu prüfen.")
+        press("Ausblenden")
+        compose.waitUntil(WAIT) { compose.count("eve sollte uwe neu prüfen.") == 0 }
+
+        fun report(vararg keys: Pair<String, Int>) = store.saveGroupPeer(
+            (store.groupPeer(id, "eve") ?: GroupPeer(id, "eve")).copy(report = keys.associate { (name, number) -> name to fingerprint(key(number)) }),
+        )
+        known("uwe", 2)
+        report("uwe" to 5)
+        compose.await("eve sieht bei uwe einen anderen Schlüssel als du. Prüft euch gegenseitig.")
+        report("eve" to 5)
+        compose.await("Dein Schlüssel für eve passt nicht zu dem, den eve selbst nennt. Scannt gegenseitig eure Codes.")
+        report("anna" to 5)
+        compose.await("eve hat einen falschen Schlüssel für dich. Scannt gegenseitig eure Codes.")
+        // Beim eigenen Schlüssel hilft nur der Code dessen, der ihn falsch kennt.
+        press("Prüfen")
+        compose.await("Code von eve scannen")
+    }
+
+    @Test
+    fun menueBeimAntippenBleibt() {
+        api.addUser("uwe")
+        api.addUser("eve")
+        contacts("bob", "eve")
+        known("uwe", 2)
+        keyGroup("uwe" to 3, admin = "anna")
+        openInfo()
+        compose.await("Schlüssel passt nicht")
+        compose.onNodeWithTag("member/uwe").assert(hasText("Schlüssel passt nicht")).press()
+        compose.await("Nachricht schreiben")
+        assertEquals(1, compose.count("Sicherheit prüfen"))
+        assertEquals(1, compose.count("Aus der Gruppe entfernen"))
+        // Verwaltet man selbst, wäre „Passt zum Verwalter“ sinnlos.
+        assertEquals(0, compose.count("Passt zum Verwalter"))
+        press("Sicherheit prüfen")
+        compose.await("Code von uwe scannen")
     }
 }

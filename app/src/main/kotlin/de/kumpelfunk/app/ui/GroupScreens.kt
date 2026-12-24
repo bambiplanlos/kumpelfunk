@@ -1,8 +1,10 @@
 package de.kumpelfunk.app.ui
 
 import android.content.Context
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,10 +12,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -42,13 +46,18 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +65,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.core.client.KeyStanding
+import de.kumpelfunk.core.client.KeyWarning
+import de.kumpelfunk.core.client.keyStanding
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.GroupStatus
@@ -63,6 +75,9 @@ import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
 import de.kumpelfunk.core.store.Group as ChatGroup
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import de.kumpelfunk.core.store.ownTitle
 import de.kumpelfunk.core.store.title
@@ -85,8 +100,12 @@ fun groupNotice(context: Context, message: StoredMessage, notice: Content.GroupN
     }
 }
 
+/** [sign] ist das Zeichen hinter dem Namen, ohne Angabe der Haken bei Geprüften. */
 @Composable
-private fun PersonRow(contact: Contact, note: String?, modifier: Modifier, end: @Composable () -> Unit = {}) = Row(
+private fun PersonRow(
+    contact: Contact, note: String?, modifier: Modifier, sign: @Composable () -> Unit = { if (contact.verified) VerifiedIcon() },
+    end: @Composable () -> Unit = {},
+) = Row(
     modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp, vertical = 6.dp),
     Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
 ) {
@@ -94,12 +113,111 @@ private fun PersonRow(contact: Contact, note: String?, modifier: Modifier, end: 
     Column(Modifier.weight(1f)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(contact.title, Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (contact.verified) VerifiedIcon()
+            sign()
         }
         val small = listOfNotNull(contact.ownTitle.takeIf { contact.nickname != null }, note)
         if (small.isNotEmpty()) Text(small.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }
     end()
+}
+
+/** Der Verwalter bekommt einen eigenen Satz, denn an ihm hängt der ganze Schutz. [mine]: Man verwaltet selbst. */
+@Composable
+private fun standingText(standing: KeyStanding, admin: Boolean, mine: Boolean) = stringResource(
+    if (mine && (standing == KeyStanding.MATCHES || standing == KeyStanding.UNKNOWN)) R.string.group_key_open
+    else when (standing) {
+        KeyStanding.VERIFIED -> R.string.group_key_verified
+        KeyStanding.MISMATCH -> R.string.group_key_mismatch
+        KeyStanding.MATCHES -> if (admin) R.string.group_key_admin else R.string.group_key_matches
+        KeyStanding.UNKNOWN -> if (admin) R.string.group_key_admin else R.string.group_key_unknown
+    },
+)
+
+@Composable
+private fun StandingSign(standing: KeyStanding, open: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    when {
+        standing == KeyStanding.VERIFIED -> VerifiedIcon()
+        standing == KeyStanding.MISMATCH -> RoundSign("!", stringResource(R.string.group_key_sign_mismatch), colors.error, colors.onError)
+        standing == KeyStanding.UNKNOWN || open -> RoundSign("?", stringResource(R.string.group_key_sign_open), colors.outline, colors.surface)
+    }
+}
+
+/** So groß wie der Haken bei Geprüften. */
+@Composable
+private fun RoundSign(sign: String, description: String, color: Color, ink: Color) = Box(
+    Modifier.padding(start = 4.dp).size(16.dp).background(color, CircleShape).clearAndSetSemantics { contentDescription = description },
+    Alignment.Center,
+) {
+    // Wächst nicht mit der Android-Schrift, sonst liefe das Zeichen über den Rand.
+    val size = with(LocalDensity.current) { 11.dp.toSp() }
+    Text(sign, color = ink, fontSize = size, lineHeight = size, fontWeight = FontWeight.Bold)
+}
+
+/** [full]: von wem schon so viel wartet, dass Weiteres verloren geht. */
+private data class KeyTrouble(val own: String = "", val warnings: List<KeyWarning> = emptyList(), val full: Set<String> = emptySet())
+
+@Composable
+private fun keyTrouble(container: AppContainer, id: String): KeyTrouble {
+    val trouble by remember(id) {
+        container.store.observeGroup(id).map { current ->
+            current?.takeIf { it.status == GroupStatus.ACTIVE }?.let { group ->
+                KeyTrouble(
+                    container.store.username().orEmpty(), container.client.groupWarnings(id),
+                    group.members.filter {
+                        keyStanding(group, container.store.contact(it)) == KeyStanding.MISMATCH && container.client.heldIsFull(id, it)
+                    }.toSet(),
+                )
+            } ?: KeyTrouble()
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }.collectAsStateWithLifecycle(KeyTrouble())
+    return trouble
+}
+
+/** Ohne „Trotzdem senden“: Hier hilft nur der QR-Code oder eine passende Angabe des Verwalters. */
+@Composable
+private fun StoppedCard(username: String, mine: Boolean, full: Boolean, onVerify: (String) -> Unit) = KeyCard(
+    stringResource(if (mine) R.string.group_key_stopped_admin else R.string.group_key_stopped, displayName(username)), if (full) stringResource(R.string.group_key_full) else null,
+) {
+    Button({ onVerify(username) }) { Text(stringResource(R.string.scan_code)) }
+}
+
+@Composable
+private fun WarningCard(
+    container: AppContainer, group: ChatGroup, warning: KeyWarning, own: String, contact: Contact?, onVerify: (String) -> Unit,
+) {
+    val task = viewModel<TaskViewModel>(key = "warning/${group.id}/${warning.id}")
+    val state by task.state.collectAsStateWithLifecycle()
+    val subject = displayName(warning.subject)
+    val reporter = displayName(warning.reporter)
+    val text = when {
+        warning.subject == own -> stringResource(R.string.group_key_warning_me, reporter)
+        warning.subject == warning.reporter -> stringResource(R.string.group_key_warning_self, subject)
+        keyStanding(group, contact) == KeyStanding.VERIFIED -> stringResource(R.string.group_key_warning_verified, reporter, subject)
+        else -> stringResource(R.string.group_key_warning_other, reporter, subject)
+    }
+    KeyCard(text, state.error?.let { stringResource(it) }) {
+        TextButton({ task.start { container.client.dismissWarning(group.id, warning); "" } }, enabled = !state.busy) {
+            Text(stringResource(R.string.group_key_hide))
+        }
+        Button({ onVerify(if (warning.subject == own) warning.reporter else warning.subject) }) { Text(stringResource(R.string.group_key_check)) }
+    }
+}
+
+/** Im Gruppenchat höchstens eines zur Zeit. Was Nachrichten aufhält, geht vor. */
+@Composable
+fun GroupKeyNotice(
+    container: AppContainer, group: ChatGroup, members: List<Contact>, onVerify: (String) -> Unit, onInfo: () -> Unit,
+) {
+    val trouble = keyTrouble(container, group.id)
+    val stopped = members.firstOrNull { keyStanding(group, it) == KeyStanding.MISMATCH }
+    val waiting = members.firstOrNull { it.pendingIdentityKey != null }
+    val warning = trouble.warnings.firstOrNull()
+    when {
+        stopped != null -> StoppedCard(stopped.username, group.admin == trouble.own, stopped.username in trouble.full, onVerify)
+        waiting != null -> KeyStrip(stringResource(R.string.group_key_changed, waiting.title), onInfo)
+        warning != null -> WarningCard(container, group, warning, trouble.own, members.firstOrNull { it.username == warning.subject }, onVerify)
+    }
 }
 
 /** Ohne [group] entsteht eine neue Gruppe, sonst kommen Leute dazu. */
@@ -182,6 +300,7 @@ fun GroupScreen(
     val state by task.state.collectAsStateWithLifecycle()
     var asking by rememberSaveable { mutableStateOf<String?>(null) }
     var member by rememberSaveable { mutableStateOf<String?>(null) }
+    val trouble = keyTrouble(container, id)
     val context = LocalContext.current
     val current = group
     LaunchedEffect(state.result) {
@@ -205,8 +324,15 @@ fun GroupScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            for (contact in people) if (contact.pendingIdentityKey != null) {
-                KeyChangeCard(container, contact.username) { onVerify(contact.username) }
+            val standings = current.members.filter { it != own }
+                .associateWith { name -> keyStanding(current, people.firstOrNull { it.username == name }) }
+            for (contact in people) when {
+                standings[contact.username] == KeyStanding.MISMATCH ->
+                    if (active) StoppedCard(contact.username, current.admin == own, contact.username in trouble.full, onVerify)
+                contact.pendingIdentityKey != null -> KeyChangeCard(container, contact.username) { onVerify(contact.username) }
+            }
+            if (active) for (warning in trouble.warnings) {
+                WarningCard(container, current, warning, trouble.own, people.firstOrNull { it.username == warning.subject }, onVerify)
             }
             if (active) Group {
                 Row(
@@ -235,20 +361,34 @@ fun GroupScreen(
                 }
             }
             Group(stringResource(R.string.group_members)) {
+                val open = standings.values.count { it != KeyStanding.VERIFIED }
+                // Solange der eigene Name noch nicht gelesen ist, zählte man sich selbst mit.
+                if (own.isNotEmpty() && open > 0) {
+                    Text(
+                        stringResource(R.string.group_key_count, open, standings.size), Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    GroupDivider()
+                }
                 if (admin && current.members.size < ChatGroup.MAX_MEMBERS) {
                     ActionRow(rememberVectorPainter(Icons.Default.Add), stringResource(R.string.group_add), onClick = onAdd)
                     GroupDivider()
                 }
                 for (name in current.members) {
                     val contact = people.firstOrNull { it.username == name } ?: Contact(name, name = displayName(name))
+                    val standing = standings[name].takeIf { own.isNotEmpty() }
+                    val isAdmin = name == current.admin
                     val notes = listOfNotNull(
                         if (name == own) stringResource(R.string.you) else null,
-                        if (name == current.admin) stringResource(R.string.group_admin) else null,
+                        // Der Satz über den ungeprüften Verwalter sagt schon, wer verwaltet.
+                        if (isAdmin && standing != KeyStanding.MATCHES && standing != KeyStanding.UNKNOWN) stringResource(R.string.group_admin) else null,
+                        standing?.let { standingText(it, isAdmin, mine = current.admin == own) },
                         if (contact.blocked) stringResource(R.string.group_member_blocked) else null,
                     )
                     PersonRow(
                         contact, notes.joinToString(" · ").ifEmpty { null },
                         Modifier.clickable(enabled = name != own) { member = name }.testTag("member/$name"),
+                        sign = { if (standing != null) StandingSign(standing, open = isAdmin || current.admin == own) },
                     )
                 }
             }
@@ -363,6 +503,7 @@ fun DeliveryDialog(container: AppContainer, message: StoredMessage, onDismiss: (
                     R.string.delivery_done to setOf(MessageState.DELIVERED),
                     R.string.delivery_open to setOf(MessageState.WAITING, MessageState.SENT),
                     R.string.delivery_key to setOf(MessageState.BLOCKED_KEY_CHANGE),
+                    R.string.state_group_key to setOf(MessageState.BLOCKED_GROUP_KEY),
                     R.string.delivery_failed to setOf(MessageState.NOT_DELIVERED),
                 )) {
                     val lookup = nameLookup()

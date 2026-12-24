@@ -2,6 +2,7 @@ package de.kumpelfunk.app.ui
 
 import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,12 +52,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +88,8 @@ import de.kumpelfunk.app.audio.VoicePlayer
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.app.images.ImagePreparer
+import de.kumpelfunk.core.client.KeyStanding
+import de.kumpelfunk.core.client.keyStanding
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Group
 import de.kumpelfunk.core.store.GroupStatus
@@ -97,7 +102,10 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.Manifest
@@ -114,16 +122,46 @@ import de.kumpelfunk.app.video.RecordVideo
 import de.kumpelfunk.app.video.VideoPreparer
 import de.kumpelfunk.app.video.VideoSender
 import de.kumpelfunk.core.store.ownTitle
-import de.kumpelfunk.core.store.title
 
 private const val MAX_TEXT = 10_000
 private const val FOLLOW_MILLIS = 5 * 60_000L
 
 private fun listKey(message: StoredMessage) = "${message.outgoing}${message.id}"
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit) {
+    // Aus der Gruppe zur Prüfseite eines Mitglieds und zurück in die Gruppe. Der Entwurf bleibt dabei stehen.
+    var checking by rememberSaveable { mutableStateOf<String?>(null) }
+    val states = rememberSaveableStateHolder()
+    val member = checking
+    if (member == null) states.SaveableStateProvider("chat") {
+        ChatContent(container, username, onBack, onVerify, onContact, onVerifyMember = { checking = it })
+    } else {
+        BackHandler { checking = null }
+        VerifyScreen(container, member, onBack = { checking = null })
+    }
+}
+
+/** Ob der Schlüssel in einer gemeinsamen Gruppe nicht passt. Versteckte Gruppen zählen nur, solange sie offen sind. */
+@Composable
+private fun mismatchInGroup(container: AppContainer, username: String): Boolean {
+    val open by container.door.open.collectAsState()
+    val found by remember(username, open) {
+        container.store.observeContact(username).map { contact ->
+            contact != null && container.store.groups().any {
+                it.status == GroupStatus.ACTIVE && (open || !it.hidden) && username in it.members &&
+                    keyStanding(it, contact) == KeyStanding.MISMATCH
+            }
+        }.distinctUntilChanged().flowOn(Dispatchers.IO)
+    }.collectAsStateWithLifecycle(false)
+    return found
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ChatContent(
+    container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit, onVerifyMember: (String) -> Unit,
+) {
     val messages by remember(username) { container.store.observeMessages(username) }
         .collectAsStateWithLifecycle(emptyList())
     val groupId = Group.idOf(username)
@@ -290,14 +328,8 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
                 return@Column
             }
             if (contact?.pendingIdentityKey != null) KeyChangeCard(container, username, onVerify)
-            if (group?.status == GroupStatus.ACTIVE) members.firstOrNull { it.pendingIdentityKey != null }?.let {
-                Text(
-                    stringResource(R.string.group_key_changed, it.title),
-                    Modifier.fillMaxWidth().clickable(onClick = onContact).background(MaterialTheme.colorScheme.errorContainer)
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    color = MaterialTheme.colorScheme.onErrorContainer, style = MaterialTheme.typography.bodyMedium,
-                )
-            }
+            if (groupId == null && mismatchInGroup(container, username)) KeyStrip(stringResource(R.string.group_key_single_chat, title), onVerify)
+            group?.takeIf { it.status == GroupStatus.ACTIVE }?.let { GroupKeyNotice(container, it, members, onVerifyMember, onContact) }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 ChatBackdrop(wallpaper, photo, Modifier.matchParentSize(), steady = true)
                 LazyColumn(
@@ -608,6 +640,7 @@ private fun StateSign(state: MessageState, ink: Color, onResend: () -> Unit) {
             stringResource(R.string.state_not_delivered), Modifier.clickable(onClick = onResend), color = error, style = style,
         )
         MessageState.BLOCKED_KEY_CHANGE -> Text(stringResource(R.string.state_blocked), color = error, style = style)
+        MessageState.BLOCKED_GROUP_KEY -> Text(stringResource(R.string.state_group_key), color = error, style = style)
         MessageState.RECEIVED, MessageState.UNDECRYPTABLE -> Unit
     }
 }

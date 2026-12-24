@@ -143,6 +143,9 @@ class SignalCryptoEngine(
     override fun sessionDevice(username: String): Int? =
         if (hasSession(username)) store.loadSession(signalAddress(username)).takeIf { it.hasSenderChain() }?.remoteRegistrationId else null
 
+    override fun sessionKey(username: String): ByteArray? =
+        if (hasSession(username)) store.loadSession(signalAddress(username)).remoteIdentityKey?.serialize() else null
+
     /**
      * Haben beide gleichzeitig eine Sitzung begonnen, entscheidet libsignal, welche gilt, und das kann die zum alten
      * Handy sein. Die liest dort niemand mehr. Archiviert bleibt sie für Nachrichten, die noch unterwegs sind.

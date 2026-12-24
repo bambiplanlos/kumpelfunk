@@ -76,90 +76,6 @@ import de.kumpelfunk.core.media.UncleanVideoException
 import de.kumpelfunk.core.client.VideoTooLargeException
 
 class EndToEndTest {
-    /** Echte Verbindung, in die sich Störungen einbauen lassen. */
-    private class FaultyApi(private val real: ServerApi) : ServerApi by real {
-        var onIncoming: suspend (ServerFrame) -> ServerFrame? = { it }
-
-        var downloadDelay = 0L
-
-        /** Das Netz ist weg, ohne dass es jemand merkt: Nichts kommt mehr an. */
-        var deaf = false
-        var onSignedKeys: () -> Unit = {}
-        var uploads = 0
-
-        override suspend fun uploadBlob(data: ByteArray): String { uploads++; return real.uploadBlob(data) }
-
-        override suspend fun login(username: String, sign: (ByteArray) -> ByteArray) =
-            if (offline) throw IOException("offline") else real.login(username, sign)
-
-
-        override suspend fun uploadSignedKeys(keys: SignedKeysUpload) { onSignedKeys(); real.uploadSignedKeys(keys) }
-
-        var offline = false
-
-        override suspend fun deleteAccount() = if (offline) throw IOException("offline") else real.deleteAccount()
-
-        var afterRegister: () -> Unit = {}
-        var afterInvite: () -> Unit = {}
-        override suspend fun createInvite(code: String) = real.createInvite(code).also { afterInvite() }
-        var onBundle: (KeyBundle) -> KeyBundle = { it }
-
-        override suspend fun register(request: RegisterRequest) = real.register(request).also { afterRegister() }
-        var afterRestore: () -> Unit = {}
-        override suspend fun restoreAccount(username: String, authKey: ByteArray, keys: KeyUpload, sign: (ByteArray) -> ByteArray) =
-            real.restoreAccount(username, authKey, keys, sign).also { afterRestore() }
-        override suspend fun keyBundle(username: String) = onBundle(real.keyBundle(username))
-
-        override suspend fun downloadBlob(id: String): ByteArray {
-            if (offline) throw IOException("offline")
-            delay(downloadDelay)
-            return real.downloadBlob(id)
-        }
-
-        override suspend fun connect(onOpen: suspend () -> Unit, onFrame: suspend (ServerFrame) -> Unit) =
-            real.connect(onOpen) { frame -> if (!deaf) onIncoming(frame)?.let { onFrame(it) } }
-    }
-
-    private class Device(test: ServerTest, val name: String) {
-        var beforeSave: () -> Unit = {}
-        val store = object : InMemoryKumpelfunkStore() {
-            override fun saveMessage(message: StoredMessage) { beforeSave(); super.saveMessage(message) }
-        }
-        val images = InMemoryImageFiles()
-        val api = FaultyApi(HttpServerApi(test.http) { "http://localhost" })
-        private val crypto = SignalCryptoEngine(store, test.clock)
-        val backups = Backups(store, crypto, images, test.clock)
-        val client = KumpelfunkClient(store, crypto, api, images, test.clock, busyRetryMillis = 300)
-        private var job: Job? = null
-
-        fun start(scope: CoroutineScope) = apply { job = scope.launch(Dispatchers.Default) { client.run() } }
-        suspend fun stop() { job?.cancelAndJoin(); job = null }
-
-        fun received(from: String) = store.messages(from).filter { !it.outgoing }
-        fun texts(from: String) = received(from).map { (it.content as? Content.Text)?.text }
-        fun sent(to: String) = store.messages(to).filter { it.outgoing }
-    }
-
-    private fun e2e(limits: Limits = Limits(), block: suspend ServerTest.(CoroutineScope) -> Unit) = serverTest(limits) {
-        coroutineScope {
-            block(this)
-            coroutineContext[Job]!!.children.forEach { it.cancel() }
-        }
-    }
-
-    private suspend fun ServerTest.device(name: String, code: String = invite()) =
-        Device(this, name).also { it.client.register(code, name) }
-
-    private suspend fun eventually(what: String, seconds: Int = 10, condition: () -> Boolean) = withContext(Dispatchers.Default) {
-        try {
-            withTimeout(seconds * 1_000L) { while (!condition()) delay(20) }
-        } catch (_: Exception) {
-            error("nicht eingetreten: $what")
-        }
-    }
-
-    private fun states(messages: List<StoredMessage>) = messages.map { it.state }.toSet()
-
     @Test
     fun hinUndZurueckMitQuittung() = e2e { scope ->
         val anna = device("anna").start(scope)
@@ -1402,28 +1318,12 @@ class EndToEndTest {
 
     // --- Gruppen ---
 
-    private fun Device.group(chat: String) = store.group(chat.substring(1))
-    private fun Device.groupTexts(chat: String) =
-        store.messages(chat).mapNotNull { message -> (message.content as? Content.Text)?.let { (message.sender ?: "ich") to it.text } }
-    private fun Device.changes(chat: String) =
-        store.messages(chat).mapNotNull { (it.content as? Content.GroupNotice)?.change }
-
-    /** Anna kennt alle, alle kennen Anna, aber sonst niemand niemanden. */
-    private suspend fun ServerTest.people(scope: CoroutineScope, vararg names: String): List<Device> {
-        val all = names.map { device(it).start(scope) }
-        for (other in all.drop(1)) {
-            all[0].client.addContact(other.name)
-            other.client.addContact(all[0].name)
-        }
-        return all
-    }
-
     @Test
     fun gruppeAlleSchreibenMitAllen() = e2e { scope ->
         val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
         val chat = anna.client.createGroup(" Wandern ", listOf("bob", "carl"))
         eventually("Gruppe da") { listOf(bob, carl).all { it.group(chat)?.status == GroupStatus.ACTIVE } }
-        assertEquals(Group(chat.substring(1), "Wandern", listOf("anna", "bob", "carl"), "anna", 1), bob.group(chat))
+        assertEquals(Group(chat.substring(1), "Wandern", listOf("anna", "bob", "carl"), "anna", 1), bob.group(chat)!!.copy(keys = emptyMap()))
         val id = anna.client.sendText(chat, "Samstag?")
         eventually("alle lesen") { listOf(bob, carl).all { it.groupTexts(chat) == listOf("anna" to "Samstag?") } }
         eventually("zugestellt") { anna.store.outgoing(id)!!.state == MessageState.DELIVERED }
@@ -1574,13 +1474,6 @@ class EndToEndTest {
         assertNull(carl.group(chat))
     }
 
-    /** Schickt an der App vorbei, was ein verändertes Programm schicken könnte. */
-    private fun Device.forge(to: String, group: String, id: String, content: Content) {
-        store.saveMessage(StoredMessage(id, to, true, Content.InGroup(group, id, content), MessageState.WAITING, 1, true))
-        store.putOutbox(OutboxItem(id, to, null))
-        client.retryNow()
-    }
-
     @Test
     fun faelschungenInGruppenBleibenWirkungslos() = e2e { scope ->
         val (anna, bob, carl, eva) = people(scope, "anna", "bob", "carl", "eva")
@@ -1643,12 +1536,12 @@ class EndToEndTest {
         eventually("carl liest") { carl.groupTexts(chat).size == 1 }
         eventually("bob wartet") {
             anna.store.deliveries(chat, id).associate { it.member to it.state } ==
-                mapOf("bob" to MessageState.BLOCKED_KEY_CHANGE, "carl" to MessageState.DELIVERED)
+                mapOf("bob" to MessageState.BLOCKED_GROUP_KEY, "carl" to MessageState.DELIVERED)
         }
         assertEquals(MessageState.SENT, anna.store.outgoing(id)!!.state)
-        assertTrue(anna.client.confirmNewKey("bob"))
+        assertTrue(anna.client.verifyScan("bob", newBob.store.identityKeyPair.publicKey.serialize()))
         eventually("zugestellt") { anna.store.outgoing(id)!!.state == MessageState.DELIVERED }
-        // Das neue Handy kannte die Gruppe nicht. Mit der Bestätigung lädt Annas Handy es wieder ein.
+        // Das neue Handy kannte die Gruppe nicht. Nach dem Scannen lädt Annas Handy es wieder ein.
         eventually("eingeladen") { newBob.group(chat)?.status == GroupStatus.INVITED }
         newBob.client.acceptGroup(chat.substring(1))
         assertEquals(listOf("anna" to "Wer liest das?"), newBob.groupTexts(chat))
@@ -1706,13 +1599,7 @@ class EndToEndTest {
 
     // --- Sicherung ---
 
-    private val code = BackupCode.create()
-
-    private fun Device.backup(extras: Map<String, ByteArray> = emptyMap()) =
-        ByteArrayOutputStream().also { backups.write(it, code, extras) }.toByteArray()
-
-    private fun ServerTest.empty(name: String) = Device(this, name)
-
+    private val code = testCode
     @Test
     fun umzugMitSicherungBehaeltAllesUndLaeuftWeiter() = e2e { scope ->
         val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
@@ -2141,6 +2028,8 @@ class EndToEndTest {
         Accounts(db, clock, NameHash.load(dir)).revoke("anna")
         val newAnna = device("anna").start(scope)
         newAnna.client.addContact("bob")
+        // Eine Gruppe von 1.14, für die noch niemand bürgt. Sonst reicht die Bestätigung nicht, siehe GroupKeysEndToEndTest.
+        bob.store.saveGroup(bob.group(chat)!!.copy(keys = emptyMap()))
         val before = bob.group(chat)
         newAnna.forge("bob", id, "u1", Content.GroupState("Gekapert", listOf("anna", "bob", "carl", "eva"), "anna", 50))
         newAnna.client.sendText("bob", "danach")
@@ -2152,19 +2041,13 @@ class EndToEndTest {
         assertEquals(listOf("anna", "bob", "carl", "eva"), bob.group(chat)!!.members)
     }
 
-    /** Bob hat Anna als Kontakt, dann meldet sich unter ihrem Namen ein fremder Schlüssel. */
-    private suspend fun ServerTest.replaced(anna: Device, scope: CoroutineScope): Device {
-        anna.stop()
-        Accounts(db, clock, NameHash.load(dir)).revoke("anna")
-        return device("anna").start(scope).also { it.client.addContact("bob") }
-    }
-
     @Test
     fun unbestaetigterSchluesselAendertWederNamenNochTimer() = e2e { scope ->
         val (anna, bob) = people(scope, "anna", "bob")
         val chat = anna.client.createGroup("Echt", listOf("bob"))
         eventually("Gruppe") { bob.group(chat) != null }
         val newAnna = replaced(anna, scope)
+        bob.store.saveGroup(bob.group(chat)!!.copy(keys = emptyMap()))
         val before = bob.store.contact("anna")!!.name
         for (n in 1..3) {
             newAnna.store.saveMessage(StoredMessage("n$n", "bob", true, Content.InGroup(chat.substring(1), "n$n", Content.Text("x"), "Falsch"), MessageState.WAITING, 1, true))

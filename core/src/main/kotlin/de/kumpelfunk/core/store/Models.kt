@@ -4,7 +4,9 @@ import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.Ciphertext
 
 enum class MessageState {
-    WAITING, SENT, DELIVERED, NOT_DELIVERED, BLOCKED_KEY_CHANGE, RECEIVED, UNDECRYPTABLE
+    WAITING, SENT, DELIVERED, NOT_DELIVERED, BLOCKED_KEY_CHANGE, RECEIVED, UNDECRYPTABLE,
+    /** Der Schlüssel des Mitglieds passt nicht zu dem, den der Verwalter nennt. */
+    BLOCKED_GROUP_KEY,
 }
 
 data class Contact(
@@ -75,6 +77,8 @@ data class Group(
     val muted: Boolean = false,
     /** Nur mit dem Geheimcode zu sehen. */
     val hidden: Boolean = false,
+    /** Fingerabdrücke der Schlüssel, für die der Verwalter bürgt. */
+    val keys: Map<String, String> = emptyMap(),
 ) {
     val chat: String get() = GROUP_PREFIX + id
 
@@ -89,6 +93,17 @@ data class Group(
     }
 }
 
+/** Was man mit einem Mitglied einer Gruppe über die Schlüssel ausgetauscht hat. */
+data class GroupPeer(
+    val group: String, val member: String,
+    /** Fingerabdrücke, die dieses Mitglied zuletzt gemeldet hat. */
+    val report: Map<String, String>? = null,
+    /** Kennung und Zeit der Angabe, die es zuletzt von hier bekommen hat. */
+    val told: String? = null, val toldAt: Long = 0,
+    /** Weggetippte Hinweise zu diesem Mitglied, mit Leerzeichen getrennt. */
+    val dismissed: String? = null,
+)
+
 /** Stand einer Gruppennachricht bei einem Mitglied. [envelopeId] kennt auch der Server, [messageId] nur die Gruppe. */
 data class Delivery(
     val envelopeId: String, val chat: String, val messageId: String, val member: String, val state: MessageState,
@@ -101,6 +116,7 @@ fun combinedState(states: Collection<MessageState>): MessageState = when {
     states.all { it == MessageState.NOT_DELIVERED } -> MessageState.NOT_DELIVERED
     states.all { it == MessageState.DELIVERED } -> MessageState.DELIVERED
     states.any { it == MessageState.SENT || it == MessageState.DELIVERED } -> MessageState.SENT
+    MessageState.BLOCKED_GROUP_KEY in states -> MessageState.BLOCKED_GROUP_KEY
     else -> MessageState.BLOCKED_KEY_CHANGE
 }
 
