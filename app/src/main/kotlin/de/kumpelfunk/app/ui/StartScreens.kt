@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.material3.TextButton
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -10,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -44,12 +46,14 @@ import kotlinx.coroutines.withContext
 
 /** Statt einer leeren Chatliste. Sieht auch dann so aus, wenn es nur versteckte Chats gibt. */
 @Composable
-fun StartPicture(onShowCode: () -> Unit, onScan: () -> Unit) = Column(
+fun StartPicture(onShowCode: () -> Unit, onScan: () -> Unit, onInvite: () -> Unit) = Column(
     Modifier.fillMaxWidth().padding(16.dp), Arrangement.spacedBy(8.dp), Alignment.CenterHorizontally,
 ) {
     val colors = MaterialTheme.colorScheme
     when (LocalStyle.current) {
-        AppStyle.SEAM -> MiningLamps(Modifier.clip(RoundedCornerShape(24.dp)))
+        // Schmaler als der Bildschirm, damit auch „Jemanden einladen“ noch ins Bild passt.
+        // Die Grenze zuerst, sonst wächst das Bild im Querformat mit.
+        AppStyle.SEAM -> MiningLamps(Modifier.widthIn(max = 320.dp).fillMaxWidth(.7f).clip(RoundedCornerShape(24.dp)))
         AppStyle.TIDY -> Box(Modifier.padding(top = 32.dp).size(120.dp).background(colors.primaryContainer, CircleShape), Alignment.Center) {
             Icon(painterResource(R.drawable.ic_hammers), null, Modifier.size(72.dp), tint = colors.onPrimaryContainer)
         }
@@ -68,6 +72,7 @@ fun StartPicture(onShowCode: () -> Unit, onScan: () -> Unit) = Column(
         Text(stringResource(R.string.start_show_code))
     }
     OutlinedButton(onScan, Modifier.fillMaxWidth()) { Text(stringResource(R.string.scan_code)) }
+    TextButton(onInvite) { Text(stringResource(R.string.invite_title)) }
 }
 
 @Composable

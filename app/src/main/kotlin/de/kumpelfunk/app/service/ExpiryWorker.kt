@@ -12,7 +12,7 @@ import java.util.concurrent.TimeUnit
 /** Löscht abgelaufene Nachrichten auch dann, wenn die App geschlossen ist. Android darf das etwas verzögern. */
 class ExpiryWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
     override suspend fun doWork(): Result {
-        (applicationContext as KumpelfunkApp).container.client.deleteExpired()
+        (applicationContext as KumpelfunkApp).container.deleteExpired()
         return Result.success()
     }
 

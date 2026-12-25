@@ -9,8 +9,11 @@ import androidx.core.app.NotificationCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.rule.GrantPermissionRule
+import de.kumpelfunk.app.ui.FakeServerApi
 import de.kumpelfunk.app.ui.message
+import de.kumpelfunk.app.ui.testContainer
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
 import org.junit.After
@@ -62,6 +65,34 @@ class NotifierTest {
         val public = everything(notification.publicVersion)
         assertTrue("Neue Nachricht" in public)
         assertFalse("bob" in public || "GEHEIM" in public, public)
+    }
+
+    /** Mit der selbstlöschenden Nachricht verschwinden die Reaktionen darauf, also auch ihre Mitteilung. */
+    @Test
+    fun mitteilungZurReaktionEndetMitDerNachricht() {
+        val container = testContainer(FakeServerApi())
+        container.store.saveContact(Contact("bob"))
+        container.store.saveMessage(StoredMessage("1", "bob", true, Content.Text("Moin"), MessageState.DELIVERED, 1, true))
+        val reaction = StoredMessage("2", "bob", false, Content.Reaction("1", "👍"), MessageState.RECEIVED, 1, false)
+        container.store.saveMessage(reaction)
+        container.store.saveMessage(message("3", "bleibt", MessageState.RECEIVED, chat = "uwe"))
+        container.notifier.update("bob", listOf(reaction))
+        container.notifier.update("uwe", container.store.messages("uwe"))
+        assertEquals(setOf<String?>("bob", "uwe"), shown().keys)
+        // Ohne Ablaufzeit, sonst käme das Aufräumen im Hintergrund dem Test zuvor.
+        container.store.deleteMessage(container.store.messages("bob").single())
+        container.deleteExpired()
+        assertEquals(setOf<String?>("uwe"), shown().keys)
+    }
+
+    /** Android kann sich Mitteilungen merken, auch wenn die Nachricht längst weg ist. */
+    @Test
+    fun selbstloeschendesStehtOhneTextDa() {
+        val vanishing = secret.copy(id = "2", content = Content.Text("GLEICH-WEG", expiresAfter = 60))
+        notifier.update("bob", listOf(secret, vanishing))
+        val text = everything(shown().getValue("bob"))
+        assertTrue("bob: GEHEIMER-TEXT" in text && "bob: Neue Nachricht" in text, text)
+        assertFalse("GLEICH-WEG" in text, text)
     }
 
     @Test

@@ -73,6 +73,10 @@ class Settings(context: Context, name: String = "main") {
     fun setChatBackground(value: ChatBackground) = store("chatBackground", backgroundState, value)
     fun setTextSize(value: TextSize) = store("textSize", textSizeState, value)
 
+    private val voiceSpeedState = MutableStateFlow(stored("voiceSpeed", VoiceSpeed.NORMAL))
+    val voiceSpeed: StateFlow<VoiceSpeed> = voiceSpeedState.asStateFlow()
+    fun setVoiceSpeed(value: VoiceSpeed) = store("voiceSpeed", voiceSpeedState, value)
+
     /** Ein Wert aus einer anderen App-Version, den es hier nicht gibt, wird zum Standard. */
     private inline fun <reified T : Enum<T>> stored(key: String, default: T): T {
         val name = preferences.getString(key, null)

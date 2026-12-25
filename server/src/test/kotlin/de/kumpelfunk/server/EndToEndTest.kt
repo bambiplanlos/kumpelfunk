@@ -443,6 +443,21 @@ class EndToEndTest {
     }
 
     @Test
+    fun beimHochladenGeloeschtesKommtNichtWieder() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        device("bob")
+        anna.client.addContact("bob")
+        anna.api.duringUpload = { anna.client.deleteChat("bob") }
+        anna.client.sendImage("bob", byteArrayOf(5), 1, 1)
+        eventually("hochgeladen") { blobs(this) == 1 }
+        // Danach kommt noch eine Nachricht durch, also ist das Hochladen ganz abgeschlossen.
+        anna.api.duringUpload = {}
+        anna.client.sendText("bob", "danach")
+        eventually("gesendet") { anna.sent("bob").any { it.content is Content.Text && it.state == MessageState.SENT } }
+        assertEquals(1, anna.sent("bob").size)
+    }
+
+    @Test
     fun chatLoeschenBehaeltDenKontakt() = e2e { scope ->
         val anna = device("anna").start(scope)
         val bob = device("bob").start(scope)

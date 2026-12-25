@@ -39,8 +39,8 @@ android {
         applicationId = "de.kumpelfunk.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 25
-        versionName = "1.16"
+        versionCode = 26
+        versionName = "1.17"
         for (name in listOf("FIREBASE_PROJECT", "FIREBASE_SENDER", "FIREBASE_APP", "FIREBASE_KEY")) {
             buildConfigField("String", name, "\"${firebase[name].orEmpty()}\"")
         }

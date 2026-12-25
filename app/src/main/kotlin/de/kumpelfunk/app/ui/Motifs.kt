@@ -20,6 +20,12 @@ sealed interface Shape {
 /** Leer, wenn [background] kein Motiv ist oder die Fläche keine Größe hat. [ink] färbt das Muster. */
 fun motif(background: ChatBackground, w: Float, h: Float, dark: Boolean, ink: Long): List<Shape> = if (w < 1 || h < 1) emptyList() else when (background) {
     ChatBackground.MINE -> mine(w, h, dark)
+    ChatBackground.HEAPS -> heaps(w, h, dark)
+    ChatBackground.GALLERY -> gallery(w, h, dark)
+    ChatBackground.SEAM_FISH -> seamFish(w, h, dark)
+    ChatBackground.SMELTER -> smelter(w, h, dark)
+    ChatBackground.MINE_TRAIN -> mineTrain(w, h, dark)
+    ChatBackground.HAMMERS -> hammers(w, h, dark)
     ChatBackground.FOREST -> forest(w, h, dark)
     ChatBackground.LAKE -> lake(w, h, dark)
     ChatBackground.MOUNTAINS -> mountains(w, h, dark)
@@ -29,7 +35,7 @@ fun motif(background: ChatBackground, w: Float, h: Float, dark: Boolean, ink: Lo
 }
 
 /** Weiche Hügelkette aus überlagerten Wellen. */
-private fun hills(w: Float, h: Float, base: Float, height: Float, phase: Float, color: Long) = Shape.Polygon(
+internal fun hills(w: Float, h: Float, base: Float, height: Float, phase: Float, color: Long) = Shape.Polygon(
     buildList {
         add(0f); add(h)
         for (i in 0..60) {

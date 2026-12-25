@@ -372,6 +372,9 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
             .filter { it.chat !in hidden && (it.content as? Content.Text)?.text?.contains(text.trim(), ignoreCase = true) == true }
             .take(SEARCH_LIMIT) }
 
+    /** Sucht nach jeder Änderung neu, damit Gelöschtes und Abgelaufenes nicht in den Treffern stehen bleibt. */
+    fun observeSearch(text: String): Flow<List<StoredMessage>> = changes.map { search(text) }.flowOn(Dispatchers.IO)
+
     /** Von einer offenen Anfrage ist nichts zu sehen. */
     fun observeMessages(chat: String): Flow<List<StoredMessage>> =
         changes.map { if (contact(chat)?.request == true) emptyList() else messages(chat) }.flowOn(Dispatchers.IO)

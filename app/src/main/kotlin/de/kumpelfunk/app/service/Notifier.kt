@@ -94,7 +94,8 @@ class Notifier(
     fun clearAll() = manager.cancelAll()
 
     private fun text(message: StoredMessage): String = when (val content = message.content) {
-        is Content.Text -> content.text.take(MAX_TEXT)
+        // Mit eingeschaltetem Benachrichtigungsverlauf überlebte der Text sonst die Nachricht.
+        is Content.Text -> if (content.expiresAfter != null) context.getString(R.string.notification_message) else content.text.take(MAX_TEXT)
         is Content.Image -> context.getString(R.string.chats_photo)
         is Content.Video -> context.getString(R.string.chats_video)
         is Content.Voice -> context.getString(R.string.chats_voice)

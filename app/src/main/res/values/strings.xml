@@ -89,6 +89,12 @@
     <string name="background_dots">Punkte</string>
     <string name="background_lines">Linien</string>
     <string name="background_mine">Förderturm</string>
+    <string name="background_heaps">Halden</string>
+    <string name="background_gallery">Stollen</string>
+    <string name="background_seam_fish">Kupferflöz</string>
+    <string name="background_smelter">Schmelzhütte</string>
+    <string name="background_mine_train">Grubenbahn</string>
+    <string name="background_hammers">Schlägel und Eisen</string>
     <string name="background_forest">Wald</string>
     <string name="background_lake">See</string>
     <string name="background_mountains">Berge</string>
@@ -172,7 +178,7 @@
     <string name="channel_messages">Nachrichten</string>
     <string name="me">Ich</string>
     <string name="settings_notifications">Mitteilungen</string>
-    <string name="settings_notifications_hint">Name und Text entschlüsselt erst dein Handy. Auf dem gesperrten Bildschirm steht nur „Neue Nachricht“.</string>
+    <string name="settings_notifications_hint">Name und Text entschlüsselt erst dein Handy. Auf dem gesperrten Bildschirm steht nur „Neue Nachricht“. Selbstlöschende Nachrichten zeigen ihren Text nie in der Mitteilung.</string>
     <string name="settings_notifications_off">Mitteilungen sind ausgeschaltet.</string>
     <string name="settings_notifications_enable">Einschalten</string>
     <string name="detail_name_and_text">Name und Text</string>
@@ -203,7 +209,7 @@
     <string name="report_no_mail">Auf diesem Handy gibt es keine E-Mail-App. Schreib bitte an %1$s.</string>
     <string name="timer_title">Selbstlöschende Nachrichten</string>
     <string name="timer_button">Selbstlöschende Nachrichten: %1$s</string>
-    <string name="timer_explain">Gilt für neue Nachrichten von euch beiden. Bei dir läuft die Zeit ab dem Senden, beim Empfänger ab dem Lesen. Screenshots und Kopien verhindert das nicht. Beide brauchen mindestens Version 1.2.</string>
+    <string name="timer_explain">Gilt für neue Nachrichten von euch beiden. Bei dir läuft die Zeit ab dem Senden, beim Empfänger ab dem Lesen. Kopieren geht ab Version 1.17 nicht mehr, Screenshots und Abfotografieren verhindert das nicht. Beide brauchen mindestens Version 1.2.</string>
     <string name="timer_off">Aus</string>
     <string name="timer_day">1 Tag</string>
     <string name="timer_week">1 Woche</string>
@@ -259,6 +265,11 @@
     <string name="voice_discard">Aufnahme verwerfen</string>
     <string name="voice_play">Abspielen</string>
     <string name="voice_pause">Anhalten</string>
+    <string name="voice_position">Stelle in der Sprachnachricht</string>
+    <string name="voice_speed">Tempo %1$s</string>
+    <string name="voice_speed_1">1×</string>
+    <string name="voice_speed_15">1,5×</string>
+    <string name="voice_speed_2">2×</string>
     <string name="voice_permission">Kumpelfunk darf das Mikrofon nicht benutzen. Du kannst es in den Android-Einstellungen erlauben.</string>
     <string name="voice_no_microphone">Das Mikrofon ist gerade nicht verfügbar.</string>
     <string name="voice_too_short">Die Aufnahme war zu kurz.</string>
@@ -399,7 +410,7 @@
     <string name="backup_running">Sicherung läuft. Lass die App bitte offen.</string>
     <string name="backup_done">Fertig. Die Sicherung ist gespeichert und geprüft.</string>
     <string name="backup_no_picker">Auf diesem Handy fehlt die Dateiauswahl von Android.</string>
-    <string name="backup_limits">Was nach der Sicherung geschrieben wird, fehlt darin. Selbstlöschende Nachrichten werden nie gesichert. Wer Datei und Code hat, kommt an alles heran.</string>
+    <string name="backup_limits">Was nach der Sicherung geschrieben wird, fehlt darin. Videos und selbstlöschende Nachrichten werden nie gesichert. Wer Datei und Code hat, kommt an alles heran.</string>
     <string name="backup_code">Sicherungscode</string>
     <string name="backup_code_show">Code anzeigen</string>
     <string name="backup_code_new">Neuen Code erzeugen</string>

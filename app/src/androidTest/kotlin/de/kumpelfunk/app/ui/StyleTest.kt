@@ -185,20 +185,50 @@ class StyleTest {
         compose.waitUntil(WAIT) { compose.texts() == empty }
     }
 
+    /** Mit dem Finger, wie im echten Leben: press() träfe auch, was gar nicht zu sehen ist. */
+    private fun reach(text: String) {
+        var swipes = 0
+        while (!whole(compose.onNodeWithText(text))) {
+            assertTrue(swipes++ < 8, "$text nicht erreichbar")
+            compose.onNodeWithTag("chatList").performTouchInput { swipeUp(height * .7f, height * .4f) }
+            // Erst ausrollen lassen, sonst hält das Tippen nur die Liste an.
+            compose.mainClock.advanceTimeBy(2_000)
+        }
+        compose.onNodeWithText(text).performClick()
+    }
+
+    @Test
+    fun einladenVomStartbildUndZurueck() {
+        show(AppStyle.SEAM, bob = false)
+        // Bei normaler Schrift ohne Rollen zu sehen, sonst findet es niemand.
+        compose.waitUntil(WAIT) { whole(compose.onNodeWithText("Jemanden einladen")) }
+        reach("Jemanden einladen")
+        compose.await("Einladung als Bild teilen")
+        assertEquals(0, compose.count(EMPTY))
+        compose.back()
+        compose.await(EMPTY)
+        assertEquals(0, compose.count("Kontakt hinzufügen"))
+        assertTrue(exists("chatList"))
+    }
+
+    /** So breit wie ein quer gehaltenes Handy. Dort schöbe ein mitwachsendes Bild alle Knöpfe aus dem Blick. */
+    @Test
+    fun startbildBleibtImQuerformatKlein() {
+        settings.setStyle(AppStyle.SEAM)
+        val density = compose.activity.resources.displayMetrics.widthPixels / 800f
+        screen.show {
+            CompositionLocalProvider(LocalDensity provides Density(density, 1f)) {
+                KumpelfunkTheme(settings) { Surface(Modifier.fillMaxSize()) { StartPicture({}, {}, {}) } }
+            }
+        }
+        compose.await(EMPTY)
+        val top = compose.onNodeWithText(EMPTY).fetchSemanticsNode().boundsInRoot.top / density
+        assertTrue(top < 300, "Titel erst bei $top dp")
+    }
+
     @Test
     fun startbildMitGroesserSchrift() {
         show(AppStyle.SEAM, bob = false, fontScale = 2f)
-        // Mit dem Finger, wie im echten Leben: press() träfe auch, was gar nicht zu sehen ist.
-        fun reach(text: String) {
-            var swipes = 0
-            while (!whole(compose.onNodeWithText(text))) {
-                assertTrue(swipes++ < 8, "$text nicht erreichbar")
-                compose.onNodeWithTag("chatList").performTouchInput { swipeUp(height * .7f, height * .4f) }
-                // Erst ausrollen lassen, sonst hält das Tippen nur die Liste an.
-                compose.mainClock.advanceTimeBy(2_000)
-            }
-            compose.onNodeWithText(text).performClick()
-        }
         reach("Meinen Code zeigen")
         compose.await("Dein Code")
         compose.back()
@@ -227,6 +257,18 @@ class StyleTest {
     @Test
     fun hinweisErscheintUeberDemStartbild() {
         show(AppStyle.SEAM, bob = false, fontScale = 2f)
+        settings.setBackupReminder(true)
+        compose.await("Zeit für eine neue Sicherung")
+        compose.onNodeWithText("Zeit für eine neue Sicherung").assertIsDisplayed()
+    }
+
+    @Test
+    fun hinweisErscheintUeberNurAnfragen() {
+        container.store.saveContact(Contact("eve", request = true))
+        settings.setThemeMode(ThemeMode.LIGHT)
+        screen.show { App(2f) }
+        compose.await("eve möchte dir schreiben")
+        assertEquals(0, compose.count(EMPTY))
         settings.setBackupReminder(true)
         compose.await("Zeit für eine neue Sicherung")
         compose.onNodeWithText("Zeit für eine neue Sicherung").assertIsDisplayed()

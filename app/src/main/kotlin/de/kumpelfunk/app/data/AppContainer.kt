@@ -132,6 +132,8 @@ class AppContainer(
     /** Die eigene Einladung ist gerade zu sehen. Dann geht es ohne Mitteilung in den Chat. */
     @Volatile var showsInvitation = false
 
+    /** Zwischen Lesen und Melden darf nichts gelesen oder gelöscht werden, sonst stünde es danach wieder da. */
+    private val notifying = Any()
     private val pushUpload = Mutex()
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var leaving: Job? = null
@@ -142,7 +144,7 @@ class AppContainer(
             client.incoming.collect {
                 if (store.contact(it.chat)?.request == true) return@collect
                 val muted = Group.idOf(it.chat)?.let(store::group)?.muted == true
-                if (it.chat != visibleChat && !muted) notifier.update(it.chat, unread(it.chat), silent = it.read)
+                if (it.chat != visibleChat && !muted) synchronized(notifying) { notifier.update(it.chat, unread(it.chat), silent = it.read) }
             }
         }
         scope.launch { client.requests.collect(notifier::showRequest) }
@@ -188,11 +190,11 @@ class AppContainer(
                 while (next > System.currentTimeMillis()) {
                     delay((next - System.currentTimeMillis()).coerceIn(1, 60_000))
                 }
-                client.deleteExpired()
+                deleteExpired()
             }
         }
         val unlocked = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) { scope.launch { notifier.refresh(::unread) } }
+            override fun onReceive(context: Context, intent: Intent) { scope.launch { refreshNotifications() } }
         }
         ContextCompat.registerReceiver(
             appContext, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED,
@@ -202,9 +204,18 @@ class AppContainer(
     private fun unread(chat: String) = (store.messages(chat) + store.reactions(chat))
         .filter { !it.outgoing && !it.read }.sortedBy { it.timestamp }
 
+    private fun refreshNotifications() = synchronized(notifying) { notifier.refresh(::unread) }
+    private fun clearNotification(chat: String) = synchronized(notifying) { notifier.update(chat, emptyList()) }
+
+    /** Löscht, was abgelaufen ist, auch die Mitteilungen dazu. */
+    fun deleteExpired() {
+        client.deleteExpired()
+        refreshNotifications()
+    }
+
     fun markRead(chat: String) {
         client.markRead(chat)
-        notifier.update(chat, emptyList())
+        clearNotification(chat)
     }
 
     var stopPush: () -> Unit = {}
@@ -212,7 +223,7 @@ class AppContainer(
     fun deleteChat(chat: String) {
         client.deleteChat(chat)
         Group.idOf(chat)?.let { if (store.group(it) == null) wallpapers.set(chat, null) }
-        notifier.update(chat, emptyList())
+        clearNotification(chat)
     }
 
     // --- Anfragen ---
@@ -237,7 +248,7 @@ class AppContainer(
         check(store.hasHiddenCode()) { "no code" }
         store.setHidden(chat, true)
         // Eine noch stehende Mitteilung soll Name und Text verlieren.
-        notifier.refresh(::unread)
+        refreshNotifications()
     }
 
     fun unhide(chat: String) = store.setHidden(chat, false)
@@ -250,13 +261,13 @@ class AppContainer(
         client.deleteHidden()
         for (chat in gone) {
             wallpapers.set(chat, null)
-            notifier.update(chat, emptyList())
+            clearNotification(chat)
         }
     }
 
     fun declineGroup(id: String) {
         client.declineGroup(id)
-        notifier.update(Group(id, "", emptyList(), "", 1).chat, emptyList())
+        clearNotification(Group(id, "", emptyList(), "", 1).chat)
     }
 
     /** Scheitert der Server, bleibt alles, wie es war, und die App verbindet sich wieder. */
@@ -389,7 +400,7 @@ class AppContainer(
         leaving?.cancel()
         leaving = scope.launch {
             if (visible) {
-                client.deleteExpired()
+                deleteExpired()
                 watchNetwork(true)
                 return@launch connect()
             }

@@ -86,11 +86,11 @@ enum class ChatFilter { ALL, UNREAD, GROUPS, VERIFIED }
 @Composable
 fun ChatListScreen(
     container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onBackup: () -> Unit, onHidden: () -> Unit,
-    onShowCode: () -> Unit, onScan: () -> Unit,
+    onShowCode: () -> Unit, onScan: () -> Unit, onInvite: () -> Unit,
     onOpen: (String) -> Unit,
 ) {
     val chats by remember { container.store.observeChats() }.collectAsStateWithLifecycle(null)
-    val requests by remember { container.store.observeRequests() }.collectAsStateWithLifecycle(emptyList())
+    val waiting by remember { container.store.observeRequests() }.collectAsStateWithLifecycle(null)
     var filter by rememberSaveable { mutableStateOf(ChatFilter.ALL) }
     // Bewusst nicht gesichert: Der Suchtext kann vertraulich sein.
     var search by remember { mutableStateOf<String?>(null) }
@@ -122,7 +122,7 @@ fun ChatListScreen(
         bottomBar = bottomBar,
         floatingActionButton = {
             // Auf dem Startbild stehen die beiden Wege schon als Knöpfe.
-            if (search == null && !(chats.isNullOrEmpty() && requests.isEmpty())) ExtendedFloatingActionButton(
+            if (search == null && !(chats.isNullOrEmpty() && waiting.isNullOrEmpty())) ExtendedFloatingActionButton(
                 onAdd, containerColor = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary,
             ) {
                 Icon(Icons.Default.Add, null)
@@ -133,6 +133,8 @@ fun ChatListScreen(
         Column(Modifier.padding(padding).consumeWindowInsets(padding).fillMaxSize().imePadding()) {
             ConnectionBanner(container)
             val list = chats ?: return@Column
+            // Erst wenn beides geladen ist, sonst blitzte bei einer Anfrage kurz das Startbild auf.
+            val requests = waiting ?: return@Column
             val text = search
             if (text != null) {
                 LaunchedEffect(text) {
@@ -157,11 +159,12 @@ fun ChatListScreen(
             LazyColumn(Modifier.testTag("chatList"), contentPadding = PaddingValues(bottom = 88.dp)) {
                 // Rollt mit, sonst bleibt bei großer Schrift unter den Hinweisen kein Platz für die Chats.
                 item("top") {
-                    Column {
+                    // Nie ganz leer: Sonst merkt sich die Liste den Eintrag darunter, und neue Hinweise landen über dem Bildrand.
+                    Column(Modifier.heightIn(min = 1.dp)) {
                         PushBlockedCard(container)
                         BackupReminderCard(container, onBackup)
                         // Im selben Eintrag wie die Hinweise. Als eigener bliebe er stehen und schöbe neue Hinweise oben aus dem Bild.
-                        if (list.isEmpty() && requests.isEmpty()) StartPicture(onShowCode, onScan)
+                        if (list.isEmpty() && requests.isEmpty()) StartPicture(onShowCode, onScan, onInvite)
                         if (list.isNotEmpty()) FilterRow(filter, list.count { it.unread > 0 }, groups) { filter = it }
                         if (list.isNotEmpty() && visible.isEmpty()) {
                             Hint(stringResource(if (filter == ChatFilter.UNREAD) R.string.filter_unread_empty else R.string.filter_verified_empty))
@@ -229,9 +232,9 @@ private fun SearchResults(container: AppContainer, chats: List<ChatPreview>, tex
     val wanted = text.trim()
     if (wanted.isEmpty()) return
     val names = chats.filter { it.title.contains(wanted, ignoreCase = true) || !it.isGroup && it.username.contains(wanted, ignoreCase = true) }
-    val hits by produceState<List<StoredMessage>?>(null, wanted, chats) {
+    val hits by produceState<List<StoredMessage>?>(null, wanted) {
         delay(200)
-        value = withContext(Dispatchers.IO) { container.store.search(wanted) }
+        container.store.observeSearch(wanted).collect { value = it }
     }
     if (names.isEmpty() && hits?.isEmpty() == true) Hint(stringResource(R.string.search_empty))
     LazyColumn {

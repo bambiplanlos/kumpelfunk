@@ -1,5 +1,8 @@
 package de.kumpelfunk.app.ui
 
+import kotlinx.coroutines.runBlocking
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -69,6 +72,31 @@ class ImageMessageTest {
         awaitDescribed("Foto groß")
         compose.onNodeWithContentDescription("Schließen").performClick()
         compose.onNodeWithContentDescription("Foto").assertIsDisplayed()
+    }
+
+    /** Kommt die Datei erst an, wenn die Nachricht schon gelöscht ist, darf nichts davon liegen bleiben. */
+    @Test
+    fun geloeschtBeimLadenHinterlaesstKeineDatei() {
+        val (key, data) = BlobCipher.encrypt(jpeg())
+        val id = "b".repeat(43)
+        api.blobs[id] = data
+        val sha = MessageDigest.getInstance("SHA-256").digest(data)
+        val gone = StoredMessage("1", "bob", false, Content.Image(id, key, sha, 1, 40, 30), MessageState.RECEIVED, 1, false)
+        assertTrue(runCatching { runBlocking { container.client.loadAttachment(gone) } }.isFailure)
+        assertFalse(container.client.hasAttachment(gone))
+        assertTrue(api.blobs.isEmpty())
+    }
+
+    /** Selbstlöschende Bilder verschwinden auch, während sie groß zu sehen sind. */
+    @Test
+    fun geloeschtesBildSchliesstSich() {
+        receive(jpeg())
+        awaitDescribed("Foto")
+        compose.onNodeWithContentDescription("Foto").performClick()
+        awaitDescribed("Foto groß")
+        container.store.deleteMessage(container.store.messages("bob").single())
+        for (text in listOf("Foto groß", "Foto"))
+            compose.waitUntil(WAIT) { compose.onAllNodesWithContentDescription(text).fetchSemanticsNodes().isEmpty() }
     }
 
     @Test

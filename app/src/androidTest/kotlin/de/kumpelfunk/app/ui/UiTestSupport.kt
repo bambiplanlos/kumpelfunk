@@ -37,6 +37,8 @@ import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.SignedKeysUpload
 import kotlinx.coroutines.awaitCancellation
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
 
 const val WAIT = 5_000L
@@ -137,7 +139,7 @@ class FakeServerApi : ServerApi {
         checkOnline()
         return blobs[id] ?: throw ApiRejected(404, "")
     }
-    override suspend fun deleteBlob(id: String) = Unit
+    override suspend fun deleteBlob(id: String) { blobs -= id }
     override suspend fun setBlocked(username: String, blocked: Boolean) {
         checkOnline()
         blocks += username to blocked
@@ -153,6 +155,9 @@ class FakeServerApi : ServerApi {
 }
 
 private val testRun = AtomicInteger()
+
+/** So heißen die Einstellungen des zuletzt gebauten Containers. */
+val testName: String get() = "ui-test-${testRun.get()}"
 
 /** Jeder Test bekommt einen eigenen Ordner, denn die Datenbank des vorigen kann noch offen sein. */
 fun testContainer(api: FakeServerApi, registeredAs: String? = "anna"): AppContainer {
@@ -176,6 +181,16 @@ fun message(id: String, text: String?, state: MessageState, chat: String = "bob"
     id, chat, state !in setOf(MessageState.RECEIVED, MessageState.UNDECRYPTABLE), text?.let { Content.Text(it) },
     state, time, read = false,
 )
+
+/** Stille als WAV, das spielt jedes Handy ab. */
+fun silence(millis: Int): ByteArray {
+    val size = 8 * millis * 2
+    return ByteBuffer.allocate(44 + size).order(ByteOrder.LITTLE_ENDIAN).apply {
+        put("RIFF".toByteArray()).putInt(36 + size).put("WAVEfmt ".toByteArray()).putInt(16)
+        putShort(1).putShort(1).putInt(8_000).putInt(16_000).putShort(2).putShort(16)
+        put("data".toByteArray()).putInt(size)
+    }.array()
+}
 
 /**
  * Löst den Knopf direkt aus. performScrollTo() läuft endlos, wenn die Bildschirmtastatur den Knopf verdeckt,

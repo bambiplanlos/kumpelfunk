@@ -490,14 +490,15 @@ class KumpelfunkClient(
 
     /** Löscht Nachrichten und Bilder eines Chats auf diesem Handy. Der Kontakt bleibt. */
     fun deleteChat(username: String) {
-        val messages = store.messages(username)
-        store.transaction {
+        val messages = store.transaction {
+            val messages = store.messages(username)
             store.deleteMessages(username)
             // Wer nicht mehr dabei ist, wird damit auch die Gruppe los.
             Group.idOf(username)?.let { id ->
                 if (store.group(id)?.status == GroupStatus.ACTIVE) return@let
                 store.group(id)?.let(::forgetGroup)
             }
+            messages
         }
         for (message in messages) images.delete(imageName(message.chat, message.outgoing, message.id))
     }
@@ -683,14 +684,17 @@ class KumpelfunkClient(
             throw AttachmentUnavailableException()
         }
         images.write(name, plain)
+        // Beim Laden gelöscht oder abgelaufen: Dann darf auch die Datei nicht bleiben, weder hier noch auf dem Server.
+        val gone = !store.hasIncoming(message.chat, message.id)
+        if (gone) images.delete(name)
         // In einer Gruppe brauchen die anderen die Datei noch. Der Server löscht sie nach 30 Tagen.
-        if (Group.idOf(message.chat) != null) return plain
-        try {
+        if (Group.idOf(message.chat) == null) try {
             api.deleteBlob(content.blobId)
         } catch (_: ApiRejected) {
         } catch (_: IOException) {
             // Der Server löscht es spätestens nach 30 Tagen selbst.
         }
+        if (gone) throw AttachmentUnavailableException()
         return plain
     }
 
@@ -698,7 +702,10 @@ class KumpelfunkClient(
         val plain = images.read(imageName(message.chat, true, message.id)) ?: throw AttachmentUnavailableException()
         val (key, data) = BlobCipher.encrypt(plain)
         val blobId = authorized { api.uploadBlob(data) }
-        store.saveMessage(message.copy(content = content.withBlob(blobId, key, sha256(data))))
+        store.transaction {
+            // Beim Hochladen gelöscht: Speichern brächte die Nachricht zurück.
+            if (store.outgoing(message.id) != null) store.saveMessage(message.copy(content = content.withBlob(blobId, key, sha256(data))))
+        }
     }
 
     private fun sha256(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data)

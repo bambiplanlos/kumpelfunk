@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.runtime.CompositionLocalProvider
 import android.content.Context
 import android.net.Uri
 import androidx.compose.ui.test.ExperimentalTestApi
@@ -38,6 +39,7 @@ class VideoMessageTest {
     private val recording = File(VideoPreparer.folder(context), "aufnahme.mp4")
     private val api = FakeServerApi()
     private val container = testContainer(api)
+    private var unplug: (() -> Unit)? = null
 
     @After
     fun after() { screen.close(); file.delete(); recording.delete() }
@@ -50,7 +52,11 @@ class VideoMessageTest {
         container.store.saveContact(Contact("bob"))
         val video = Content.Video(id, key, sha, 1, 320, 240, 3_000, "kaputte Vorschau".toByteArray(), expiresAfter)
         container.store.saveMessage(StoredMessage("1", "bob", false, video, MessageState.RECEIVED, 1, false))
-        screen.show { KumpelfunkTheme { KumpelfunkRoot(container) } }
+        screen.show {
+            CompositionLocalProvider(LocalHeadphonesGone provides { _, action -> unplug = action; AutoCloseable { unplug = null } }) {
+                KumpelfunkTheme { KumpelfunkRoot(container) }
+            }
+        }
         compose.await("Video")
         compose.onNodeWithText("bob").performClick()
         awaitDescribed("Video")
@@ -80,6 +86,29 @@ class VideoMessageTest {
         receive(file.readBytes(), expiresAfter = 3_600)
         awaitDescribed("Anhalten")
         assertEquals(0, compose.count("Speichern"))
+    }
+
+    @Test
+    fun kopfhoererAbHaeltVideoAn() {
+        writeTestVideo(file)
+        receive(file.readBytes())
+        awaitDescribed("Anhalten")
+        compose.runOnUiThread { unplug?.invoke() }
+        // Zu Ende wäre es erst nach drei Sekunden.
+        compose.waitUntil(1_500) { !described("Anhalten") }
+        awaitDescribed("Abspielen")
+        compose.onNodeWithContentDescription("Schließen").performClick()
+        compose.waitUntil(WAIT) { unplug == null }
+    }
+
+    /** Selbstlöschende Videos verschwinden auch, während sie laufen. */
+    @Test
+    fun geloeschtesVideoSchliesstSich() {
+        writeTestVideo(file)
+        receive(file.readBytes(), expiresAfter = 3_600)
+        awaitDescribed("Anhalten")
+        container.store.deleteMessage(container.store.messages("bob").single())
+        compose.waitUntil(WAIT) { !described("Anhalten") && !described("Schließen") && !described("Video") }
     }
 
     @Test

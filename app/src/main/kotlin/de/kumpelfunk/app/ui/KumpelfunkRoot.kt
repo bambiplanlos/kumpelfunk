@@ -35,6 +35,7 @@ private const val ADD_SCAN = "add/scan"
 /** Dahinter steht, wohin „Zurück“ führt. */
 private const val OWN_CODE = "owncode/"
 private const val INVITE = "invite"
+private const val INVITE_FROM_START = "invite/start"
 const val SETTINGS = "settings"
 private const val SETTINGS_PAGE = "settings/"
 private const val CHAT = "chat/"
@@ -149,6 +150,7 @@ fun KumpelfunkRoot(
                     states.removeState("$generation/$ADD_SCAN")
                     route = ADD_SCAN
                 },
+                onInvite = { route = INVITE_FROM_START },
                 onOpen = { route = CHAT + it },
             )
             current == HIDDEN -> HiddenScreen(container, onBack = back, onOpen = { route = CHAT + it })
@@ -169,7 +171,7 @@ fun KumpelfunkRoot(
                 container, onBack = back, onAdded = { route = CHAT + it }, onGroup = { route = NEW_GROUP }, onInvite = { route = INVITE },
                 scanNow = current == ADD_SCAN,
             )
-            current == INVITE -> InviteScreen(container, onBack = back, onJoined = { route = CHAT + it })
+            current == INVITE || current == INVITE_FROM_START -> InviteScreen(container, onBack = back, onJoined = { route = CHAT + it })
             current == NEW_GROUP -> PickMembersScreen(container, null, onBack = back, onDone = { route = CHAT + it })
             current.startsWith(ADD_MEMBERS) -> PickMembersScreen(
                 container, current.removePrefix(ADD_MEMBERS), onBack = back, onDone = { route = CONTACT + it },

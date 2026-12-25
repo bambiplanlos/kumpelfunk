@@ -12,3 +12,5 @@ certs/
 *.key
 server-data/
 *.pass
+__pycache__/
+*.pyc

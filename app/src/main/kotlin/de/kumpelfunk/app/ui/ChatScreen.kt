@@ -1,5 +1,7 @@
 package de.kumpelfunk.app.ui
 
+import androidx.lifecycle.compose.LifecycleStartEffect
+import androidx.activity.compose.LocalActivity
 import de.kumpelfunk.app.data.AppStyle
 import android.os.Build
 import android.widget.Toast
@@ -162,8 +164,9 @@ private fun mismatchInGroup(container: AppContainer, username: String): Boolean 
 private fun ChatContent(
     container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit, onVerifyMember: (String) -> Unit,
 ) {
-    val messages by remember(username) { container.store.observeMessages(username) }
-        .collectAsStateWithLifecycle(emptyList())
+    /** null, solange noch nichts gelesen ist. */
+    val loaded by remember(username) { container.store.observeMessages(username) }.collectAsStateWithLifecycle(null)
+    val messages = loaded.orEmpty()
     val groupId = Group.idOf(username)
     val group by remember(username) { container.store.observeGroup(groupId) }.collectAsStateWithLifecycle(null)
     // Abgelehnt oder gelöscht, auch wenn man über eine alte Benachrichtigung hierher kommt.
@@ -180,7 +183,7 @@ private fun ChatContent(
     var replyTo by rememberSaveable { mutableStateOf<String?>(null) }
     /** Erst nach dem Senden, damit die Antwort nach einem Fehler nicht verloren ist. */
     fun replied(id: String?) { if (replyTo == id) replyTo = null }
-    LaunchedEffect(messages) { if (messages.isNotEmpty() && replyTo !in byId) replyTo = null }
+    LaunchedEffect(loaded) { if (loaded != null && replyTo !in byId) replyTo = null }
     val contact by remember(username) { container.store.observeContact(username) }.collectAsStateWithLifecycle(null)
     val scope = rememberCoroutineScope()
 
@@ -254,6 +257,14 @@ private fun ChatContent(
             recorder.stop()
             player.pause()
         }
+    }
+    val activity = LocalActivity.current
+    // Beim Drehen bleibt die Stelle erhalten, sonst verschwindet der Ton aus dem Speicher, sobald der Chat nicht mehr zu sehen ist.
+    LifecycleStartEffect(username) { onStopOrDispose { if (activity?.isChangingConfigurations != true) player.stop() } }
+    // Gelöscht oder abgelaufen: Dann darf auch der Ton nicht weiterlaufen.
+    LaunchedEffect(loaded) {
+        val key = player.state.value.key
+        if (key != null && loaded?.none { voiceKey(it) == key } == true) player.stop()
     }
     LaunchedEffect(visible, messages, reactionRows) {
         if (visible && (messages.any { !it.read } || reactionRows.any { !it.read })) withContext(Dispatchers.IO) { container.markRead(username) }
@@ -510,10 +521,11 @@ private fun MessageBubble(
 ) {
     var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
-    val text = (message.content as? Content.Text)?.text
+    // Selbstlöschendes soll keine Kopie hinterlassen.
+    val copyable = (message.content as? Content.Text)?.takeIf { it.expiresAfter == null }?.text
     var showDelivery by remember { mutableStateOf(false) }
     if (showDelivery) DeliveryDialog(container, message) { showDelivery = false }
-    val openMenu = { if (onReply != null || text != null) menu = true }
+    val openMenu = { if (onReply != null || copyable != null) menu = true }
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     val own = styleColors()
@@ -574,7 +586,7 @@ private fun MessageBubble(
                         scope.launch(Dispatchers.IO + NonCancellable) { container.client.react(message.chat, message.id, emoji) }
                     }),
                     onReply = onReply,
-                    onCopy = text?.let {
+                    onCopy = copyable?.let {
                         {
                             copyPrivately(context, it)
                             // Ab Android 13 bestätigt das System selbst.

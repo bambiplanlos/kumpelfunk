@@ -45,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -53,6 +54,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,6 +72,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.audio.MemorySource
+import de.kumpelfunk.app.audio.onHeadphonesGone
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.images.decodeForDisplay
 import de.kumpelfunk.app.video.VideoPreparer
@@ -133,6 +136,9 @@ fun ChatVideo(container: AppContainer, message: StoredMessage, content: Content.
     if (open) VideoViewer(container, message, content) { open = false }
 }
 
+/** Tests melden damit selbst, dass die Kopfhörer weg sind. */
+val LocalHeadphonesGone = staticCompositionLocalOf<(Context, () -> Unit) -> AutoCloseable> { ::onHeadphonesGone }
+
 private sealed interface Film {
     class Ready(val mp4: ByteArray) : Film
     class Failed(val text: Int, val retry: Boolean = false) : Film
@@ -145,6 +151,14 @@ private fun VideoViewer(container: AppContainer, message: StoredMessage, content
     var attempt by remember { mutableIntStateOf(0) }
     var broken by remember { mutableStateOf(false) }
     var saved by remember { mutableStateOf<Int?>(null) }
+    // Auch wenn Android die Seite neu aufbaut, läuft Angehaltenes nicht von selbst los.
+    val playing = rememberSaveable { mutableStateOf(true) }
+    // Schon beim Laden, sonst finge es danach laut an.
+    val headphonesGone = LocalHeadphonesGone.current
+    DisposableEffect(Unit) {
+        val headphones = headphonesGone(context) { playing.value = false }
+        onDispose { headphones.close() }
+    }
     val film by produceState<Film?>(null, message.id, attempt) {
         value = null
         value = withContext(Dispatchers.IO) {
@@ -168,7 +182,7 @@ private fun VideoViewer(container: AppContainer, message: StoredMessage, content
                     if (state.retry) Button({ attempt++ }) { Text(stringResource(R.string.video_again)) }
                 }
                 is Film.Ready -> if (broken) Text(stringResource(R.string.video_broken), Modifier.padding(24.dp), color = Color.White)
-                else VideoPlayer(state.mp4, content) { broken = true }
+                else VideoPlayer(state.mp4, content, playing) { broken = true }
             }
             Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding(), verticalAlignment = Alignment.CenterVertically) {
                 val ready = film as? Film.Ready
@@ -205,10 +219,10 @@ private fun saveToGallery(context: Context, mp4: ByteArray): Boolean {
 }
 
 @Composable
-private fun VideoPlayer(mp4: ByteArray, content: Content.Video, onBroken: () -> Unit) {
+private fun VideoPlayer(mp4: ByteArray, content: Content.Video, state: MutableState<Boolean>, onBroken: () -> Unit) {
     val manager = LocalContext.current.getSystemService(AudioManager::class.java)
     var ready by remember { mutableStateOf(false) }
-    var playing by remember { mutableStateOf(true) }
+    var playing by state
     var position by remember { mutableIntStateOf(0) }
     val player = remember(mp4) { MediaPlayer() }
     val focus = remember(mp4) {
@@ -238,7 +252,11 @@ private fun VideoPlayer(mp4: ByteArray, content: Content.Video, onBroken: () -> 
             if (player.isPlaying) player.pause()
             return@LaunchedEffect
         }
-        manager.requestAudioFocus(focus)
+        // Etwa während eines Telefonats.
+        if (manager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+            playing = false
+            return@LaunchedEffect
+        }
         player.start()
         while (true) {
             position = player.currentPosition

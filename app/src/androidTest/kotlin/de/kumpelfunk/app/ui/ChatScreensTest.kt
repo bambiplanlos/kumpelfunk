@@ -1,6 +1,8 @@
 package de.kumpelfunk.app.ui
 
 import android.view.KeyEvent
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
@@ -215,6 +217,25 @@ class ChatScreensTest {
         awaitDisplayed("alt 5")
     }
 
+    /** Eine Kopie in der Zwischenablage überlebte die Nachricht. */
+    @Test
+    fun selbstloeschendesLaesstSichNichtKopieren() {
+        val vanishing = message("1", null, MessageState.RECEIVED).copy(content = Content.Text("gleich weg", expiresAfter = 3_600))
+        container.store.saveMessage(vanishing)
+        container.store.saveMessage(vanishing.copy(id = "2", outgoing = true, state = MessageState.SENT, content = Content.Text("auch weg", expiresAfter = 3_600)))
+        // Gegenprobe: Sonst fiele nicht auf, wenn der Test „Kopieren“ gar nicht finden könnte.
+        container.store.saveMessage(message("3", "bleibt da", MessageState.RECEIVED))
+        openBob()
+        for ((text, copies) in listOf("gleich weg" to 0, "auch weg" to 0, "bleibt da" to 1)) {
+            compose.await(text)
+            longPress(text)
+            compose.await("Antworten")
+            assertEquals(copies, compose.count("Kopieren"), text)
+            compose.onNodeWithText("Antworten").performClick()
+            compose.waitUntil(WAIT) { compose.count("Antworten") == 0 }
+        }
+    }
+
     @Test
     fun nichtZugestellteUndBlockierteLassenSichNurKopieren() {
         container.store.saveMessage(message("1", "ging nicht", MessageState.NOT_DELIVERED))
@@ -287,6 +308,41 @@ class ChatScreensTest {
         compose.await("Nichts gefunden")
         compose.onNodeWithContentDescription("Suche schließen").performClick()
         compose.await("zuletzt")
+    }
+
+    /** Selbstlöschende Nachrichten laufen auch bei offener Suche ab. Die letzte im Chat bleibt hier dieselbe. */
+    @Test
+    fun geloeschtesVerschwindetAusDerSuche() {
+        container.store.saveContact(Contact("bob"))
+        val old = message("1", "Treffen am See", MessageState.RECEIVED).copy(read = true)
+        container.store.saveMessage(old)
+        container.store.saveMessage(message("2", "zuletzt", MessageState.RECEIVED).copy(read = true))
+        show()
+        compose.await("zuletzt")
+        compose.onNodeWithContentDescription("Suchen").performClick()
+        compose.onNodeWithTag("search").performTextInput("See")
+        compose.await("Treffen am See")
+        container.store.deleteMessage(old)
+        compose.await("Nichts gefunden")
+        assertEquals(0, compose.count("Treffen am See"))
+    }
+
+    @Test
+    fun antwortAufDieEinzigeNachrichtEndetMitIhr() {
+        val row = message("1", "Kommst du?", MessageState.RECEIVED)
+        container.store.saveMessage(row)
+        openBob()
+        compose.await("Kommst du?")
+        longPress("Kommst du?")
+        compose.await("Antworten")
+        compose.onNodeWithText("Antworten").performClick()
+        compose.waitUntil(WAIT) { described("Antwort abbrechen") == 1 }
+        container.store.deleteMessage(row)
+        compose.waitUntil(WAIT) { compose.count("Kommst du?") == 0 }
+        compose.onNodeWithTag("message").performTextInput("Moin")
+        compose.onNodeWithContentDescription("Senden").performClick()
+        compose.waitUntil(WAIT) { container.store.messages("bob").size == 1 }
+        assertEquals(null, container.store.messages("bob").single().content?.replyTo)
     }
 
     @Test
@@ -414,6 +470,7 @@ class ChatScreensTest {
         compose.waitUntil(WAIT) { compose.count("Dieses Handy lässt sich nicht wecken") == 0 }
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Test
     fun hinweisVersperrtBeiSehrGrosserSchriftNichtDieChats() {
         container.startPush = container::onPushUnavailable
@@ -421,7 +478,8 @@ class ChatScreensTest {
         screen.show {
             val density = LocalDensity.current
             // So wenig Platz hat ein kleines Handy mit größter Schrift und Anzeige.
-            CompositionLocalProvider(LocalDensity provides Density(density.density * 1.2f, 2f)) {
+            // Ohne Dehnen am Rand: Mit der Testuhr kommt es selten nie zur Ruhe, mit echten Wischern schon (40 von 40).
+            CompositionLocalProvider(LocalDensity provides Density(density.density * 1.2f, 2f), LocalOverscrollConfiguration provides null) {
                 KumpelfunkTheme(container.settings) { KumpelfunkRoot(container) }
             }
         }

@@ -445,6 +445,31 @@ class StoreScreenshots {
         save("s5_start$end")
     }
 
+    /** Neu in 1.17: Sprachnachricht mit Balken und Tempo vor jedem Motiv aus dem Revier. */
+    @Test
+    fun revier() {
+        container.store.saveContact(Contact("kathrin", "acc", ByteArray(33), true))
+        say("kathrin", "Moin! Kommst du am Samstag mit?", false, 14)
+        for ((id, own) in listOf("v1" to false, "v2" to true)) container.store.saveMessage(
+            StoredMessage(
+                id, "kathrin", own, Content.Voice("b".repeat(43), ByteArray(32), ByteArray(32), 1, 24_000),
+                if (own) MessageState.DELIVERED else MessageState.RECEIVED, System.currentTimeMillis() - 60_000L, true,
+            ),
+        )
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        compose.await("kathrin")
+        compose.onNodeWithText("kathrin").performClick()
+        compose.await("Moin! Kommst du am Samstag mit?")
+        val new = ChatBackground.entries.filter { it.ordinal in ChatBackground.HEAPS.ordinal..ChatBackground.HAMMERS.ordinal }
+        for (dark in listOf(false, true)) {
+            container.settings.setThemeMode(if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
+            for (background in new) {
+                container.wallpapers.set(null, Wallpaper(background))
+                save("r_" + background.name.lowercase() + if (dark) "_dunkel" else "_hell")
+            }
+        }
+    }
+
     private fun everyStyle(block: (String) -> Unit) {
         screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
         for (style in AppStyle.entries) for (dark in listOf(false, true)) {
