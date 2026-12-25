@@ -30,7 +30,7 @@ class KeyRotationTest {
         return engine.encrypt("bob", "hallo".toByteArray())
     }
 
-    private fun read(name: String, message: Ciphertext) = String(bob.decrypt(name, message))
+    private fun read(name: String, message: Ciphertext) = String(bob.decrypt(name, message).plain)
 
     @Test
     fun erstNach30Tagen() {

@@ -7,6 +7,7 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         val values: Map<Pair<Kind, String>, ByteArray> = emptyMap(),
         val contacts: Map<String, Contact> = emptyMap(),
         val messages: List<StoredMessage> = emptyList(),
+        val targets: Map<Triple<String, Boolean, String>, String> = emptyMap(),
         val outbox: List<OutboxItem> = emptyList(),
         val groups: Map<String, Group> = emptyMap(),
         val peers: Map<Pair<String, String>, GroupPeer> = emptyMap(),
@@ -44,13 +45,17 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
 
     private fun same(a: StoredMessage, b: StoredMessage) = a.id == b.id && a.chat == b.chat && a.outgoing == b.outgoing
 
+    /** Wie im SQL-Speicher: Absender und Ziel einer Reaktion stehen mit dem ersten Speichern fest. */
     override fun saveMessage(message: StoredMessage) {
         val exists = state.messages.any { same(it, message) }
         state = state.copy(
-            messages = if (exists) state.messages.map { if (same(it, message)) message else it }
+            messages = if (exists) state.messages.map { if (same(it, message)) message.copy(sender = it.sender) else it }
             else state.messages + message,
+            targets = (message.content as? Content.Reaction)?.takeIf { !exists }?.let { state.targets + (place(message) to it.target) } ?: state.targets,
         )
     }
+    private fun place(message: StoredMessage) = Triple(message.chat, message.outgoing, message.id)
+    private fun target(message: StoredMessage) = state.targets[place(message)]
     override fun setState(id: String, state: MessageState) {
         this.state = this.state.copy(
             messages = this.state.messages.map { if (it.outgoing && it.id == id) it.copy(state = state) else it },
@@ -58,23 +63,28 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
     }
     override fun hasIncoming(from: String, id: String) =
         state.messages.any { !it.outgoing && it.chat == from && it.id == id }
-    override fun messages(chat: String) = state.messages.filter { it.chat == chat && it.content !is Content.Reaction }
-    override fun reactions(chat: String) = state.messages.filter { it.chat == chat && it.content is Content.Reaction }
+    override fun messages(chat: String) = state.messages.filter { it.chat == chat && target(it) == null }
+    override fun reactions(chat: String) = state.messages.filter { it.chat == chat && target(it) != null }
     override fun outgoing(id: String) = state.messages.firstOrNull { it.outgoing && it.id == id }
 
     override fun deleteMessages(chat: String) {
         state = state.copy(
             messages = state.messages.filter { it.chat != chat },
+            targets = state.targets.filterKeys { it.first != chat },
             outbox = state.outbox.filter { it.chat != chat || delivery(it.messageId) != null },
         )
         dropDeliveries { it.chat == chat }
     }
     override fun deleteMessage(message: StoredMessage) {
         val gone = state.messages.filter {
-            same(it, message) || it.chat == message.chat && (it.content as? Content.Reaction)?.target == message.id
+            same(it, message) || it.chat == message.chat && target(it) == message.id
         }
-        val waiting = gone.filter { it.outgoing && it.content is Content.Reaction }.map { it.id }
-        state = state.copy(messages = state.messages - gone.toSet(), outbox = state.outbox.filter { it.messageId !in waiting })
+        val waiting = gone.filter { it.outgoing && target(it) != null }.map { it.id }
+        state = state.copy(
+            messages = state.messages - gone.toSet(),
+            targets = state.targets - gone.map(::place).toSet(),
+            outbox = state.outbox.filter { it.messageId !in waiting },
+        )
         val own = gone.filter { it.outgoing }.map { it.id }
         dropDeliveries { it.chat == message.chat && it.messageId in own }
     }

@@ -285,9 +285,9 @@ class SqlKumpelfunkStoreTest {
         assertFalse(bobEngine.hasSession("anna"))
         assertTrue(bob.messages("anna").isEmpty())
 
-        assertEquals("Moin", String(bobEngine.decrypt("anna", message)))
+        assertEquals("Moin", String(bobEngine.decrypt("anna", message).plain))
         val reply = bobEngine.encrypt("anna", "zurück".toByteArray())
-        assertEquals("zurück", String(annaEngine.decrypt("bob", reply)))
+        assertEquals("zurück", String(annaEngine.decrypt("bob", reply).plain))
         anna.close()
         bob.close()
     }
@@ -348,6 +348,29 @@ class SqlKumpelfunkStoreTest {
         store.deleteMessage(store.messages(chat).single())
         assertTrue(store.reactions(chat).isEmpty() && store.outbox().isEmpty())
         assertNull(store.delivery("e"))
+    }
+
+    /** Der Speicher im Arbeitsspeicher muss es genauso machen, sonst sehen die Tests am PC Fehler nicht. */
+    @Test
+    fun ersetzenBehaeltAbsenderPlatzUndZiel() = open().use { store ->
+        val chat = "?gruppe-0123456789"
+        store.saveMessage(text("1", "erste", chat = chat).copy(sender = "bob"))
+        store.saveMessage(text("2", "zweite", chat = chat).copy(sender = "bob"))
+        store.saveMessage(text("1", "ersetzt", time = 7, chat = chat).copy(sender = "eve", read = true, expiresAt = 9))
+        val first = store.messages(chat).first()
+        assertEquals("1" to "bob", first.id to first.sender)
+        assertEquals(Content.Text("ersetzt"), first.content)
+        assertEquals(listOf<Long?>(7, 9), listOf(first.timestamp, first.expiresAt))
+        assertTrue(first.read)
+        // Was als Nachricht begann, bleibt eine, und eine Reaktion bleibt bei ihrem Ziel.
+        store.saveMessage(StoredMessage("2", chat, false, Content.Reaction("1", "👍"), MessageState.RECEIVED, 2, true, sender = "eve"))
+        assertEquals(listOf("1", "2"), store.messages(chat).map { it.id })
+        store.saveMessage(StoredMessage("r", chat, false, Content.Reaction("1", "👍"), MessageState.RECEIVED, 2, true, sender = "bob"))
+        store.saveMessage(StoredMessage("r", chat, false, Content.Reaction("2", null), MessageState.RECEIVED, 3, true, sender = "eve"))
+        assertEquals("bob", store.reactions(chat).single().sender)
+        store.deleteMessage(first)
+        assertEquals(listOf("2"), store.messages(chat).map { it.id })
+        assertTrue(store.reactions(chat).isEmpty())
     }
 
     @Test

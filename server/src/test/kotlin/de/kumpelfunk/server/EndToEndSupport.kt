@@ -6,6 +6,7 @@ import de.kumpelfunk.core.client.KumpelfunkClient
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.Ciphertext
 import de.kumpelfunk.core.crypto.CryptoEngine
+import de.kumpelfunk.core.crypto.Decrypted
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.net.ServerApi
@@ -149,6 +150,8 @@ internal fun Device.forge(to: String, group: String, id: String, content: Conten
     }
     client.retryNow()
 }
+
+private fun Decrypted.decodeToString() = plain.decodeToString()
 
 internal val testCode = BackupCode.create()
 

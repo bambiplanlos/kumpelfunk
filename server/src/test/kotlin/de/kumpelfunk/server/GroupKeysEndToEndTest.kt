@@ -269,7 +269,7 @@ class GroupKeysEndToEndTest {
 
         // Nur was unter dem geklärten Schlüssel kam, erscheint.
         val hidden = bob.store.messages("?vouch:$id:uwe").single()
-        bob.store.saveMessage(hidden.copy(id = "alt", sender = "anderer Schlüssel", content = Content.InGroup(id, "alt", Content.Text("fremd"))))
+        bob.store.saveMessage(hidden.copy(id = "alt", sender = "3 anderer Schlüssel", content = Content.InGroup(id, "alt", Content.Text("fremd"))))
         assertTrue(bob.client.verify("uwe", fake.key))
         assertEquals(1, bob.groupTexts(chat).count { it == "uwe" to "falsch" })
         assertFalse(bob.groupTexts(chat).any { it.second == "fremd" })
@@ -515,7 +515,7 @@ class GroupKeysEndToEndTest {
     fun flutUnterFalschemSchluesselNimmtDemEchtenNichtDenPlatz() = e2e { scope ->
         val (bob, uwe) = people(scope, "bob", "uwe")
         val eve = device("eve").start(scope)
-        for (n in 1..100) bob.store.saveMessage(waitingName("e$n", "Falsch $n", "2 " + eve.mark))
+        for (n in 1..100) bob.store.saveMessage(waitingName("e$n", "Falsch $n", "3 " + eve.mark))
         val phone = impostor(uwe, scope, "bob")
         phone.direct("bob", "n1", Content.Reaction("", null, name = "Uwe vom Neuen"))
         phone.client.sendText("bob", "danach")
@@ -526,15 +526,16 @@ class GroupKeysEndToEndTest {
         assertTrue(bob.store.reactions("?key:uwe").isEmpty())
     }
 
-    /** Bis 1.15 konnte ein Eintrag beim falschen Schlüssel stehen. Lieber kommt der Name erst mit der nächsten Änderung. */
+    /** Bis 1.17 konnte ein Eintrag beim falschen Schlüssel stehen. Lieber kommt der Name erst mit der nächsten Änderung. */
     @Test
     fun alteintragOhneMarkeVerfaellt() = e2e { scope ->
         val (bob, uwe) = people(scope, "bob", "uwe")
         val phone = impostor(uwe, scope, "bob")
         phone.client.sendText("bob", "danach")
         eventually("angekommen") { "danach" in bob.texts("uwe") }
-        val key = bob.store.reactions("?key:uwe").single().sender!!.removePrefix("2 ")
+        val key = bob.store.reactions("?key:uwe").single().sender!!.substringAfter(' ')
         bob.store.saveMessage(waitingName("alt", "Falsch", key))
+        bob.store.saveMessage(waitingName("alt2", "Falsch", "2 $key"))
         assertTrue(bob.client.confirmNewKey("uwe"))
         assertNotEquals("Falsch", bob.store.contact("uwe")!!.name)
         assertTrue(bob.store.reactions("?key:uwe").isEmpty())
@@ -547,8 +548,8 @@ class GroupKeysEndToEndTest {
         val phone = impostor(uwe, scope, "bob")
         phone.client.sendText("bob", "danach")
         eventually("angekommen") { "danach" in bob.texts("uwe") }
-        val key = bob.store.reactions("?key:uwe").single().sender!!.removePrefix("2 ")
-        bob.store.saveMessage(StoredMessage("alt", "?key:uwe", false, Content.Timer(60), MessageState.RECEIVED, 1, true, sender = key))
+        val key = bob.store.reactions("?key:uwe").single().sender!!.substringAfter(' ')
+        bob.store.saveMessage(StoredMessage("alt", "?key:uwe", false, Content.Timer(60), MessageState.RECEIVED, 1, true, sender = "2 $key"))
         assertTrue(bob.client.confirmNewKey("uwe"))
         assertNull(bob.store.contact("uwe")!!.timer)
         val hint = bob.store.messages("uwe").single { it.content == Content.GroupNotice(Content.GroupChange.TIMER_UNSURE) }

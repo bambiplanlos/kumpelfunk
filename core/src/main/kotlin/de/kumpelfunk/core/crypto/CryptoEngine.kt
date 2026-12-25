@@ -7,6 +7,9 @@ import de.kumpelfunk.core.wire.SignedKeysUpload
 
 class Ciphertext(val type: Int, val body: ByteArray)
 
+/** Klartext und der Schlüssel, unter dem genau diese Nachricht kam. Ob er dem Kontakt gehört, sagt das nicht. */
+class Decrypted(val plain: ByteArray, val identityKey: ByteArray)
+
 /** Der Sicherheitsschlüssel des Kontakts ist neu und noch nicht bestätigt. */
 class IdentityChangedException(val username: String) : Exception("identity changed")
 
@@ -38,23 +41,30 @@ interface CryptoEngine {
     fun signedKeysUploaded(now: Long)
     fun authPublicKey(): ByteArray
     fun signChallenge(username: String, nonce: ByteArray): ByteArray
+    /** Ob es eine geltende Sitzung gibt, über die man senden kann. Abgelegte zählen nicht, die sind nur noch zum Lesen da. */
     fun hasSession(username: String): Boolean
 
-    /** Kennung des Handys, zu dem die Sitzung gehört, sonst null. Nach einem Umzug ist es ein anderes. */
+    /** Kennung des Handys, zu dem die geltende Sitzung gehört, sonst null. Nach einem Umzug ist es ein anderes. */
     fun sessionDevice(username: String): Int?
 
-    /** Schlüssel des Gegenübers in der Sitzung. Direkt nach [decrypt] ist es der, unter dem die Nachricht kam. */
+    /**
+     * Schlüssel des Gegenübers in der geltenden Sitzung, also der, an den man senden würde. Sagt nichts über empfangene
+     * Nachrichten: Die können über eine abgelegte Sitzung kommen. Deren Schlüssel nennt [decrypt].
+     */
     fun sessionKey(username: String): ByteArray?
 
     /** Wirft [IdentityChangedException] oder [InvalidBundleException]. */
     fun startSession(username: String, bundle: KeyBundle)
 
+    /** Legt die geltende Sitzung ab. Was darüber noch unterwegs ist, bleibt lesbar. */
     fun endSession(username: String)
 
     /** Wirft [IdentityChangedException] oder [SessionExpiredException]. Setzt eine Sitzung voraus. */
     fun encrypt(username: String, plain: ByteArray): Ciphertext
 
     /** Wirft [UndecryptableException]. Muss innerhalb einer Speicher-Transaktion laufen. */
-    fun decrypt(username: String, message: Ciphertext): ByteArray
+    fun decrypt(username: String, message: Ciphertext): Decrypted
+
+    /** Ab jetzt gilt [identityKey]. Eine Sitzung zu einem anderen Schlüssel gilt danach nicht mehr. */
     fun acceptIdentity(username: String, identityKey: ByteArray)
 }
