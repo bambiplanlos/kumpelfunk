@@ -12,10 +12,23 @@ import androidx.test.rule.GrantPermissionRule
 import de.kumpelfunk.app.ui.FakeServerApi
 import de.kumpelfunk.app.ui.message
 import de.kumpelfunk.app.ui.testContainer
+import de.kumpelfunk.core.call.CallSignal
+import de.kumpelfunk.core.call.CallState
+import de.kumpelfunk.core.call.EndReason
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.store.Contact
+import de.kumpelfunk.core.store.InMemoryKumpelfunkStore
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.wire.KeyBundle
+import de.kumpelfunk.core.wire.ServerFrame
+import java.io.IOException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Before
 import org.junit.Rule
@@ -207,6 +220,127 @@ class NotifierTest {
         assertTrue("Neue Nachricht" in everything(shown().getValue(null)))
         notifier.update("bob", listOf(secret))
         assertEquals(setOf<String?>("bob"), shown().keys)
+    }
+
+    /** Nachricht oder verpasster Anruf, nicht abholbar, Anfrage, „ist dabei“: alle ohne Ton und Vibration. */
+    @Test
+    fun nichtStoerenMeldetAllesLautlos() {
+        var quiet = true
+        val notifier = Notifier(context, revealingLockScreen = { false }, quiet = { quiet }, detail = { detail })
+        fun silent(id: Int): Boolean {
+            Thread.sleep(500)
+            val notification = manager.activeNotifications.single { it.id == id }.notification
+            return NotificationCompat.getGroupAlertBehavior(notification) == NotificationCompat.GROUP_ALERT_SUMMARY
+        }
+        val missed = secret.copy(content = Content.CallNotice(EndReason.MISSED))
+        val ways = listOf<Pair<Int, () -> Unit>>(
+            Notifier.MESSAGE_ID to { notifier.update("bob", listOf(missed)) },
+            Notifier.MESSAGE_ID to { notifier.showGeneric() },
+            Notifier.REQUEST_ID to { notifier.showRequest("bob") },
+            Notifier.REQUEST_ID to { notifier.showJoined("bob") },
+        )
+        for (on in listOf(true, false)) {
+            quiet = on
+            for ((number, way) in ways.withIndex()) {
+                notifier.clearAll()
+                Thread.sleep(300)
+                way.second()
+                assertEquals(on, silent(way.first), "Weg $number")
+            }
+        }
+    }
+
+    /** Der Schalter aus den Einstellungen kommt wirklich bei Anrufen und Mitteilungen an, nicht nur in den Einzeltests. */
+    @Test
+    fun nichtStoerenAusDenEinstellungenWirktAufAnrufeUndMitteilungen() {
+        val api = FakeServerApi()
+        val container = testContainer(api, registeredAs = null)
+        val keys = SignalCryptoEngine(container.store).createAccountKeys()
+        container.store.saveAccount("anna", "acc-own")
+        val bobStore = InMemoryKumpelfunkStore()
+        val bob = SignalCryptoEngine(bobStore)
+        container.store.saveContact(Contact("bob", accountId = "acc-bob", identityKey = bob.createAccountKeys().identityKey))
+        bobStore.saveAccount("bob", "acc-bob")
+        bob.startSession("anna", KeyBundle("acc-own", keys.identityKey, keys.registrationId, keys.signedPreKey, keys.kyberPreKey))
+        fun ring(id: String) {
+            val offer = Content.Reaction("", null, call = CallSignal(id, CallSignal.Kind.OFFER, sdp = "angebot"))
+            val sealed = bob.encrypt("anna", offer.encode())
+            api.frames.trySend(ServerFrame.Deliver(id, "bob", "acc-bob", sealed.type, sealed.body))
+        }
+        fun silent(tag: String?, id: Int): Boolean {
+            eventually("Mitteilung $tag") { manager.activeNotifications.any { it.tag == tag && it.id == id } }
+            val notification = manager.activeNotifications.single { it.tag == tag && it.id == id }.notification
+            return NotificationCompat.getGroupAlertBehavior(notification) == NotificationCompat.GROUP_ALERT_SUMMARY
+        }
+        try {
+            container.connect()
+            container.settings.setQuietUntil(Long.MAX_VALUE)
+            ring("a")
+            eventually("verpasst") { container.store.messages("bob").size == 1 }
+            assertEquals(EndReason.MISSED, (container.store.messages("bob").single().content as Content.CallNotice).reason)
+            assertEquals<CallState>(CallState.Idle, container.calls.state.value)
+            assertTrue(silent("bob", Notifier.MESSAGE_ID))
+            container.notifier.showRequest("eve")
+            assertTrue(silent("eve", Notifier.REQUEST_ID))
+
+            container.settings.setQuietUntil(0)
+            ring("b")
+            eventually("klingelt") { (container.calls.state.value as? CallState.Incoming)?.id == "b" }
+            container.notifier.clearAll()
+            Thread.sleep(300)
+            container.notifier.showRequest("eve")
+            assertFalse(silent("eve", Notifier.REQUEST_ID))
+        } finally {
+            container.calls.hangUp("b")
+            container.disconnect()
+        }
+    }
+
+    private fun eventually(what: String, condition: () -> Boolean) {
+        val end = System.currentTimeMillis() + 10_000
+        while (!condition()) {
+            assertTrue(System.currentTimeMillis() < end, what)
+            Thread.sleep(50)
+        }
+    }
+
+    /** Beim Löschen sind noch viele Umschläge unterwegs, von einem Kontakt und von Unbekannten. */
+    @Test
+    fun nachDemKontoloeschenKommtKeineMitteilung() {
+        val api = FakeServerApi()
+        val container = testContainer(api)
+        container.store.saveContact(Contact("bob"))
+        fun flood(run: String) = repeat(60) {
+            api.frames.trySend(ServerFrame.Deliver("$run-$it", listOf("bob", "uwe", "eve")[it % 3], "acc", 2, byteArrayOf(1, 2, 3)))
+        }
+        try {
+            container.connect()
+            flood("a")
+            eventually("Nachricht") { manager.activeNotifications.any { it.id == Notifier.MESSAGE_ID && it.tag == "bob" } }
+            eventually("Anfrage") { manager.activeNotifications.any { it.id == Notifier.REQUEST_ID } }
+            flood("b")
+            runBlocking { container.deleteAccount() }
+            Thread.sleep(2_000)
+            assertEquals(emptyList(), manager.activeNotifications.map { it.id to it.tag })
+            assertTrue(container.store.contacts().isEmpty())
+        } finally {
+            container.disconnect()
+        }
+    }
+
+    /** Google hat geweckt, und während des Abholens wird das Konto gelöscht. */
+    @Test
+    fun weckrufWaehrendDesKontoloeschensMeldetNichts() = runBlocking {
+        val api = FakeServerApi()
+        val container = testContainer(api)
+        val deleted = CompletableDeferred<Unit>()
+        api.onLogin = { deleted.await(); throw IOException("weg") }
+        val wake = async(Dispatchers.IO) { container.onWake() }
+        withContext(Dispatchers.IO) { eventually("holt ab") { api.logins == 1 } }
+        container.deleteAccount()
+        deleted.complete(Unit)
+        assertTrue(wake.await(), "Es gibt nichts mehr nachzuholen")
+        assertEquals(0, shown().size)
     }
 
     @Test

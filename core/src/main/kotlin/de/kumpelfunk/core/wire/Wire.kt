@@ -114,7 +114,33 @@ data class ErrorResponse(val code: String, val until: Long? = null)
 sealed interface ClientFrame {
     @Serializable
     @SerialName("send")
-    class Send(val id: String, val to: String, val toAccountId: String, val type: Int, val body: Bytes) : ClientFrame
+    class Send(
+        val id: String,
+        val to: String,
+        val toAccountId: String,
+        val type: Int,
+        val body: Bytes,
+        /** Dafür wird kein Handy geweckt, er kommt beim nächsten Verbinden an. */
+        val quiet: Boolean = false,
+    ) : ClientFrame
+
+    /**
+     * Kurzlebiger verschlüsselter Zettel. Der Server hält davon nur den neuesten und nur im Arbeitsspeicher und
+     * antwortet nie, sonst verriete er, ob es ein Konto gibt oder ob es blockiert hat.
+     */
+    @Serializable
+    @SerialName("slip")
+    class Slip(val to: String, val toAccountId: String, val body: Bytes) : ClientFrame
+
+    /** Erst danach stellt der Server dieser Verbindung Zettel zu. */
+    @Serializable
+    @SerialName("wantSlips")
+    data object WantSlips : ClientFrame
+
+    /** Nimmt den eigenen wartenden Zettel an dieses Konto zurück. */
+    @Serializable
+    @SerialName("dropSlip")
+    data class DropSlip(val toAccountId: String) : ClientFrame
 
     @Serializable
     @SerialName("ack")
@@ -164,10 +190,23 @@ sealed interface ServerFrame {
     @SerialName("keysLow")
     data class KeysLow(val remaining: Int) : ServerFrame
 
-    /** Es wartet nichts mehr. [pushRegistered]: Der Server kann dieses Handy wecken. */
+    @Serializable
+    @SerialName("slip")
+    class Slip(
+        val from: String,
+        val fromAccountId: String,
+        val body: Bytes,
+        /** Wie bei [Deliver.age]. */
+        val age: Long = 0,
+    ) : ServerFrame
+
+    /**
+     * Es wartet nichts mehr. [pushRegistered]: Der Server kann dieses Handy wecken. [slips]: Er kennt Zettel,
+     * ein älterer trennt bei einem unbekannten Frame die Verbindung.
+     */
     @Serializable
     @SerialName("drained")
-    data class Drained(val pushRegistered: Boolean) : ServerFrame
+    data class Drained(val pushRegistered: Boolean, val slips: Boolean = false) : ServerFrame
 
     /** Aus einer neueren Server-Version, wird übergangen. */
     @Serializable

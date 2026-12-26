@@ -3,6 +3,8 @@ package de.kumpelfunk.app.ui
 import android.view.KeyEvent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
+import androidx.compose.foundation.layout.height
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Offset
@@ -34,6 +36,10 @@ import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
@@ -42,16 +48,14 @@ import de.kumpelfunk.core.store.currentReactions
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 
-// Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class ChatScreensTest {
     @get:Rule
-    val compose = createComposeRule(StandardTestDispatcher())
+    val compose = createComposeRule(testContext())
     private val screen = TestScreen(compose)
 
     @After
@@ -327,6 +331,132 @@ class ChatScreensTest {
         assertEquals(0, compose.count("Treffen am See"))
     }
 
+    /** Zeigt die App mit eigenem Lebenszyklus. Die Rückgabe legt sie in den Hintergrund und holt sie zurück. */
+    private fun showMovable(): (Lifecycle.State) -> Unit {
+        val owner = object : LifecycleOwner {
+            val registry = LifecycleRegistry(this)
+            override val lifecycle: Lifecycle get() = registry
+        }
+        val move = { state: Lifecycle.State -> compose.runOnUiThread { owner.registry.currentState = state } }
+        move(Lifecycle.State.RESUMED)
+        screen.show { CompositionLocalProvider(LocalLifecycleOwner provides owner) { KumpelfunkTheme { KumpelfunkRoot(container) } } }
+        return move
+    }
+
+    private fun awaitGone(text: String) = compose.waitUntil(WAIT) { compose.count(text) == 0 }
+
+    private fun read(id: String, text: String, chat: String = "bob") =
+        message(id, text, MessageState.RECEIVED, chat = chat).copy(read = true)
+
+    private fun searchFor(words: String) {
+        compose.onNodeWithContentDescription("Suchen").performClick()
+        compose.onNodeWithTag("search").performTextInput(words)
+    }
+
+    @Test
+    fun sucheRuhtImHintergrund() {
+        container.store.saveContact(Contact("bob"))
+        container.store.saveMessage(read("1", "Treffen am See"))
+        val move = showMovable()
+        compose.await("Treffen am See")
+        searchFor("See")
+        compose.await("Treffen am See")
+        move(Lifecycle.State.CREATED)
+        // Beim Verlassen ist die Trefferliste leer, der Suchtext bleibt.
+        awaitGone("Treffen am See")
+        compose.onNodeWithTag("search").assertTextContains("See")
+        container.store.saveMessage(read("2", "Baden im See"))
+        // Länger als die Pause der Suche. Sie läuft in echter Zeit, nicht auf der Testuhr.
+        Thread.sleep(1_000)
+        compose.waitForIdle()
+        assertEquals(0, compose.count("Baden im See"))
+        move(Lifecycle.State.RESUMED)
+        compose.await("Baden im See")
+    }
+
+    /** Die Namenstreffer sind bei der Rückkehr zuerst da. Auf der kurzen Liste ginge die Stelle verloren. */
+    @Test
+    fun sucheBehaeltNachDerRueckkehrDieStelle() {
+        container.store.saveContact(Contact("bob", nickname = "Seebär"))
+        for (n in 1..40) container.store.saveMessage(read("$n", "See Nummer $n"))
+        val move = showMovable()
+        compose.await("Seebär")
+        searchFor("See")
+        compose.await("See Nummer 40")
+        compose.scrollTo("hits", "See Nummer 10")
+        move(Lifecycle.State.CREATED)
+        awaitGone("See Nummer 10")
+        move(Lifecycle.State.RESUMED)
+        compose.await("See Nummer 10")
+        compose.onNodeWithText("See Nummer 10").assertIsDisplayed()
+    }
+
+    /** Die Testuhr steht noch vor der Tipp-Pause, die neue Suche hat also noch nicht begonnen. */
+    @Test
+    fun tippenUndSofortVerlassenLaesstKeineTrefferStehen() {
+        container.store.saveContact(Contact("bob"))
+        container.store.saveMessage(read("1", "Treffen am See"))
+        container.store.saveMessage(read("2", "zuletzt"))
+        val move = showMovable()
+        compose.await("zuletzt")
+        searchFor("See")
+        compose.await("Treffen am See")
+        compose.onNodeWithTag("search").performTextReplacement("am See")
+        move(Lifecycle.State.CREATED)
+        awaitGone("Treffen am See")
+    }
+
+    @Test
+    fun imHintergrundGeloeschtesStehtNichtMehrInDerChatliste() {
+        container.store.saveContact(Contact("bob"))
+        val secret = read("1", "unterm Stein")
+        container.store.saveMessage(secret)
+        val move = showMovable()
+        compose.await("unterm Stein")
+        move(Lifecycle.State.CREATED)
+        awaitGone("unterm Stein")
+        // Weder alter Stand noch „noch keine Chats“, bis frisch gelesen ist.
+        compose.settle()
+        assertEquals(0, compose.count("bob") + compose.count(EMPTY))
+        container.store.deleteMessage(secret)
+        move(Lifecycle.State.RESUMED)
+        compose.await("bob")
+        assertEquals(0, compose.count("unterm Stein"))
+    }
+
+    @Test
+    fun imHintergrundVersteckterChatBlitztNichtAuf() {
+        for (name in listOf("bob", "uwe")) container.store.saveContact(Contact(name))
+        container.store.saveMessage(read("1", "nur für uns"))
+        container.store.saveMessage(read("2", "bis morgen", chat = "uwe"))
+        val move = showMovable()
+        compose.await("nur für uns")
+        move(Lifecycle.State.CREATED)
+        awaitGone("nur für uns")
+        container.store.setHidden("bob", true)
+        move(Lifecycle.State.RESUMED)
+        compose.await("bis morgen")
+        assertEquals(0, compose.count("nur für uns") + compose.count("bob"))
+    }
+
+    @Test
+    fun offenerChatIstNachDerRueckkehrFrischUndBehaeltDieStelle() {
+        container.store.saveContact(Contact("bob"))
+        for (n in 1..40) container.store.saveMessage(read("$n", "Nummer $n"))
+        val move = showMovable()
+        compose.await("Nummer 40")
+        compose.onNodeWithText("bob").performClick()
+        compose.await("Nummer 40")
+        compose.scrollTo("messages", "Nummer 10")
+        move(Lifecycle.State.CREATED)
+        awaitGone("Nummer 10")
+        container.store.deleteMessage(container.store.messages("bob").first { it.id == "11" })
+        move(Lifecycle.State.RESUMED)
+        compose.await("Nummer 10")
+        compose.onNodeWithText("Nummer 10").assertIsDisplayed()
+        assertEquals(0, compose.count("Nummer 11"))
+    }
+
     @Test
     fun antwortAufDieEinzigeNachrichtEndetMitIhr() {
         val row = message("1", "Kommst du?", MessageState.RECEIVED)
@@ -373,6 +503,7 @@ class ChatScreensTest {
             compose.onNodeWithTag("tab/$tab").assertIsDisplayed().performClick()
             compose.onNodeWithTag("tab/$tab").assertIsSelected()
         }
+        compose.await("ein_ziemlich_langer_name")
         compose.onNodeWithText("Neuer Chat").assertIsDisplayed()
         compose.onNodeWithText("ein_ziemlich_langer_name").performClick()
         compose.onNodeWithTag("message").assertIsDisplayed().performTextInput("Hallo")
@@ -389,6 +520,8 @@ class ChatScreensTest {
         compose.onNodeWithText("bob").performClick()
         compose.onNodeWithTag("message").performTextInput("halb fertig")
         restoration.emulateSavedInstanceStateRestore()
+        // Nach dem Drehen liest die App den Kontakt erst wieder.
+        compose.waitUntil(WAIT) { compose.count("halb fertig") == 1 }
         compose.onNodeWithTag("message").assertTextContains("halb fertig")
     }
 
@@ -403,13 +536,16 @@ class ChatScreensTest {
         request()
         show()
         compose.await("Uwe möchte dir schreiben")
+        compose.settle()
         assertEquals(0, compose.count("Kauf das!") + compose.count(EMPTY))
         compose.onNodeWithTag("tab/contacts").performClick()
         compose.await("Noch keine Kontakte")
         compose.onNodeWithTag("tab/chats").performClick()
+        compose.await("Annehmen")
         compose.onNodeWithText("Annehmen").press()
         compose.await("Kauf das!")
-        assertEquals(0, compose.count("Uwe möchte dir schreiben"))
+        // Chats und Anfragen werden getrennt gelesen.
+        awaitGone("Uwe möchte dir schreiben")
     }
 
     @Test
@@ -431,6 +567,7 @@ class ChatScreensTest {
         screen.show { KumpelfunkTheme { KumpelfunkRoot(container, openChat = open) } }
         compose.waitUntil(WAIT) { open.value == null }
         compose.await("Uwe möchte dir schreiben")
+        compose.settle()
         assertEquals(0, compose.count("Kauf das!") + compose.count("Nachricht"))
         assertEquals(false, container.store.messages("fremd").single().read)
         compose.onNodeWithText("Annehmen").press()
@@ -484,7 +621,7 @@ class ChatScreensTest {
             }
         }
         compose.await("Dieses Handy lässt sich nicht wecken")
-        // Mit dem Finger: performScrollToIndex() und performScrollToNode() bewegen diese Liste nicht.
+        // Mit dem Finger, denn darum geht es.
         fun swipe(up: Boolean) = compose.onNodeWithTag("chatList").performTouchInput { if (up) swipeUp() else swipeDown() }
         var swipes = 0
         while (!(1..3).all { compose.onNodeWithText("chat$it").isDisplayed() }) {
@@ -496,6 +633,76 @@ class ChatScreensTest {
             swipe(up = false)
         }
         compose.onNodeWithText("Dieses Handy lässt sich nicht wecken").assertIsDisplayed()
+    }
+
+    /**
+     * Beide Hinweise zusammen brauchen bei sehr großer Schrift viel mehr Platz, als der Bildschirm hat. [low]: siehe
+     * [LowScreen]. Mit dem Finger müssen trotzdem Chats, „Ausschalten“ und der Weck-Hinweis erreichbar sein.
+     */
+    @OptIn(ExperimentalFoundationApi::class)
+    private fun quietHintLeavesRoom(low: Boolean, push: Boolean) {
+        if (push) container.startPush = container::onPushUnavailable
+        container.settings.setQuietUntil(System.currentTimeMillis() + 3_600_000)
+        for (i in 1..3) container.store.saveContact(Contact("chat$i"))
+        screen.show {
+            val app = @Composable { KumpelfunkTheme(container.settings) { KumpelfunkRoot(container) } }
+            CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+                if (low) LowScreen(app)
+                else CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density * 1.2f, 2f), app)
+            }
+        }
+        compose.await("Nicht stören ist an")
+        if (push) compose.await("Dieses Handy lässt sich nicht wecken")
+        fun reach(text: String, up: Boolean) {
+            var swipes = 0
+            while (!compose.onNodeWithText(text).let { it.isDisplayed() && it.fetchSemanticsNode().run { boundsInRoot.height >= size.height - 1 } }) {
+                assertTrue(swipes++ < 40, "$text nicht erreichbar")
+                // Kurz wischen und ausrollen lassen, sonst springt die Liste über das Gesuchte hinweg.
+                compose.onNodeWithTag("chatList").performTouchInput {
+                    if (up) swipeUp(height * .7f, height * .3f, 400) else swipeDown(height * .3f, height * .7f, 400)
+                }
+                compose.mainClock.advanceTimeBy(2_000)
+            }
+        }
+        for (i in 1..3) reach("chat$i", up = true)
+        if (push) reach("Erneut versuchen", up = false)
+        reach("Ausschalten", up = false)
+        compose.onNodeWithText("Ausschalten").press()
+        compose.waitUntil(WAIT) { compose.count("Nicht stören ist an") == 0 }
+        assertEquals(0L, container.settings.quietUntil.value)
+    }
+
+    @Test
+    fun hinweisNichtStoerenMitSehrGrosserSchrift() = quietHintLeavesRoom(low = false, push = false)
+
+    @Test
+    fun hinweisNichtStoerenMitSehrGrosserSchriftUndWeckHinweis() = quietHintLeavesRoom(low = false, push = true)
+
+    @Test
+    fun hinweisNichtStoerenImQuerformat() = quietHintLeavesRoom(low = true, push = false)
+
+    @Test
+    fun hinweisNichtStoerenImQuerformatMitWeckHinweis() = quietHintLeavesRoom(low = true, push = true)
+
+    @Test
+    fun hinweisNichtStoerenLaesstSichAusschalten() {
+        container.store.saveContact(Contact("bob"))
+        container.settings.setQuietUntil(Long.MAX_VALUE)
+        show()
+        compose.await("Nicht stören ist an")
+        compose.onNodeWithText("Ausschalten").press()
+        compose.waitUntil(WAIT) { compose.count("Nicht stören ist an") == 0 }
+        assertEquals(0L, container.settings.quietUntil.value)
+    }
+
+    @Test
+    fun nichtStoerenEndetVonSelbst() {
+        container.store.saveContact(Contact("bob"))
+        container.settings.setQuietUntil(System.currentTimeMillis() + 3_000)
+        show()
+        compose.await("Nicht stören ist an")
+        compose.waitUntil(10_000) { compose.count("Nicht stören ist an") == 0 }
+        assertTrue(!container.settings.isQuiet())
     }
 
     @Test

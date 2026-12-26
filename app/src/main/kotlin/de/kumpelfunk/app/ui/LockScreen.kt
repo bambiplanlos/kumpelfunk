@@ -5,6 +5,7 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
@@ -23,12 +24,14 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.security.AppLock
+import de.kumpelfunk.app.security.isShut
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
@@ -43,7 +46,8 @@ fun AppGate(
     lock: AppLock,
     deviceSecure: Boolean,
     openChat: MutableState<String?> = remember { mutableStateOf(null) },
-    authenticate: (onSuccess: () -> Unit) -> Unit,
+    tooLate: Boolean = false,
+    authenticate: (automatic: Boolean) -> Unit,
 ) {
     val locked by lock.locked.collectAsStateWithLifecycle()
     val enabled by container.settings.lockEnabled.collectAsStateWithLifecycle()
@@ -59,8 +63,9 @@ fun AppGate(
     val states = rememberSaveableStateHolder()
     Column {
         CallBanner(container)
-        if (locked && enabled && deviceSecure) {
-            LockScreen { authenticate(lock::onUnlocked) }
+        if (isShut(locked, enabled, deviceSecure)) {
+            // Gleich nach dem Entsperren steht diese Seite noch einen Moment da.
+            LockScreen(tooLate) { automatic -> if (lock.locked.value) authenticate(automatic) }
         } else {
             // Beim Sperren gehen weder der offene Chat noch ein Entwurf verloren.
             states.SaveableStateProvider("app") { KumpelfunkRoot(container, deviceSecure, openChat) }
@@ -78,9 +83,9 @@ private fun SecureWindow(secure: Boolean) {
 }
 
 @Composable
-private fun LockScreen(onUnlock: () -> Unit) {
+private fun LockScreen(tooLate: Boolean, onUnlock: (automatic: Boolean) -> Unit) {
     LifecycleResumeEffect(Unit) {
-        onUnlock()
+        onUnlock(true)
         onPauseOrDispose { }
     }
     Column(
@@ -88,6 +93,7 @@ private fun LockScreen(onUnlock: () -> Unit) {
     ) {
         Icon(Icons.Default.Lock, null, Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
         Text(stringResource(R.string.lock_title), style = MaterialTheme.typography.titleLarge)
-        Button(onUnlock) { Text(stringResource(R.string.lock_unlock)) }
+        if (tooLate) Text(stringResource(R.string.lock_too_late), Modifier.padding(horizontal = 24.dp), textAlign = TextAlign.Center)
+        Button({ onUnlock(false) }) { Text(stringResource(R.string.lock_unlock)) }
     }
 }

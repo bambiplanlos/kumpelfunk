@@ -1,10 +1,15 @@
 package de.kumpelfunk.app.ui
 
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.onNodeWithTag
 import android.content.Context
 import android.net.Uri
 import androidx.compose.ui.test.ExperimentalTestApi
-import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -22,6 +27,7 @@ import java.io.File
 import java.security.MessageDigest
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -32,7 +38,7 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class VideoMessageTest {
     @get:Rule
-    val compose = createComposeRule(StandardTestDispatcher())
+    val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
     private val screen = TestScreen(compose)
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val file = File(context.cacheDir, "test-video-ui.mp4")
@@ -44,7 +50,9 @@ class VideoMessageTest {
     @After
     fun after() { screen.close(); file.delete(); recording.delete() }
 
-    private fun receive(plain: ByteArray?, expiresAfter: Int? = null) {
+    private fun receive(
+        plain: ByteArray?, expiresAfter: Int? = null, setContent: (@Composable () -> Unit) -> Unit = screen::show,
+    ) {
         val (key, data) = BlobCipher.encrypt(plain ?: ByteArray(1))
         val id = "b".repeat(43)
         if (plain != null) api.blobs[id] = data
@@ -52,7 +60,7 @@ class VideoMessageTest {
         container.store.saveContact(Contact("bob"))
         val video = Content.Video(id, key, sha, 1, 320, 240, 3_000, "kaputte Vorschau".toByteArray(), expiresAfter)
         container.store.saveMessage(StoredMessage("1", "bob", false, video, MessageState.RECEIVED, 1, false))
-        screen.show {
+        setContent {
             CompositionLocalProvider(LocalHeadphonesGone provides { _, action -> unplug = action; AutoCloseable { unplug = null } }) {
                 KumpelfunkTheme { KumpelfunkRoot(container) }
             }
@@ -99,6 +107,35 @@ class VideoMessageTest {
         awaitDescribed("Abspielen")
         compose.onNodeWithContentDescription("Schließen").performClick()
         compose.waitUntil(WAIT) { unplug == null }
+    }
+
+    /** Nach dem Drehen geht es an derselben Stelle weiter, angehalten bleibt angehalten. */
+    @Test
+    fun drehenBehaeltDieVideostelle() {
+        writeTestVideo(file)
+        var app: @Composable () -> Unit = {}
+        fun fill() = compose.runOnUiThread { compose.activity.setContent { if (screen.visible) app() } }
+        // Wirklich neu aufbauen: Nur dann meldet Android ein Drehen, sonst hält das Video wie bei einem App-Wechsel an.
+        fun turn() { compose.activityRule.scenario.recreate(); fill() }
+        receive(file.readBytes()) { content -> app = content; fill() }
+        awaitDescribed("Anhalten")
+        fun position() = compose.onNodeWithTag("videoPosition").fetchSemanticsNode().config[SemanticsProperties.Text].single().text
+        compose.waitUntil(15_000) { position() != "0:00" }
+        compose.onNodeWithContentDescription("Anhalten").performClick()
+        awaitDescribed("Abspielen")
+        compose.waitForIdle()
+        // Wie weit es bis dahin kam, hängt vom Gerät ab.
+        val paused = position()
+        turn()
+        awaitDescribed("Abspielen")
+        assertEquals(paused, position())
+        assertFalse(described("Anhalten"))
+        // Was lief, läuft weiter und fängt nicht von vorn an.
+        compose.onNodeWithContentDescription("Abspielen").performClick()
+        awaitDescribed("Anhalten")
+        turn()
+        awaitDescribed("Anhalten")
+        assertNotEquals("0:00", position())
     }
 
     /** Selbstlöschende Videos verschwinden auch, während sie laufen. */

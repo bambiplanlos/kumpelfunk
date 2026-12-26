@@ -4,9 +4,37 @@ import android.content.Context
 import androidx.core.content.edit
 import de.kumpelfunk.app.BuildConfig
 import de.kumpelfunk.app.service.NotificationDetail
+import de.kumpelfunk.core.status.OwnStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+
+/** Ob „Nicht stören“ mit dem Ende [until] zur Zeit [now] gilt. */
+internal fun isQuiet(until: Long, now: Long): Boolean =
+    until == Long.MAX_VALUE || until > now && until - now <= LONGEST_QUIET
+
+/** 8 Stunden sind die längste Wahl. Weiter voraus liegt ein Ende nur, wenn die Uhr zurückgestellt wurde. */
+private const val LONGEST_QUIET = 8 * 3_600_000L + 5 * 60_000L
+
+/** Das Ende von „Nicht stören“. [save] merkt es sich über den Neustart hinweg. */
+internal class QuietEnd(stored: Long, private val save: (Long) -> Unit) {
+    private val state = MutableStateFlow(stored)
+    val until: StateFlow<Long> = state.asStateFlow()
+
+    @Synchronized
+    fun set(value: Long) {
+        save(value)
+        state.value = value
+    }
+
+    /** Ist es einmal abgelaufen, ist das Ende weg. Sonst schaltete eine zurückgestellte Uhr es noch einmal ein. */
+    @Synchronized
+    fun isQuiet(now: Long): Boolean {
+        if (isQuiet(state.value, now)) return true
+        if (state.value != 0L) set(0)
+        return false
+    }
+}
 
 /** Einstellungen ohne vertraulichen Inhalt. */
 class Settings(context: Context, name: String = "main") {
@@ -54,6 +82,28 @@ class Settings(context: Context, name: String = "main") {
         preferences.edit { putBoolean("askMobileVideo", value) }
         mobileVideoState.value = value
     }
+
+    private val quiet = QuietEnd(preferences.getLong("quietUntil", 0)) { preferences.edit { putLong("quietUntil", it) } }
+    /** „Nicht stören“ bis zu diesem Zeitpunkt. 0 ist aus, [Long.MAX_VALUE] bis zum Ausschalten. Ob es noch gilt, sagt [isQuiet], danach steht hier 0. */
+    val quietUntil: StateFlow<Long> = quiet.until
+
+    fun setQuietUntil(value: Long) = quiet.set(value)
+
+    fun isQuiet(now: Long = System.currentTimeMillis()): Boolean = quiet.isQuiet(now)
+
+    private val ownStatusState = MutableStateFlow(stored("ownStatus", OwnStatus.AUTO))
+    /** Automatisch oder abwesend. Während „Nicht stören“ gilt es nicht, danach wieder. */
+    val ownStatus: StateFlow<OwnStatus> = ownStatusState.asStateFlow()
+
+    /** Beendet auch „Nicht stören“. Das kommt zuletzt, damit nie kurz die alte Auswahl gilt, siehe [followStatus]. */
+    fun setOwnStatus(value: OwnStatus) {
+        require(value != OwnStatus.QUIET) { "quiet has its own switch" }
+        store("ownStatus", ownStatusState, value)
+        quiet.set(0)
+    }
+
+    internal fun statusNow(now: Long = System.currentTimeMillis()) = statusNow(ownStatus.value, quietUntil.value, now)
+    internal suspend fun followStatus(tell: (StatusNow) -> Unit) = followStatus(ownStatus, quiet, System::currentTimeMillis, tell)
 
     private val themeState = MutableStateFlow(stored("theme", ThemeMode.AUTO))
     private val accentState = MutableStateFlow(stored("accent", Accent.COPPER))

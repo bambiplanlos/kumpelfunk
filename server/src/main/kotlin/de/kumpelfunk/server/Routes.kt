@@ -71,13 +71,14 @@ class Services(
     limits: Limits,
     val push: Push,
     names: NameHash,
+    val slips: Slips,
 ) {
-    val accounts = Accounts(db, clock, names)
+    val accounts = Accounts(db, clock, names, slips)
     val invites = Invites(db, clock)
     val auth = Auth(accounts, clock)
     val limiter = RateLimiter(clock)
     val blobs = Blobs(blobDir, db, clock, limits)
-    val delivery = Delivery(db, accounts, clock, limiter, limits, push)
+    val delivery = Delivery(db, accounts, clock, limiter, limits, push, slips)
 
     fun limit(key: String, perMinute: Int) {
         if (!limiter.allow(key, perMinute)) throw ApiException(HttpStatusCode.TooManyRequests)
@@ -117,8 +118,9 @@ fun Application.kumpelfunkModule(
     pushTimings: PushTimings = PushTimings(),
     names: NameHash = NameHash.load(blobDir.toAbsolutePath().parent),
     relay: Relay? = null,
+    slips: Slips = Slips(clock, limits),
 ): Push {
-    val services = Services(db, clock, blobDir, limits, Push(db, pushSender, pushTimings, this), names)
+    val services = Services(db, clock, blobDir, limits, Push(db, pushSender, pushTimings, this), names, slips)
     val accounts = services.accounts
 
     install(WebSockets) {
@@ -149,6 +151,12 @@ fun Application.kumpelfunkModule(
         while (true) {
             delay(1.minutes)
             services.limiter.purge()
+            services.slips.purge()
+            try {
+                accounts.forgetGoneSlips()
+            } catch (e: Exception) {
+                log.warn("Aufräumen der Zettel fehlgeschlagen: {}", e.javaClass.simpleName)
+            }
         }
     }
     install(StatusPages) {

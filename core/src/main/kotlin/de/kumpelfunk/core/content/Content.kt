@@ -32,13 +32,13 @@ sealed interface Content {
      * [picture] macht daraus das Profilbild des Absenders. Versionen ohne Profilbild übergehen so eine
      * Reaktion ohne Ziel still, einen eigenen Inhaltstyp würden sie als unlesbare Nachricht anzeigen.
      * Ebenso nennt [name] den Namen des Absenders, und [invite] beweist, dass er eine Einladung des Empfängers hatte.
-     * [call] gehört zu einem Anruf.
+     * [call] gehört zu einem Anruf, [status] zur Absprache über den Status.
      */
     @Serializable
     @SerialName("reaction")
     data class Reaction(
         val target: String, val emoji: String?, val picture: Picture? = null, val name: String? = null, val invite: String? = null,
-        val call: CallSignal? = null,
+        val call: CallSignal? = null, val status: StatusKey? = null,
     ) : Content {
         override val expiresAfter: Int? get() = null
     }
@@ -46,6 +46,14 @@ sealed interface Content {
     /** Ohne [jpeg] hat der Absender sein Bild entfernt. */
     @Serializable
     class Picture(val jpeg: Bytes? = null)
+
+    /**
+     * Mit diesem [key] versiegelt der Absender ab jetzt seine Statuszettel. Ohne ihn ist es eine Absage.
+     * [ask] bittet den Empfänger, seinen eigenen noch einmal zu schicken. Keine data class, damit der Schlüssel nie
+     * in einer Textausgabe landet.
+     */
+    @Serializable
+    class StatusKey(val key: Bytes? = null, val ask: Boolean = false)
 
     /** Stellt selbstlöschende Nachrichten für beide Seiten ein. null schaltet sie aus. */
     @Serializable
@@ -178,6 +186,9 @@ sealed interface Content {
     fun encode(): ByteArray = json.encodeToString(serializer(), this).toByteArray()
 
     companion object {
+        /** Womit gespeicherte Inhalte beginnen, die für [de.kumpelfunk.core.store.StoredMessage.isContact] zählen. */
+        val CONTACT_STARTS = listOf("text", "image", "voice", "video", "callNotice").map { "{\"t\":\"$it\"" }
+
         val REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 
         private val json = Json {

@@ -17,6 +17,14 @@ sealed interface Shape {
     class Line(val x1: Float, val y1: Float, val x2: Float, val y2: Float, val width: Float, val color: Long) : Shape
 }
 
+internal fun Shape.colors(): List<Long> = when (this) {
+    is Shape.Gradient -> listOf(from, to)
+    is Shape.Polygon -> listOf(color)
+    is Shape.Disc -> listOf(color)
+    is Shape.Ring -> listOf(color)
+    is Shape.Line -> listOf(color)
+}
+
 /** Leer, wenn [background] kein Motiv ist oder die Fläche keine Größe hat. [ink] färbt das Muster. */
 fun motif(background: ChatBackground, w: Float, h: Float, dark: Boolean, ink: Long): List<Shape> = if (w < 1 || h < 1) emptyList() else when (background) {
     ChatBackground.MINE -> mine(w, h, dark)

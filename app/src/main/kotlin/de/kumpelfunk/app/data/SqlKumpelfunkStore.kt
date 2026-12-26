@@ -3,6 +3,7 @@ package de.kumpelfunk.app.data
 import android.database.Cursor
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.Ciphertext
+import de.kumpelfunk.core.status.StatusKeys
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Delivery
 import de.kumpelfunk.core.store.Group
@@ -13,6 +14,7 @@ import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.OutboxItem
 import de.kumpelfunk.core.store.StoredMessage
 import java.io.File
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,14 +31,25 @@ import de.kumpelfunk.core.store.title
 /** [username] ist der Chat, bei Gruppen also deren Kennung. Angezeigt wird [title]. */
 data class ChatPreview(
     val username: String, val verified: Boolean, val last: StoredMessage?, val unread: Int, val title: String = username,
+    /** Siehe [mayShowStatus]. Bei Gruppen nie. */
+    val showsStatus: Boolean = false,
 ) {
     val isGroup get() = Group.idOf(username) != null
 }
 
 /** Alle Daten der App in einer mit SQLCipher verschlüsselten Datei. */
-class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCloseable {
+class SqlKumpelfunkStore(
+    file: File, key: ByteArray,
+    /** Dieselbe Uhr, nach der auch gelöscht wird. */
+    private val now: () -> Long = System::currentTimeMillis,
+) : KumpelfunkStore(), AutoCloseable {
     private val db: SQLiteDatabase
     private val changes = MutableStateFlow(0L)
+
+    /** Zählt abgeschlossene Änderungen an den Nachrichten, danach richtet sich die Suche. */
+    private val messageChanges = AtomicLong()
+    // Je Thread wie die Transaktion selbst, sonst zählte ein fremder Thread sie schon vor ihrem Abschluss.
+    private val wroteMessages = ThreadLocal<Boolean>()
 
     init {
         System.loadLibrary("sqlcipher")
@@ -66,7 +79,8 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         if (version < 7) for (sql in VERSION_7) db.execSQL(sql)
         if (version < 8) for (sql in VERSION_8) db.execSQL(sql)
         if (version < 9) for (sql in VERSION_9) db.execSQL(sql)
-        if (version < 9) db.execSQL("PRAGMA user_version = 9")
+        if (version < 10) for (sql in VERSION_10) db.execSQL(sql)
+        if (version < 10) db.execSQL("PRAGMA user_version = 10")
     }
 
     override fun <T> transaction(block: () -> T): T {
@@ -80,7 +94,14 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         return result
     }
 
-    private fun notifyChanged() { if (!db.inTransaction()) changes.update { it + 1 } }
+    private fun notifyChanged() {
+        if (db.inTransaction()) return
+        if (wroteMessages.get() == true) {
+            wroteMessages.remove()
+            messageChanges.incrementAndGet()
+        }
+        changes.update { it + 1 }
+    }
 
     private fun execute(sql: String, vararg args: Any?): Int {
         val count = db.compileStatement(sql).use { statement ->
@@ -95,6 +116,7 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
             }
             statement.executeUpdateDelete()
         }
+        if (count > 0 && WRITES_MESSAGES.containsMatchIn(sql)) wroteMessages.set(true)
         notifyChanged()
         return count
     }
@@ -141,6 +163,29 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         row.getString(11), row.getInt(12) == 1, row.getInt(13) == 1,
     )
 
+    // --- Status ---
+
+    override fun statusKeys(username: String): StatusKeys? =
+        query("SELECT $STATUS FROM status_keys WHERE username = ?", username, read = ::readStatus).singleOrNull()
+
+    override fun allStatusKeys(): List<StatusKeys> = query("SELECT $STATUS FROM status_keys ORDER BY username", read = ::readStatus)
+
+    override fun statusNames(): List<String> = query("SELECT username FROM status_keys ORDER BY username") { it.getString(0) }
+
+    override fun saveStatusKeys(keys: StatusKeys) {
+        execute(
+            "INSERT OR REPLACE INTO status_keys ($STATUS) VALUES (?, ?, ?, ?, ?, ?)",
+            keys.username, keys.own, keys.ownNumber, keys.theirs, keys.theirNumber, keys.dropAccount,
+        )
+    }
+
+    override fun deleteStatusKeys(username: String) {
+        execute("DELETE FROM status_keys WHERE username = ?", username)
+    }
+
+    private fun readStatus(row: Cursor) =
+        StatusKeys(row.getString(0), row.getBlob(1), row.getLong(2), row.getBlob(3), row.getLong(4), row.getString(5))
+
     // --- Nachrichten ---
 
     override fun saveMessage(message: StoredMessage) = transaction {
@@ -166,6 +211,12 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     override fun hasIncoming(from: String, id: String): Boolean =
         query("SELECT 1 FROM messages WHERE chat = ? AND outgoing = 0 AND id = ?", from, id) { true }.isNotEmpty()
+
+    override fun hasOutgoing(chat: String): Boolean =
+        query("SELECT 1 FROM messages WHERE chat = ? AND outgoing = 1 LIMIT 1", chat) { true }.isNotEmpty()
+
+    override fun hasContacted(chat: String): Boolean =
+        query("SELECT 1 FROM messages WHERE chat = ? AND outgoing = 1 AND ($IS_CONTACT) LIMIT 1", chat) { true }.isNotEmpty()
 
     override fun messages(chat: String): List<StoredMessage> =
         query("SELECT $MESSAGE FROM messages WHERE chat = ? AND target IS NULL ORDER BY seq", chat, read = ::readMessage)
@@ -208,11 +259,15 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         Unit
     }
 
+    override fun forEachMessage(visit: (chat: String, outgoing: Boolean, id: String) -> Unit) {
+        query("SELECT chat, outgoing, id FROM messages") { visit(it.getString(0), it.getInt(1) == 1, it.getString(2)) }
+    }
+
     override fun expired(now: Long): List<StoredMessage> =
         query("SELECT $MESSAGE FROM messages WHERE expires_at <= CAST(? AS INTEGER)", now.toString(), read = ::readMessage)
 
     override fun wipe() = transaction {
-        for (table in listOf("outbox", "messages", "contacts", "key_values", "chat_groups", "deliveries", "seen", "pictures", "group_peers")) execute("DELETE FROM $table")
+        for (table in listOf("outbox", "messages", "contacts", "key_values", "chat_groups", "deliveries", "seen", "pictures", "group_peers", "status_keys")) execute("DELETE FROM $table")
     }
 
     // --- Profilbilder ---
@@ -357,6 +412,8 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     private fun hidden(): Set<String> =
         (query("SELECT username FROM contacts WHERE hidden = 1") { it.getString(0) } + groups().filter { it.hidden }.map { it.chat }).toSet()
 
+    fun observeStatusSharing(): Flow<Boolean> = changes.map { statusSharing() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
     fun observeBackupCode(): Flow<String?> = changes.map { backupCode() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     fun observeGroup(id: String?): Flow<Group?> = changes.map { id?.let(::group) }.flowOn(Dispatchers.IO)
@@ -365,22 +422,36 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
     fun observeMembers(id: String?): Flow<List<Contact>> =
         changes.map { id?.let(::group)?.members.orEmpty().mapNotNull(::contact) }.flowOn(Dispatchers.IO)
 
-    /** Textnachrichten mit [text], neueste zuerst, ohne versteckte Chats. Sucht nur auf dem Handy und nimmt jedes Zeichen wörtlich. */
+    /** Textnachrichten mit [text], neueste zuerst, ohne Abgelaufenes und versteckte Chats. Sucht nur auf dem Handy und nimmt jedes Zeichen wörtlich. */
     fun search(text: String): List<StoredMessage> =
         if (text.isBlank()) emptyList()
-        else (hidden() + query("SELECT username FROM contacts WHERE request = 1") { it.getString(0) }).let { hidden -> query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL AND substr(chat, 1, 1) <> '?' ORDER BY seq DESC", read = ::readMessage)
+        else (hidden() + requestNames()).let { hidden -> query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL AND substr(chat, 1, 1) <> '?' AND $NOT_OVER ORDER BY seq DESC", now().toString(), read = ::readMessage)
             .filter { it.chat !in hidden && (it.content as? Content.Text)?.text?.contains(text.trim(), ignoreCase = true) == true }
             .take(SEARCH_LIMIT) }
 
-    /** Sucht nach jeder Änderung neu, damit Gelöschtes und Abgelaufenes nicht in den Treffern stehen bleibt. */
-    fun observeSearch(text: String): Flow<List<StoredMessage>> = changes.map { search(text) }.flowOn(Dispatchers.IO)
+    private fun requestNames(): Set<String> = query("SELECT username FROM contacts WHERE request = 1") { it.getString(0) }.toSet()
+
+    /**
+     * Sucht neu, wenn sich Nachrichten, versteckte Chats oder Anfragen geändert haben, damit Gelöschtes, Abgelaufenes
+     * und Verstecktes nicht in den Treffern stehen bleibt. Siehe [searchRuns].
+     */
+    fun observeSearch(text: String): Flow<List<StoredMessage>> =
+        searchRuns(changes, { Triple(messageChanges.get(), hidden(), requestNames()) }) { search(text) }.flowOn(Dispatchers.IO)
 
     /** Von einer offenen Anfrage ist nichts zu sehen. */
     fun observeMessages(chat: String): Flow<List<StoredMessage>> =
-        changes.map { if (contact(chat)?.request == true) emptyList() else messages(chat) }.flowOn(Dispatchers.IO)
+        changes.map { if (contact(chat)?.request == true) emptyList() else visibleMessages(chat, now()) }.flowOn(Dispatchers.IO)
 
     fun observeReactions(chat: String): Flow<List<StoredMessage>> =
-        changes.map { if (contact(chat)?.request == true) emptyList() else reactions(chat) }.flowOn(Dispatchers.IO)
+        changes.map { if (contact(chat)?.request == true) emptyList() else visibleReactions(chat, now()) }.flowOn(Dispatchers.IO)
+
+    /** Ob es diese Nachricht noch gibt und ihre Zeit nicht um ist. */
+    fun observePresent(message: StoredMessage): Flow<Boolean> = changes.map {
+        query(
+            "SELECT 1 FROM messages WHERE chat = ? AND outgoing = CAST(? AS INTEGER) AND id = ? AND $NOT_OVER",
+            message.chat, if (message.outgoing) "1" else "0", message.id, now().toString(),
+        ) { true }.isNotEmpty()
+    }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     fun observeContact(username: String): Flow<Contact?> = changes.map { contact(username) }.flowOn(Dispatchers.IO)
 
@@ -393,14 +464,17 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
         query("SELECT min(expires_at) FROM messages") { if (it.isNull(0)) null else it.getLong(0) }.single()
 
     private fun chats(hidden: Boolean): List<ChatPreview> {
+        // Das Handy kann über eine Frist geschlafen haben, dann ist noch nichts gelöscht.
+        val now = now().toString()
         val last = query(
-            "SELECT $MESSAGE FROM messages WHERE seq IN (SELECT max(seq) FROM messages WHERE target IS NULL GROUP BY chat)", read = ::readMessage,
+            "SELECT $MESSAGE FROM messages WHERE seq IN (SELECT max(seq) FROM messages WHERE target IS NULL AND $NOT_OVER GROUP BY chat)",
+            now, read = ::readMessage,
         ).associateBy { it.chat }
-        val unread = query("SELECT chat, count(*) FROM messages WHERE read = 0 AND target IS NULL GROUP BY chat") {
+        val unread = query("SELECT chat, count(*) FROM messages WHERE read = 0 AND target IS NULL AND $NOT_OVER GROUP BY chat", now) {
             it.getString(0) to it.getInt(1)
         }.toMap()
         val people = query("SELECT $CONTACT FROM contacts WHERE listed = 1 AND request = 0 ORDER BY username", read = ::readContact).filter { it.hidden == hidden }
-            .map { ChatPreview(it.username, it.verified, last[it.username], unread[it.username] ?: 0, it.title) }
+            .map { ChatPreview(it.username, it.verified, last[it.username], unread[it.username] ?: 0, it.title, mayShowStatus(it)) }
         val groups = groups().filter { it.hidden == hidden }.map { ChatPreview(it.chat, false, last[it.chat], unread[it.chat] ?: 0, it.name) }
         return (people + groups)
             .sortedByDescending { it.last?.timestamp ?: Long.MIN_VALUE }
@@ -408,12 +482,19 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
 
     private companion object {
         const val SEARCH_LIMIT = 100
+
+        /** Wie [StoredMessage.isOver], nur umgekehrt. Braucht die Uhrzeit als Wert. */
+        const val NOT_OVER = "(expires_at IS NULL OR expires_at > CAST(? AS INTEGER))"
+        val WRITES_MESSAGES = Regex("\\b(INTO|UPDATE|FROM) messages\\b")
         const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname, hidden, name, request, knows_name"
+        /** Liest nur den Anfang, denn ein Video bringt sein Vorschaubild mit. */
+        val IS_CONTACT = Content.CONTACT_STARTS.joinToString(" OR ") { "substr(content, 1, ${it.length}) = CAST('$it' AS BLOB)" }
         const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at, sender"
         const val GROUP = "id, name, members, admin, revision, timer, status, muted, hidden, key_marks"
         const val PEER = "group_id, member, report, told, told_at, dismissed"
         val MARKS = MapSerializer(String.serializer(), String.serializer())
         const val DELIVERY = "envelope_id, chat, message_id, member, state"
+        const val STATUS = "username, own, own_number, theirs, their_number, drop_account"
         val VERSION_1 = listOf(
             "CREATE TABLE IF NOT EXISTS key_values (kind TEXT, name TEXT, value BLOB NOT NULL, PRIMARY KEY (kind, name))",
             """CREATE TABLE IF NOT EXISTS contacts (username TEXT PRIMARY KEY, account_id TEXT, identity_key BLOB,
@@ -460,6 +541,11 @@ class SqlKumpelfunkStore(file: File, key: ByteArray) : KumpelfunkStore(), AutoCl
             "ALTER TABLE chat_groups ADD COLUMN key_marks TEXT NOT NULL DEFAULT ''",
             """CREATE TABLE group_peers (group_id TEXT NOT NULL, member TEXT NOT NULL, report TEXT, told TEXT,
                 told_at INTEGER NOT NULL, dismissed TEXT, PRIMARY KEY (group_id, member))""",
+        )
+
+        val VERSION_10 = listOf(
+            """CREATE TABLE status_keys (username TEXT PRIMARY KEY, own BLOB, own_number INTEGER NOT NULL, theirs BLOB,
+                their_number INTEGER NOT NULL, drop_account TEXT)""",
         )
 
         /** Nur bei Reaktionen gesetzt. Solche Zeilen sind keine eigenen Nachrichten. */

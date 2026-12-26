@@ -28,7 +28,16 @@ sealed interface Registration {
 }
 
 /** [names] bildet Namen gelöschter Konten auf Prüfwerte ab, die ohne den Schlüssel des Servers niemand zuordnen kann. */
-class Accounts(private val db: Database, private val clock: Clock, private val names: NameHash) {
+class Accounts(
+    private val db: Database,
+    private val clock: Clock,
+    private val names: NameHash,
+    /**
+     * null in den Befehlen des Betreibers: Sie laufen neben dem Server und kommen an seine Zettel nicht heran.
+     * Deshalb prüft er selbst gegen die Datenbank, vor dem Zustellen und mit [forgetGoneSlips].
+     */
+    private val slips: Slips? = null,
+) {
 
     /** [days] null: läuft nie ab. */
     fun createInvite(uses: Int = 1, days: Int? = 7): String {
@@ -76,6 +85,7 @@ class Accounts(private val db: Database, private val clock: Clock, private val n
     fun restore(accountId: String, request: RestoreRequest): String? = db.tx {
         if (query("SELECT 1 FROM accounts WHERE account_id = ?", accountId) { true }.isEmpty()) return@tx null
         update("PRAGMA defer_foreign_keys = ON")
+        slips?.forget(accountId)
         expireEnvelopes("to_account = ?", accountId, clock.millis())
         update("DELETE FROM one_time_keys WHERE account_id = ?", accountId)
         update("DELETE FROM push_tokens WHERE account_id = ?", accountId)
@@ -175,6 +185,7 @@ class Accounts(private val db: Database, private val clock: Clock, private val n
     fun free(username: String): Boolean = db.tx { update("DELETE FROM retired_names WHERE hash = ?", names.of(username)) } > 0
 
     private fun Database.Tx.remove(accountId: String) {
+        slips?.forget(accountId)
         expireEnvelopes("to_account = ?", accountId, clock.millis())
         update("DELETE FROM blocks WHERE blocked_account = ?", accountId)
         update("DELETE FROM accounts WHERE account_id = ?", accountId)
@@ -183,11 +194,24 @@ class Accounts(private val db: Database, private val clock: Clock, private val n
     private fun Database.Tx.accountId(username: String): String? =
         query("SELECT account_id FROM accounts WHERE username = ?", username) { it.getString(1) }.singleOrNull()
 
+    /** Räumt weg, was zu Konten gehört, die es nicht mehr gibt, etwa weil der Betreiber sie gelöscht hat. */
+    fun forgetGoneSlips() {
+        val slips = slips ?: return
+        // Erst die Zettel lesen, dann die Datenbank fragen: In der anderen Reihenfolge gälte ein eben erst
+        // angelegtes Konto als verschwunden. Kontonummern kommen nie wieder, was fehlt, bleibt also weg.
+        val held = slips.accounts()
+        val gone = db.tx {
+            held.filter { query("SELECT 1 FROM accounts WHERE account_id = ?", it) { true }.isEmpty() }
+        }
+        gone.forEach(slips::forget)
+    }
+
     /** false, wenn es den Benutzer nicht gibt. Wartende Nachrichten verschwinden, ohne dass er es erfährt. */
     fun block(accountId: String, username: String): Boolean = db.tx {
         val blocked = accountId(username) ?: return@tx false
         update("INSERT OR IGNORE INTO blocks (account_id, blocked_account) VALUES (?, ?)", accountId, blocked)
         update("DELETE FROM envelopes WHERE to_account = ? AND from_account = ?", accountId, blocked)
+        slips?.dropBetween(accountId, blocked)
         true
     }
 

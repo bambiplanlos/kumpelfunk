@@ -9,8 +9,32 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-/** [photo] und [dim] (Prozent) gelten nur für [ChatBackground.PHOTO]. */
-data class Wallpaper(val background: ChatBackground, val photo: String? = null, val dim: Int = 0)
+/**
+ * [photo] und [dim] (Prozent) gelten nur für [ChatBackground.PHOTO].
+ * [clear]: Wie durchsichtig die Sprechblasen davor sein sollen, in Prozent, höchstens [Wallpapers.MAX_CLEAR]. null, solange niemand am Regler war:
+ * Dann gilt der Standard, der je nach Farben und Motiv kleiner sein kann als [Wallpapers.DEFAULT_CLEAR].
+ */
+data class Wallpaper(
+    val background: ChatBackground, val photo: String? = null, val dim: Int = 0, val clear: Int? = null,
+)
+
+/**
+ * Das Verzeichnis: je Chat eine Zeile, die Felder mit Tabulator getrennt. [Wallpaper.clear] steht als fünftes nur da, wenn
+ * jemand am Regler war. Versionen bis 1.17.1 kennen genau vier und verwerfen Zeilen mit mehr.
+ */
+internal fun wallpapersToText(all: Map<String, Wallpaper>): String = all.entries.joinToString("\n") { (name, it) ->
+    listOfNotNull(name, it.background.name, it.photo.orEmpty(), it.dim, it.clear).joinToString("\t")
+}
+
+internal fun wallpapersFromText(text: String): Map<String, Wallpaper> = text.lines().mapNotNull { line ->
+    val parts = line.split("\t")
+    if (parts.size < 4) return@mapNotNull null
+    val background = ChatBackground.entries.firstOrNull { it.name == parts[1] } ?: return@mapNotNull null
+    parts[0] to Wallpaper(
+        background, parts[2].ifEmpty { null }, parts[3].toIntOrNull()?.coerceIn(0, Wallpapers.MAX_DIM) ?: 0,
+        parts.getOrNull(4)?.toIntOrNull()?.coerceIn(0, Wallpapers.MAX_CLEAR),
+    )
+}.toMap()
 
 /**
  * Hintergründe der Chats und der App, nur auf diesem Handy. Auch die Zuordnung ist verschlüsselt, denn sie enthält Kontaktnamen.
@@ -38,8 +62,7 @@ class Wallpapers(private val files: ImageFiles, private val initial: () -> ChatB
         val key = chat ?: ALL
         val before = state.value
         val after = if (saved == null) before - key else before + (key to saved)
-        val text = after.entries.joinToString("\n") { (name, it) -> listOf(name, it.background.name, it.photo.orEmpty(), it.dim).joinToString("\t") }
-        files.write(INDEX, text.encodeToByteArray())
+        files.write(INDEX, wallpapersToText(after).encodeToByteArray())
         state.value = after
         val used = after.values.mapNotNull { it.photo }
         for (old in before.values.mapNotNull { it.photo }) if (old !in used) files.delete(old)
@@ -57,15 +80,7 @@ class Wallpapers(private val files: ImageFiles, private val initial: () -> ChatB
         state.value = load()
     }
 
-    private fun load(): Map<String, Wallpaper> {
-        val text = files.read(INDEX)?.decodeToString() ?: return emptyMap()
-        return text.lines().mapNotNull { line ->
-            val parts = line.split("\t")
-            if (parts.size != 4) return@mapNotNull null
-            val background = ChatBackground.entries.firstOrNull { it.name == parts[1] } ?: return@mapNotNull null
-            parts[0] to Wallpaper(background, parts[2].ifEmpty { null }, parts[3].toIntOrNull()?.coerceIn(0, MAX_DIM) ?: 0)
-        }.toMap()
-    }
+    private fun load(): Map<String, Wallpaper> = files.read(INDEX)?.let { wallpapersFromText(it.decodeToString()) }.orEmpty()
 
     /** Die zuletzt gezeigten Bilder bleiben im Speicher, damit App und Chat ohne Aufblitzen wechseln. */
     fun cached(photo: String): Bitmap? = shown.get(photo)
@@ -86,6 +101,8 @@ class Wallpapers(private val files: ImageFiles, private val initial: () -> ChatB
         /** Kann kein Benutzername und keine Gruppe sein. */
         const val APP = "*"
         const val MAX_DIM = 80
+        const val DEFAULT_CLEAR = 25
+        const val MAX_CLEAR = 90
         const val MAX_SIDE = 2048
         private const val INDEX = "index"
         private val PHOTO = Regex("photo-[0-9a-f-]{36}")

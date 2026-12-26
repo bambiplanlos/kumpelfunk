@@ -108,7 +108,7 @@ val AVATAR_COLORS = listOf(
 fun avatarColor(name: String): Color = AVATAR_COLORS[Math.floorMod(name.hashCode(), AVATAR_COLORS.size)]
 
 /** Wie der Kreis mit dem Buchstaben, im Dunkeln aufgehellt, damit der Name lesbar bleibt. */
-fun senderColor(name: String, dark: Boolean): Color = avatarColor(name).let { if (dark) lerp(it, Color.White, .55f) else it }
+fun senderColor(contact: Color, dark: Boolean): Color = if (dark) lerp(contact, Color.White, .55f) else contact
 
 @Composable
 fun KumpelfunkTheme(settings: Settings? = null, content: @Composable () -> Unit) {

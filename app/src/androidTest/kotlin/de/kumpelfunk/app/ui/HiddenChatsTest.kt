@@ -5,6 +5,7 @@ import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -20,7 +21,6 @@ import kotlin.test.assertTrue
 import androidx.compose.runtime.CompositionLocalProvider
 import de.kumpelfunk.core.crypto.ContactCode
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -28,7 +28,7 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class HiddenChatsTest {
     @get:Rule
-    val compose = createComposeRule(StandardTestDispatcher())
+    val compose = createComposeRule(testContext())
     private val screen = TestScreen(compose)
     private val api = FakeServerApi()
     private val container = testContainer(api)
@@ -54,7 +54,12 @@ class HiddenChatsTest {
     }
 
     private fun back() = compose.onNodeWithContentDescription("Zurück").performClick()
-    private fun list() = compose.await(APP_NAME)
+
+    /** Zurück in der Chatliste. carla bleibt immer stehen: Erst mit ihr ist die Liste gelesen, vorher fehlte jeder. */
+    private fun list() {
+        compose.await(APP_NAME)
+        compose.await("carla")
+    }
 
     private fun search(text: String) {
         compose.onNodeWithContentDescription("Suchen").performClick()
@@ -74,9 +79,10 @@ class HiddenChatsTest {
         compose.onNodeWithText("bob").performClick()
         compose.await("Treffen am Hafen")
         compose.onNodeWithText("bob").performClick()
-        compose.await("Chat verstecken")
+        compose.awaitEnabled("Chat verstecken")
         compose.onNodeWithText("Chat verstecken").press()
         compose.await("Geheimcode festlegen")
+        compose.await(STATUS_NOTE)
         compose.onNodeWithTag("code").performTextInput("Apfel77")
         compose.onNodeWithTag("confirm").assertIsNotEnabled()
         compose.onNodeWithTag("codeAgain").performTextInput("apfel78")
@@ -88,7 +94,6 @@ class HiddenChatsTest {
         list()
         gone("bob")
         assertTrue(store.isHidden("bob"))
-        assertEquals(1, compose.count("carla"))
         compose.onNodeWithTag("tab/contacts").performClick()
         compose.await("carla")
         assertEquals(0, compose.count("bob"))
@@ -109,6 +114,7 @@ class HiddenChatsTest {
         compose.await("Treffen am Hafen")
         back()
         compose.await("Versteckte Chats")
+        compose.await("bob")
         compose.onNodeWithText("bob").performClick()
         compose.await("Treffen am Hafen")
         container.door.onLeave()
@@ -117,10 +123,11 @@ class HiddenChatsTest {
         assertEquals(0, compose.count("bob"))
 
         unlock()
+        compose.await("bob")
         compose.onNodeWithText("bob").performClick()
         compose.await("Treffen am Hafen")
         compose.onNodeWithText("bob").performClick()
-        compose.await("Chat nicht mehr verstecken")
+        compose.awaitEnabled("Chat nicht mehr verstecken")
         compose.onNodeWithText("Chat nicht mehr verstecken").press()
         compose.await("Chat verstecken")
         back()
@@ -136,11 +143,12 @@ class HiddenChatsTest {
         start()
         store.saveHiddenCode("apfel77")
         compose.onNodeWithText("Wandern").performClick()
-        compose.waitUntil(WAIT) { compose.count(APP_NAME) == 0 }
+        compose.waitUntil(WAIT) { compose.count(APP_NAME) == 0 && compose.count("Wandern") == 1 }
         compose.onNodeWithText("Wandern").performClick()
-        compose.await("Chat verstecken")
+        compose.awaitEnabled("Chat verstecken")
         compose.onNodeWithText("Chat verstecken").press()
         compose.await("Chat verstecken?")
+        assertTrue(compose.texts().none { "Status" in it })
         compose.onNodeWithTag("confirm").press()
         list()
         gone("Wandern")
@@ -170,8 +178,9 @@ class HiddenChatsTest {
         assertEquals(0, compose.count("Treffen am Hafen"))
         // Aus der gemeinsamen Gruppe heraus.
         compose.onNodeWithText("Wandern").performClick()
-        compose.waitUntil(WAIT) { compose.count(APP_NAME) == 0 }
+        compose.waitUntil(WAIT) { compose.count(APP_NAME) == 0 && compose.count("Wandern") == 1 }
         compose.onNodeWithText("Wandern").performClick()
+        compose.waitUntil(WAIT) { compose.onAllNodesWithTag("member/bob").fetchSemanticsNodes().size == 1 }
         compose.onNodeWithTag("member/bob").press()
         compose.onNodeWithText("Nachricht schreiben").press()
         list()
@@ -219,3 +228,6 @@ class HiddenChatsTest {
         assertEquals(0, compose.count("bob") + compose.count("Wandern"))
     }
 }
+
+private const val STATUS_NOTE =
+    "Teilst du deinen Status, bekommt dein Gegenüber keinen neuen mehr. Der letzte verschwindet spätestens nach 24 Stunden. Unser Server kann erkennen, dass es keinen mehr bekommt."

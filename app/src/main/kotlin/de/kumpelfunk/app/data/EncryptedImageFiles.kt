@@ -14,6 +14,7 @@ class EncryptedImageFiles(private val dir: File, private val key: ByteArray) : I
     override fun exists(name: String) = File(dir, name).exists()
     override fun delete(name: String) { File(dir, name).delete() }
     override fun clear() { dir.deleteRecursively() }
+    override fun names(): Set<String> = dir.list()?.toSet().orEmpty()
 
     override fun read(name: String): ByteArray? {
         val file = File(dir, name)

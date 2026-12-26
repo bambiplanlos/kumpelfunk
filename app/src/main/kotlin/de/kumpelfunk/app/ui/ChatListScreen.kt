@@ -12,6 +12,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -20,11 +21,14 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,8 +55,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -68,16 +72,20 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.ChatPreview
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.status.SeenStatus
 import de.kumpelfunk.core.store.Contact
 import androidx.compose.foundation.lazy.LazyListScope
 import de.kumpelfunk.core.store.StoredMessage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withContext
 
 enum class ChatFilter { ALL, UNREAD, GROUPS, VERIFIED }
@@ -89,11 +97,17 @@ fun ChatListScreen(
     onShowCode: () -> Unit, onScan: () -> Unit, onInvite: () -> Unit,
     onOpen: (String) -> Unit,
 ) {
-    val chats by remember { container.store.observeChats() }.collectAsStateWithLifecycle(null)
-    val waiting by remember { container.store.observeRequests() }.collectAsStateWithLifecycle(null)
+    val chats by remember { container.store.observeChats() }.collectWhileVisible()
+    val statuses by container.client.statuses.collectAsStateWithLifecycle()
+    val waiting by remember { container.store.observeRequests() }.collectWhileVisible()
+    // Außerhalb der Liste, denn die verschwindet, solange die App nicht zu sehen ist. Stelle und Offenes bleiben so.
+    val scroll = rememberLazyListState()
+    val rows = rememberSaveableStateHolder()
     var filter by rememberSaveable { mutableStateOf(ChatFilter.ALL) }
     // Bewusst nicht gesichert: Der Suchtext kann vertraulich sein.
     var search by remember { mutableStateOf<String?>(null) }
+    // Ebenso für die Treffer, jede neue Suche fängt oben an.
+    val hitScroll = remember(search != null) { LazyListState() }
     BackHandler(search != null) { search = null }
     MainScaffold(
         topBar = {
@@ -142,7 +156,7 @@ fun ChatListScreen(
                     delay(400)
                     if (withContext(Dispatchers.IO) { container.store.isHiddenCode(text) }) onHidden()
                 }
-                SearchResults(container, list, text, onOpen)
+                SearchResults(container, list, text, hitScroll, onOpen)
                 return@Column
             }
             val groups = list.any { it.isGroup }
@@ -156,23 +170,28 @@ fun ChatListScreen(
                 }
             }
             // Unten Platz, damit „Neuer Chat“ den letzten Eintrag nicht verdeckt.
-            LazyColumn(Modifier.testTag("chatList"), contentPadding = PaddingValues(bottom = 88.dp)) {
-                // Rollt mit, sonst bleibt bei großer Schrift unter den Hinweisen kein Platz für die Chats.
-                item("top") {
-                    // Nie ganz leer: Sonst merkt sich die Liste den Eintrag darunter, und neue Hinweise landen über dem Bildrand.
-                    Column(Modifier.heightIn(min = 1.dp)) {
-                        PushBlockedCard(container)
-                        BackupReminderCard(container, onBackup)
-                        // Im selben Eintrag wie die Hinweise. Als eigener bliebe er stehen und schöbe neue Hinweise oben aus dem Bild.
-                        if (list.isEmpty() && requests.isEmpty()) StartPicture(onShowCode, onScan, onInvite)
-                        if (list.isNotEmpty()) FilterRow(filter, list.count { it.unread > 0 }, groups) { filter = it }
-                        if (list.isNotEmpty() && visible.isEmpty()) {
-                            Hint(stringResource(if (filter == ChatFilter.UNREAD) R.string.filter_unread_empty else R.string.filter_verified_empty))
+            rows.SaveableStateProvider("chats") {
+                LazyColumn(
+                    Modifier.testTag("chatList"), state = scroll, contentPadding = PaddingValues(bottom = 88.dp),
+                ) {
+                    // Rollt mit, sonst bleibt bei großer Schrift unter den Hinweisen kein Platz für die Chats.
+                    item("top") {
+                        // Nie ganz leer: Sonst merkt sich die Liste den Eintrag darunter, und neue Hinweise landen über dem Bildrand.
+                        Column(Modifier.heightIn(min = 1.dp)) {
+                            QuietCard(container)
+                            PushBlockedCard(container)
+                            BackupReminderCard(container, onBackup)
+                            // Im selben Eintrag wie die Hinweise. Als eigener bliebe er stehen und schöbe neue Hinweise oben aus dem Bild.
+                            if (list.isEmpty() && requests.isEmpty()) StartPicture(onShowCode, onScan, onInvite)
+                            if (list.isNotEmpty()) FilterRow(filter, list.count { it.unread > 0 }, groups) { filter = it }
+                            if (list.isNotEmpty() && visible.isEmpty()) {
+                                Hint(stringResource(if (filter == ChatFilter.UNREAD) R.string.filter_unread_empty else R.string.filter_verified_empty))
+                            }
                         }
                     }
+                    requestCards(container, requests)
+                    items(visible, key = { it.username }) { ChatRow(it, statusFor(it, statuses)) { onOpen(it.username) } }
                 }
-                requestCards(container, requests)
-                items(visible, key = { it.username }) { ChatRow(it) { onOpen(it.username) } }
             }
         }
     }
@@ -228,16 +247,29 @@ private fun SearchBar(text: String, onChange: (String) -> Unit, onClose: () -> U
 }
 
 @Composable
-private fun SearchResults(container: AppContainer, chats: List<ChatPreview>, text: String, onOpen: (String) -> Unit) {
+private fun SearchResults(
+    container: AppContainer, chats: List<ChatPreview>, text: String, scroll: LazyListState, onOpen: (String) -> Unit,
+) {
     val wanted = text.trim()
     if (wanted.isEmpty()) return
     val names = chats.filter { it.title.contains(wanted, ignoreCase = true) || !it.isGroup && it.username.contains(wanted, ignoreCase = true) }
-    val hits by produceState<List<StoredMessage>?>(null, wanted) {
-        delay(200)
-        container.store.observeSearch(wanted).collect { value = it }
-    }
+    // Ohne Schlüssel, damit beim Weitertippen die Treffer stehen bleiben.
+    val found = remember { mutableStateOf<List<StoredMessage>?>(null) }
+    // Kein „by“: Sonst läse die Liste den Stand erst beim Messen. Beim Verlassen ist er leer, sie mäße nur die Namen und spränge nach oben.
+    val hits = remember(wanted) {
+        flow {
+            delay(200)
+            emitAll(container.store.observeSearch(wanted))
+        }
+    }.collectWhileVisible(found).value
+    // Nach der Rückkehr zur App: Die Namen sind vor den Nachrichten da, und auf der kürzeren Liste ginge die Stelle verloren.
+    // Beim Verlassen gemerkt, denn die Seite wird danach nicht immer neu aufgebaut.
+    fun scrolled() = scroll.firstVisibleItemIndex > 0 || scroll.firstVisibleItemScrollOffset > 0
+    var returning by remember { mutableStateOf(scrolled()) }
+    LifecycleStartEffect(scroll) { onStopOrDispose { returning = scrolled() } }
+    if (returning && hits == null) return
     if (names.isEmpty() && hits?.isEmpty() == true) Hint(stringResource(R.string.search_empty))
-    LazyColumn {
+    LazyColumn(Modifier.testTag("hits"), state = scroll) {
         items(names, key = { "chat/${it.username}" }) { ChatRow(it) { onOpen(it.username) } }
         if (!hits.isNullOrEmpty()) item {
             Text(
@@ -248,6 +280,25 @@ private fun SearchResults(container: AppContainer, chats: List<ChatPreview>, tex
         items(hits.orEmpty(), key = { "message/${it.chat}/${it.outgoing}/${it.id}" }) { hit ->
             val chat = chats.firstOrNull { it.username == hit.chat } ?: ChatPreview(hit.chat, false, hit, 0)
             ChatRow(chat.copy(last = hit, unread = 0)) { onOpen(hit.chat) }
+        }
+    }
+}
+
+/** Zeigt, dass „Nicht stören“ an ist, und verschwindet zur gewählten Zeit von selbst. */
+@Composable
+private fun QuietCard(container: AppContainer) {
+    val until by container.settings.quietUntil.collectAsStateWithLifecycle()
+    if (!quietNow(container)) return
+    Card(Modifier.fillMaxWidth().padding(12.dp)) {
+        Column(Modifier.padding(16.dp), Arrangement.spacedBy(8.dp)) {
+            Text(stringResource(R.string.quiet_title), style = MaterialTheme.typography.titleMedium)
+            Text(
+                if (until == Long.MAX_VALUE) stringResource(R.string.quiet_forever)
+                else stringResource(R.string.quiet_until, clockText(LocalContext.current, until)),
+            )
+            TextButton({ container.settings.setQuietUntil(0) }, Modifier.align(Alignment.End)) {
+                Text(stringResource(R.string.quiet_off))
+            }
         }
     }
 }
@@ -294,9 +345,14 @@ fun ListRow(color: Color, onClick: () -> Unit, content: @Composable RowScope.() 
     if (style == AppStyle.SEAM) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
 }
 
+/** [status] nur in der Chatliste, nie bei Gruppen und Verstecktem. */
 @Composable
-fun ChatRow(chat: ChatPreview, onClick: () -> Unit) = ListRow(chatColor(chat.username, chat.title), onClick) {
-    if (chat.isGroup) Avatar(chat.title, user = null, verified = chat.verified) else Avatar(chat.username, verified = chat.verified)
+fun ChatRow(chat: ChatPreview, status: SeenStatus? = null, onClick: () -> Unit) = ListRow(chatColor(chat.username, chat.title), onClick) {
+    Box {
+        if (chat.isGroup) Avatar(chat.title, user = null, verified = chat.verified) else Avatar(chat.username, verified = chat.verified)
+        // Oben, denn unten sitzt der Haken für „geprüft“.
+        if (status != null) StatusDot(status, Modifier.align(Alignment.TopEnd).offset(3.dp, (-3).dp))
+    }
     Column(Modifier.weight(1f)) {
         Text(chat.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(

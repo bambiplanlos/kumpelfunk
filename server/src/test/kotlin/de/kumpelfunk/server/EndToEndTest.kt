@@ -9,6 +9,7 @@ import de.kumpelfunk.core.call.EndReason
 import de.kumpelfunk.core.call.IncomingSignal
 import de.kumpelfunk.core.backup.BackupUnreadableException
 import de.kumpelfunk.core.backup.Backups
+import de.kumpelfunk.core.client.AttachmentLoads
 import de.kumpelfunk.core.client.AttachmentUnavailableException
 import de.kumpelfunk.core.client.ConnectionState
 import de.kumpelfunk.core.client.ContactException
@@ -44,9 +45,13 @@ import de.kumpelfunk.core.wire.SignedKey
 import de.kumpelfunk.core.wire.SignedKeysUpload
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import java.io.IOException
 import java.time.Duration
 import java.util.Base64
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.io.path.isRegularFile
 import kotlin.io.path.readBytes
 import kotlin.io.path.walk
@@ -60,14 +65,19 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Test
@@ -449,12 +459,204 @@ class EndToEndTest {
         anna.client.addContact("bob")
         anna.api.duringUpload = { anna.client.deleteChat("bob") }
         anna.client.sendImage("bob", byteArrayOf(5), 1, 1)
-        eventually("hochgeladen") { blobs(this) == 1 }
+        eventually("gelöscht") { anna.sent("bob").isEmpty() }
         // Danach kommt noch eine Nachricht durch, also ist das Hochladen ganz abgeschlossen.
         anna.api.duringUpload = {}
         anna.client.sendText("bob", "danach")
         eventually("gesendet") { anna.sent("bob").any { it.content is Content.Text && it.state == MessageState.SENT } }
         assertEquals(1, anna.sent("bob").size)
+    }
+
+    /** Verschickt ein Bild an [to] und greift beim Hochladen einmal mit [then] ein. Kehrt zurück, wenn alles davon erledigt ist. */
+    private suspend fun ServerTest.whileUploading(anna: Device, to: String, then: () -> Unit) {
+        anna.api.duringUpload = { anna.api.duringUpload = {}; then() }
+        val uploads = anna.api.uploads
+        anna.client.sendImage(to, byteArrayOf(5), 1, 1)
+        eventually("hochgeladen") { anna.api.uploads == uploads + 1 }
+        // Kommt danach noch etwas durch, ist das Hochladen ganz abgeschlossen.
+        val id = anna.client.sendText("uwe", "danach")
+        eventually("gesendet") { anna.store.outgoing(id)?.state in setOf(MessageState.SENT, MessageState.DELIVERED) }
+    }
+
+    @Test
+    fun beimHochladenGeloeschtesVerschwindetVomServer() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob", "uwe")
+        val group = anna.client.createGroup("Runde", listOf("bob", "uwe"))
+        eventually("Gruppe") { bob.group(group) != null && anna.store.outbox().isEmpty() }
+        bob.stop()
+        val ways = mapOf<String, Pair<String, () -> Unit>>(
+            "Chat gelöscht" to ("bob" to { anna.client.deleteChat("bob") }),
+            "gleich nach dem Hochladen gelöscht" to ("bob" to { anna.afterTransaction = { anna.client.deleteChat("bob") } }),
+            "Gruppenchat gelöscht" to (group to { anna.client.deleteChat(group) }),
+            "in der Gruppe abgelaufen" to (group to { anna.store.deleteMessage(anna.store.messages(group).last()) }),
+            "Geheimcode vergessen" to ("bob" to { anna.client.setHidden("bob", true); anna.client.deleteHidden() }),
+        )
+        for ((name, way) in ways) {
+            whileUploading(anna, way.first, way.second)
+            assertEquals(0, blobs(this), name)
+            assertTrue(anna.store.messages(way.first).none { it.content is Content.Image }, name)
+            assertEquals(ConnectionState.ONLINE, anna.client.connection.value, name)
+        }
+    }
+
+    /** An Bob geht das Bild nicht mehr, Uwe braucht die Datei aber noch. */
+    @Test
+    fun nochGebrauchteDateiBleibtAufDemServer() = e2e { scope ->
+        val (anna, bob, uwe) = people(scope, "anna", "bob", "uwe")
+        val group = anna.client.createGroup("Runde", listOf("bob", "uwe"))
+        eventually("Gruppe") { bob.group(group) != null && uwe.group(group) != null && anna.store.outbox().isEmpty() }
+        whileUploading(anna, group) { anna.store.removeOutbox(anna.store.outbox().first { it.chat == "bob" }.messageId) }
+        fun photo() = uwe.store.messages(group).firstOrNull { it.content is Content.Image }
+        eventually("Uwe hat es") { photo() != null }
+        assertContentEquals(byteArrayOf(5), uwe.client.loadAttachment(photo()!!))
+        assertEquals(1, blobs(this))
+        assertEquals(1, anna.api.uploads)
+        // Bis alle es haben, hilft auch dem Absender das Löschen nichts mehr: Verschickt ist verschickt.
+        anna.client.deleteChat(group)
+        assertEquals(1, blobs(this))
+    }
+
+    @Test
+    fun fehlerBeimLoeschenHaeltNichtsAuf() = e2e { scope ->
+        val (anna) = people(scope, "anna", "bob", "uwe")
+        eventually("Ruhe") { anna.store.outbox().isEmpty() }
+        val logins = anna.api.logins
+        for (error in listOf(IOException("weg"), ApiRejected(500, ""), ApiRejected(404, ""), IllegalStateException("kaputt"))) {
+            var tried = 0
+            anna.api.onDeleteBlob = { tried++; throw error }
+            whileUploading(anna, "bob") { anna.client.deleteChat("bob") }
+            assertEquals(1, tried, "$error")
+            assertEquals(ConnectionState.ONLINE, anna.client.connection.value, "$error")
+        }
+        assertEquals(logins, anna.api.logins, "die Verbindung blieb bestehen")
+    }
+
+    private val orphan = "ab".repeat(32)
+
+    @Test
+    fun verwaisteDateiVerschwindet() = e2e { _ ->
+        val anna = device("anna")
+        device("bob")
+        anna.client.addContact("bob")
+        anna.client.sendImage("bob", byteArrayOf(5), 1, 1)
+        val used = anna.images.names().single()
+        // Auch halb Geschriebenes nach einem Absturz.
+        for (name in listOf(orphan, "$orphan.part", "$used.part")) anna.images.write(name, byteArrayOf(1))
+        anna.client.deleteOrphanedFiles()
+        assertEquals(setOf(used), anna.images.names())
+    }
+
+    @Test
+    fun gebrauchteUndEntstehendeDateienBleiben() = e2e { scope ->
+        val (anna, bob, uwe) = people(scope, "anna", "bob", "uwe")
+        val group = anna.client.createGroup("Runde", listOf("bob", "uwe"))
+        eventually("Gruppe") { bob.group(group) != null && uwe.group(group) != null }
+        fun tidy() = bob.client.deleteOrphanedFiles()
+        // Jede Datei wird genau dann geprüft, wenn sie geschrieben ist, zu eigenen gibt es da noch keine Nachricht.
+        bob.images.afterWrite = ::tidy
+        anna.client.sendImage("bob", byteArrayOf(1), 1, 1)
+        uwe.client.sendImage(group, byteArrayOf(2), 1, 1)
+        eventually("empfangen") { bob.images.names().size == 2 }
+        bob.client.sendVoice("anna", byteArrayOf(3), 900)
+        bob.client.sendImage(group, byteArrayOf(4), 1, 1)
+        // Entsteht eine zwischen dem Auflisten und dem Lesen der Nachrichten, bleibt auch sie.
+        bob.images.beforeNames = { bob.images.beforeNames = {}; runBlocking { bob.client.sendImage("anna", byteArrayOf(6), 1, 1) } }
+        tidy()
+        assertEquals(5, bob.images.names().size)
+        // Versteckt, blockiert und nicht mehr in der Liste ist nicht gelöscht.
+        bob.client.setHidden(group, true)
+        bob.store.saveContact(bob.store.contact("anna")!!.copy(hidden = true, listed = false, blocked = true))
+        // Was nicht eindeutig zu einer Nachricht gehört, rührt niemand an.
+        val others = listOf("index", "photo-00000000-0000-0000-0000-000000000000", "index.part", "ab", orphan.uppercase(), "$orphan.tmp", "${orphan}0")
+        bob.images.afterWrite = {}
+        for (name in others) bob.images.write(name, byteArrayOf(1))
+        tidy()
+        assertEquals(5 + others.size, bob.images.names().size)
+        for (chat in listOf("anna", group)) for (message in bob.store.messages(chat)) {
+            if (message.content is Content.Attachment) assertTrue(bob.client.hasAttachment(message))
+        }
+    }
+
+    /** Fängt ein Laden erst beim Aufräumen an und nutzt dabei den Namen eines Rests, bleibt dessen halbe Datei liegen. */
+    @Test
+    fun nachDemLesenBegonnenesLadenBehaeltSeineHalbeDatei() = e2e { scope ->
+        val (anna, bob, uwe) = people(scope, "anna", "bob", "uwe")
+        val group = anna.client.createGroup("Runde", listOf("bob", "uwe"))
+        eventually("Gruppe") { bob.group(group) != null && uwe.group(group) != null }
+        anna.client.sendImage(group, byteArrayOf(1), 1, 1)
+        eventually("empfangen") { bob.images.names().size == 1 }
+        val name = bob.images.names().single()
+        val message = bob.store.messages(group).single { it.content is Content.Attachment }
+        // Wie nach einem Absturz beim Laden: Die Datei fehlt, nur die halbe liegt da.
+        bob.images.delete(name)
+        bob.images.write("$name.part", byteArrayOf(9))
+        val written = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        bob.images.afterWrite = { written.countDown(); release.await(10, TimeUnit.SECONDS) }
+        var loading: Thread? = null
+        bob.afterMessagesRead = {
+            loading = thread { runBlocking { bob.client.loadAttachment(message) } }
+            assertTrue(written.await(10, TimeUnit.SECONDS), "Laden begonnen")
+        }
+        bob.client.deleteOrphanedFiles()
+        assertTrue("$name.part" in bob.images.names(), "halbe Datei eines laufenden Ladens")
+        release.countDown()
+        loading!!.join()
+        assertContentEquals(byteArrayOf(1), bob.client.loadAttachment(message))
+    }
+
+    /** Lieber einen Rest liegen lassen als etwas löschen, das nur wegen eines Fehlers niemandem zu gehören scheint. */
+    @Test
+    fun imZweifelWirdKeineDateiGeloescht() = e2e { _ ->
+        val anna = device("anna")
+        device("bob")
+        anna.images.write(orphan, byteArrayOf(1))
+        // Gar keine Nachricht: Vielleicht fehlt nur die Datenbank.
+        anna.client.deleteOrphanedFiles()
+        assertEquals(setOf(orphan), anna.images.names())
+        anna.client.addContact("bob")
+        anna.client.sendText("bob", "hallo")
+        anna.unreadableMessages = true
+        assertFailsWith<IllegalStateException> { anna.client.deleteOrphanedFiles() }
+        assertEquals(setOf(orphan), anna.images.names())
+        // Ohne Konto, etwa zwischen Einlesen und Zurückholen.
+        anna.unreadableMessages = false
+        val file = anna.also { it.client.sendImage("bob", byteArrayOf(5), 1, 1) }.backup()
+        val phone = empty("anna")
+        phone.images.afterWrite = { phone.client.deleteOrphanedFiles() }
+        phone.backups.restore(ByteArrayInputStream(file), testCode)
+        phone.client.deleteOrphanedFiles()
+        assertEquals(1, phone.images.names().size)
+        phone.images.write(orphan, byteArrayOf(1))
+        phone.client.deleteOrphanedFiles()
+        assertEquals(2, phone.images.names().size)
+        assertTrue(phone.client.restoreAccount())
+        phone.client.deleteOrphanedFiles()
+        assertEquals(1, phone.images.names().size)
+        assertTrue(phone.client.hasAttachment(phone.store.messages("bob").last()))
+    }
+
+    /** Das Konto verschwindet, während ein unlesbarer Umschlag verarbeitet wird. Der darf nichts mehr hinterlassen. */
+    @Test
+    fun nachDemLoeschenLegtNichtsMehrEtwasAn() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val eve = device("eve").start(scope)
+        val requests = CopyOnWriteArrayList<String>()
+        scope.launch(Dispatchers.Default) { anna.client.requests.collect { requests += it } }
+        var reset = false
+        anna.api.onIncoming = {
+            if (it is ServerFrame.Deliver) {
+                anna.afterTransaction = { anna.client.resetLocal(); reset = true }
+                ServerFrame.Deliver(it.id, it.from, it.fromAccountId, it.type, byteArrayOf(1, 2, 3))
+            } else it
+        }
+        eve.client.addContact("anna")
+        eve.client.sendText("anna", "hallo")
+        eventually("gelöscht") { reset }
+        withContext(Dispatchers.Default) { delay(500) }
+        assertTrue(anna.store.contacts().isEmpty())
+        assertTrue(anna.store.messages("eve").isEmpty())
+        assertTrue(requests.isEmpty())
     }
 
     @Test
@@ -1299,6 +1501,232 @@ class EndToEndTest {
         assertFailsWith<IllegalArgumentException> { anna.client.setPicture(ByteArray(40 * 1024 + 1)) }
     }
 
+    /** Reagieren, Selbstlöschen, Anrufen und Einladen sind kein Schreiben. Erst die nächste Nachricht nimmt das Bild mit. */
+    @Test
+    fun profilbildGehtNurMitEinerNachrichtHinaus() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val (first, second) = byteArrayOf(1) to byteArrayOf(2)
+        bob.client.sendText("anna", "hallo")
+        eventually("da") { anna.texts("bob").size == 1 }
+        anna.client.setPicture(first)
+        val services = listOf<suspend () -> Unit>(
+            { anna.client.react("bob", anna.received("bob").single().id, "👍") },
+            { anna.client.setTimer("bob", 60) },
+            { anna.client.noteCall("bob", outgoing = true, EndReason.HANGUP, 5) },
+            { anna.client.sendCall("bob", CallSignal("c", CallSignal.Kind.END)) },
+            { anna.client.setStatusSharing(true) },
+            { anna.client.sendText(anna.client.createGroup("Runde", listOf("bob")), "an alle") },
+            // Auch ein anderes Bild ändert daran nichts.
+            { anna.client.setPicture(second) },
+        )
+        for ((n, service) in services.withIndex()) {
+            service()
+            eventually("hinaus $n") { anna.store.outbox().isEmpty() }
+            assertFalse(anna.store.contact("bob")!!.hasPicture, "$n")
+        }
+        withContext(Dispatchers.Default) { delay(300) }
+        assertNull(bob.store.picture("anna"))
+        anna.client.sendText("bob", "jetzt")
+        eventually("mit der Nachricht") { bob.store.picture("anna").contentEquals(second) }
+        anna.client.setPicture(null)
+        eventually("wieder weg") { bob.store.picture("anna") == null }
+    }
+
+    /** Wer blockiert oder vergessen ist, bekommt kein neues Bild. Entfernen erreicht aber jeden, der eins hat. */
+    @Test
+    fun entferntesProfilbildVerschwindetAuchBeiBlockiertenUndVergessenen() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val (first, second) = byteArrayOf(1) to byteArrayOf(2)
+        anna.client.setPicture(first)
+        for (one in listOf(bob, carl)) anna.client.sendText(one.name, "hallo")
+        eventually("beide haben es") { listOf(bob, carl).all { it.store.picture("anna") != null } }
+        anna.client.setBlocked("bob", true)
+        anna.store.saveHiddenCode("apfel77")
+        anna.client.setHidden("carl", true)
+        anna.client.deleteHidden()
+        anna.client.setPicture(second)
+        withContext(Dispatchers.Default) { delay(300) }
+        for (one in listOf(bob, carl)) assertContentEquals(first, one.store.picture("anna"))
+        anna.client.setPicture(null)
+        eventually("bei beiden weg") { listOf(bob, carl).all { it.store.picture("anna") == null } }
+    }
+
+    @Test
+    fun verpasstesProfilbildKommtNachDemAufheben() = e2e { scope ->
+        val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
+        val (first, second) = byteArrayOf(1) to byteArrayOf(2)
+        anna.client.setPicture(first)
+        for (one in listOf(bob, carl)) anna.client.sendText(one.name, "hallo")
+        eventually("beide haben es") { listOf(bob, carl).all { it.store.picture("anna") != null } }
+        anna.client.setBlocked("bob", true)
+        anna.store.saveHiddenCode("apfel77")
+        anna.client.setHidden("carl", true)
+        anna.client.deleteHidden()
+        anna.client.setPicture(second)
+        anna.client.setBlocked("bob", false)
+        eventually("bob hat das neue") { bob.store.picture("anna").contentEquals(second) }
+        // Carl meldet sich wieder und ist erst einmal nur eine Anfrage.
+        carl.client.sendText("anna", "noch da?")
+        eventually("Anfrage") { anna.store.contact("carl")!!.request }
+        assertContentEquals(first, carl.store.picture("anna"))
+        anna.client.acceptRequest("carl")
+        eventually("carl hat das neue") { carl.store.picture("anna").contentEquals(second) }
+    }
+
+    /** Das neue Bild wartet noch auf den bestätigten Schlüssel. Danach muss es sich auch wieder entfernen lassen. */
+    @Test
+    fun wartendesProfilbildLaesstSichNachNeuemSchluesselEntfernen() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        anna.client.setPicture(byteArrayOf(1))
+        anna.client.sendText("bob", "eins")
+        eventually("bob hat es") { bob.store.picture("anna") != null }
+        bob.stop()
+        Accounts(db, clock, NameHash.load(dir)).revoke("bob")
+        val newBob = device("bob").start(scope)
+        anna.client.sendText("bob", "zwei")
+        eventually("neuer Schlüssel") { anna.store.contact("bob")!!.pendingIdentityKey != null }
+        anna.client.setPicture(byteArrayOf(2))
+        assertTrue(anna.client.confirmNewKey("bob"))
+        eventually("neues Handy hat es") { newBob.store.picture("anna") != null && anna.store.outbox().isEmpty() }
+        anna.client.setPicture(null)
+        eventually("wieder weg") { newBob.store.picture("anna") == null }
+    }
+
+    /** Eine alte Sicherung bringt ein entferntes Bild zurück oder kennt das neue nicht. */
+    @Test
+    fun umgezogenesHandyBekommtDenStandDesProfilbilds() = e2e { scope ->
+        for (removed in listOf(true, false)) {
+            val (a, b) = if (removed) "anna" to "bob" else "carl" to "dora"
+            val (anna, bob) = people(scope, a, b)
+            anna.client.setPicture(byteArrayOf(1))
+            anna.client.sendText(b, "hallo")
+            eventually("hat es") { bob.store.picture(a) != null }
+            val file = bob.backup()
+            val now = if (removed) null else byteArrayOf(2)
+            anna.client.setPicture(now)
+            eventually("neuer Stand") { bob.store.picture(a).contentEquals(now) && anna.store.outbox().isEmpty() }
+            bob.stop()
+            val phone = empty(b).also { it.backups.restore(ByteArrayInputStream(file), code) }
+            assertTrue(phone.client.restoreAccount())
+            assertContentEquals(byteArrayOf(1), phone.store.picture(a))
+            phone.start(scope)
+            eventually("Stand auf dem neuen Handy") { phone.store.picture(a).contentEquals(now) }
+        }
+    }
+
+    /** Bis 1.17.1 bekam das Bild auch, wem man nie geschrieben hat. Hier ist dafür die eigene Nachricht weg. */
+    private suspend fun ServerTest.withPicture(anna: Device, vararg others: Device) {
+        anna.client.setPicture(byteArrayOf(1))
+        for (one in others) {
+            one.client.sendText(anna.name, "hallo")
+            anna.client.sendText(one.name, "hallo")
+        }
+        eventually("alle haben es") { others.all { it.store.picture(anna.name) != null && anna.texts(it.name).size == 1 } }
+        eventually("Ruhe") { anna.store.outbox().isEmpty() }
+    }
+
+    private fun Device.onlyReacted(to: String) {
+        store.deleteMessage(sent(to).single())
+        client.react(to, received(to).first().id, "👍")
+    }
+
+    /** Das Entfernen wartet noch, da kommt schon ein neues Bild. Wer das neue nicht bekommt, muss das alte trotzdem verlieren. */
+    @Test
+    fun neuesProfilbildVerdraengtDasWartendeEntfernenNicht() = e2e { scope ->
+        for ((rounds, names) in listOf(1 to listOf("anna", "bob", "carl", "dora"), 2 to listOf("eve", "finn", "gabi", "hugo"))) {
+            val (anna, ordinary, reacted, blocked) = people(scope, *names.toTypedArray())
+            withPicture(anna, ordinary, reacted, blocked)
+            anna.onlyReacted(reacted.name)
+            anna.client.setBlocked(blocked.name, true)
+            eventually("Ruhe") { anna.store.outbox().isEmpty() }
+            anna.stop()
+            repeat(rounds) {
+                anna.client.setPicture(null)
+                anna.client.setPicture(byteArrayOf(2))
+            }
+            // Auch nach einem Neustart der App.
+            anna.reopen()
+            anna.start(scope)
+            eventually("neues Bild, $rounds") { ordinary.store.picture(anna.name).contentEquals(byteArrayOf(2)) }
+            eventually("altes weg, $rounds") { listOf(reacted, blocked).all { it.store.picture(anna.name) == null } }
+            eventually("Ruhe") { anna.store.outbox().isEmpty() }
+            assertEquals(listOf(true, false, false), listOf(ordinary, reacted, blocked).map { anna.store.contact(it.name)!!.hasPicture })
+        }
+    }
+
+    @Test
+    fun neuesProfilbildVerdraengtDasEntfernenNachEigenemUmzugNicht() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        bob.client.sendText("anna", "hallo")
+        eventually("da") { anna.texts("bob").size == 1 }
+        val file = anna.backup()
+        anna.client.setPicture(byteArrayOf(1))
+        anna.client.sendText("bob", "hallo")
+        eventually("bob hat es") { bob.store.picture("anna") != null && anna.store.outbox().isEmpty() }
+        anna.stop()
+        val phone = empty("anna").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertTrue(phone.client.restoreAccount())
+        phone.client.setPicture(byteArrayOf(2))
+        phone.start(scope)
+        eventually("weg bei bob") { bob.store.picture("anna") == null }
+    }
+
+    @Test
+    fun neuesProfilbildVerdraengtDasEntfernenFuerEinNeuesHandyNicht() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        withPicture(anna, bob)
+        anna.onlyReacted("bob")
+        val file = bob.backup()
+        anna.client.setPicture(null)
+        eventually("weg") { bob.store.picture("anna") == null && anna.store.outbox().isEmpty() }
+        bob.stop()
+        // Annas Leitung ist tot, sie hört aber noch, dass Bob ein neues Handy hat.
+        anna.api.lost = { it is ClientFrame.Send }
+        val phone = empty("bob").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertTrue(phone.client.restoreAccount())
+        phone.start(scope)
+        eventually("Entfernen wartet") { anna.store.outbox().any { it.chat == "bob" } }
+        assertContentEquals(byteArrayOf(1), phone.store.picture("anna"))
+        anna.client.setPicture(byteArrayOf(2))
+        anna.stop()
+        anna.api.lost = { false }
+        anna.start(scope)
+        eventually("weg auf dem neuen Handy") { phone.store.picture("anna") == null }
+    }
+
+    /** Sonst verriete schon die erste Nachricht eines Fremden, dass hier jemand die App benutzt. */
+    @Test
+    fun werZumErstenMalSchreibtBekommtNichtsZurueck() = e2e { scope ->
+        val anna = device("anna").start(scope)
+        val eve = device("eve").start(scope)
+        anna.client.setPicture(byteArrayOf(1))
+        eve.client.addContact("anna")
+        eve.client.sendText("anna", "darf ich?")
+        eventually("Anfrage") { anna.store.contact("eve")?.request == true && "darf ich?" in anna.texts("eve") }
+        withContext(Dispatchers.Default) { delay(300) }
+        assertTrue(anna.api.sent.filterIsInstance<ClientFrame.Send>().none { it.to == "eve" })
+    }
+
+    /** Die eigene Sicherung weiß nicht, wer das Bild seitdem bekommen hat. Entfernen ginge dort sonst nie mehr. */
+    @Test
+    fun nachEigenemUmzugBehaeltNiemandEinVergessenesProfilbild() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        anna.client.sendText("bob", "hallo")
+        eventually("da") { bob.texts("anna").size == 1 && anna.store.outbox().isEmpty() }
+        val file = anna.backup()
+        anna.client.setPicture(byteArrayOf(1))
+        eventually("bob hat es") { bob.store.picture("anna") != null }
+        anna.stop()
+        val phone = empty("anna").also { it.backups.restore(ByteArrayInputStream(file), code) }
+        assertTrue(phone.client.restoreAccount())
+        assertNull(phone.store.picture("anna"))
+        phone.start(scope)
+        eventually("weg bei bob") { bob.store.picture("anna") == null }
+        assertEquals(1, bob.store.messages("anna").size)
+        // Daneben liegt nur der Gruß des neuen Handys.
+        assertEquals(listOf<Content?>(Content.Reaction("", null)), bob.store.reactions("anna").map { it.content })
+    }
+
     @Test
     fun profilbildVonFremdenUndFuerNeuesHandy() = e2e { scope ->
         val anna = device("anna").start(scope)
@@ -1413,6 +1841,110 @@ class EndToEndTest {
         }
         assertEquals(1, blobs(this), "nur einmal hochgeladen")
         assertTrue(bob.backup().size < 1024 * 1024, "Video steckt in der Sicherung")
+    }
+
+    /** Wer die App beim Laden verlässt, bricht es nicht ab. Auf dem Server verschwindet das Video erst, wenn es hier liegt. */
+    @Test
+    fun verlassenesLadenLaeuftWeiterUndLoeschtErstNachDemSpeichern() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val original = mp4("ORT", 1_000)
+        anna.client.sendVideo("bob", original, 720, 1280, 61_000, byteArrayOf(4))
+        eventually("Video da") { bob.received("anna").any { it.content is Content.Video } }
+        val message = bob.received("anna").single { it.content is Content.Video }
+        val app = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val loads = AttachmentLoads(app, { MutableStateFlow(true) }, { true }, MutableStateFlow(true), bob.client::loadAttachment)
+        val written = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        bob.images.afterWrite = { written.countDown(); release.await(10, TimeUnit.SECONDS) }
+        bob.api.downloadDelay = 500
+        val waiting = scope.launch(Dispatchers.IO) { runCatching { loads.load(message) } }
+        withContext(Dispatchers.Default) { delay(200) }
+        waiting.cancel()
+        try {
+            assertTrue(written.await(10, TimeUnit.SECONDS), "weiter geladen")
+            assertEquals(1, blobs(this), "noch nicht gespeichert, also noch auf dem Server")
+            // Auch jetzt gilt die Datei beim Aufräumen als eine, die gerade entsteht.
+            val half = bob.images.names().single() + ".part"
+            bob.images.afterWrite = {}
+            bob.images.write(half, byteArrayOf(9))
+            bob.client.deleteOrphanedFiles()
+            assertTrue(half in bob.images.names())
+            bob.images.delete(half)
+        } finally {
+            release.countDown()
+        }
+        assertEquals(original.size, loads.load(message).size)
+        eventually("vom Server gelöscht") { blobs(this) == 0 }
+        app.cancel()
+    }
+
+    /** Zwei Videos laden nacheinander. Vor dem zweiten wird noch einmal gefragt, und dann geht nichts über die Leitung. */
+    @Test
+    fun wartendesVideoFragtVorDemHerunterladen() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        repeat(2) { anna.client.sendVideo("bob", mp4("ORT", 1_000), 720, 1280, 61_000, byteArrayOf(4)) }
+        fun videos() = bob.received("anna").filter { it.content is Content.Video }
+        eventually("Videos da") { videos().size == 2 }
+        val (first, second) = videos()
+        bob.api.downloadDelay = 800
+        val loading = scope.async(Dispatchers.IO) { bob.client.loadAttachment(first) }
+        withContext(Dispatchers.Default) { delay(200) }
+        val asked = CopyOnWriteArrayList<Boolean>()
+        assertFailsWith<IOException> {
+            bob.client.loadAttachment(second) { asked += loading.isCompleted || bob.client.hasAttachment(first); throw IOException("nicht mehr") }
+        }
+        assertEquals(listOf(true), asked.toList(), "erst wenn es an der Reihe ist")
+        loading.await()
+        assertFalse(bob.client.hasAttachment(second))
+        eventually("nur das erste ist weg") { blobs(this) == 1 }
+    }
+
+    /** Liegt die Datei hier schon, soll sie auf dem Server nicht liegen bleiben, nur weil das Laden gerade endet. */
+    @Test
+    fun abbruchNachDemSpeichernLoeschtTrotzdemVomServer() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        anna.client.sendVideo("bob", mp4("ORT", 1_000), 720, 1280, 61_000, byteArrayOf(4))
+        eventually("Video da") { bob.received("anna").any { it.content is Content.Video } }
+        val video = bob.received("anna").single { it.content is Content.Video }
+        var loading: Job? = null
+        bob.api.onDeleteBlob = { loading!!.cancel() }
+        loading = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) { bob.client.loadAttachment(video) }
+        loading.join()
+        assertTrue(bob.client.hasAttachment(video))
+        assertEquals(0, blobs(this))
+    }
+
+    /** Das Handy schlief über die Frist, gelöscht ist noch nichts. */
+    @Test
+    fun abgelaufenerAnhangOeffnetSichNichtMehr() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        anna.client.setTimer("bob", 60)
+        anna.client.sendImage("bob", byteArrayOf(5), 1, 1)
+        fun image() = bob.received("anna").firstOrNull { it.content is Content.Image }
+        eventually("Bild da") { image()?.let(bob.client::hasAttachment) == true && blobs(this) == 0 }
+        val unread = image()!!
+        bob.client.markRead("anna")
+        assertContentEquals(byteArrayOf(5), bob.client.loadAttachment(image()!!))
+        clock.advance(Duration.ofSeconds(60))
+        // Auch mit einem Stand von vor dem Lesen, wie ihn ein offenes Bild noch haben kann.
+        for (message in listOf(unread, image()!!)) assertFailsWith<AttachmentUnavailableException> { bob.client.loadAttachment(message) }
+        assertTrue(image() != null, "gelöscht wird erst beim Aufräumen")
+    }
+
+    /** Ein Video darf groß sein. Solange es lädt, kommen Fotos trotzdem an. */
+    @Test
+    fun ladendesVideoHaeltKeinFotoAuf() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        anna.client.sendVideo("bob", mp4("ORT", 1_000), 720, 1280, 61_000, byteArrayOf(4))
+        eventually("Video da") { bob.received("anna").any { it.content is Content.Video } }
+        val video = bob.received("anna").single { it.content is Content.Video }
+        bob.api.downloadDelay = 60_000
+        val loading = scope.launch(Dispatchers.IO) { runCatching { bob.client.loadAttachment(video) } }
+        withContext(Dispatchers.Default) { delay(300) }
+        bob.api.downloadDelay = 0
+        anna.client.sendImage("bob", byteArrayOf(5), 1, 1)
+        eventually("Foto geladen") { bob.received("anna").any { it.content is Content.Image && bob.client.hasAttachment(it) } }
+        loading.cancel()
     }
 
     @Test

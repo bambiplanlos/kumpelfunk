@@ -29,12 +29,21 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.app.data.AppStyle
 import de.kumpelfunk.app.data.ChatBackground
 import de.kumpelfunk.app.data.Wallpaper
+import de.kumpelfunk.app.data.Wallpapers
+import de.kumpelfunk.core.store.MessageState
 import kotlin.math.max
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+
+/** So kräftig sind Punkte und Linien. */
+internal const val PATTERN = .13f
+
+/** Weiter sind Sprechblasen ohne Schein nie durchsichtig, auch wenn der Kontrast noch reichte. */
+private const val MAX_PLAIN = 50
 
 internal fun ColorScheme.isLight() = surface.luminance() > .5f
 
@@ -47,6 +56,92 @@ fun backdropColor(colors: ColorScheme, background: ChatBackground): Color {
 fun incomingBubble(colors: ColorScheme, contact: Color? = null): Color =
     if (contact != null) contactTint(contact, !colors.isLight())
     else if (colors.isLight()) colors.surfaceContainerLowest else colors.surfaceContainerHigh
+
+/** Ob hinter den Sprechblasen etwas liegt, das durchscheinen kann. Auf einer einfarbigen Fläche bleiben sie deckend. */
+fun hasPicture(background: ChatBackground) = background != ChatBackground.PLAIN && background != ChatBackground.TINT
+
+/** Die Fläche einer Sprechblase im Chat und in der Vorschau. [clear] in Prozent kommt aus [ClearLimits]. */
+fun bubbleArea(own: StyleColors, colors: ColorScheme, outgoing: Boolean, clear: Int, contact: Color? = null): Color =
+    (if (outgoing) own.outgoing else incomingBubble(colors, contact)).copy(alpha = 1 - clear / 100f)
+
+/**
+ * Wie durchsichtig die Sprechblasen in diesem Farbschema sein dürfen, in Prozent, damit man sie noch lesen kann.
+ * [standard] gilt, solange niemand am Regler war. Bis [plain] reicht die Schrift allein, darüber bekommt sie einen Schein.
+ * [most] ist das Ende des Reglers.
+ */
+class ClearLimits(val standard: Int, val plain: Int, val most: Int) {
+    fun of(chosen: Int?): Int = minOf(chosen ?: standard, most)
+
+    /** Was gezeichnet wird, im Chat und in der Vorschau. */
+    fun at(chosen: Int?): Clear = of(chosen).let { Clear(it, haloSteps(it, plain)) }
+}
+
+/**
+ * Ob eine Sprechblase deckend bleibt, statt den Hintergrund durchzulassen: wenn die Nachricht nicht zugestellt, gesperrt oder
+ * nicht zu entschlüsseln ist ([state]), wenn ihr Bild oder ihre Sprachnachricht gerade einen Fehler zeigt ([contentFailed])
+ * und solange ihre Zeile nach einem Sprung leuchtet ([glowing]). Deshalb zählt die Fehlerfarbe in [clearLimits] nicht mit.
+ */
+fun staysSolid(state: MessageState, glowing: Boolean, contentFailed: Boolean): Boolean = glowing || contentFailed || when (state) {
+    MessageState.NOT_DELIVERED, MessageState.BLOCKED_KEY_CHANGE, MessageState.BLOCKED_GROUP_KEY, MessageState.UNDECRYPTABLE -> true
+    MessageState.WAITING, MessageState.SENT, MessageState.DELIVERED, MessageState.RECEIVED -> false
+}
+
+/**
+ * Im Standard ist alles gut lesbar (4,5), auch vor der ungünstigsten Stelle des Hintergrunds. Wer den Regler weiter aufzieht,
+ * sieht die Vorschau und nimmt weniger in Kauf (3). Ab da hält der Schein gleich neben der Schrift diese 3, bis zum Ende. Eigene und fremde Blasen sind gleich, deshalb zählt die blasseste Schrift.
+ */
+fun clearLimits(style: AppStyle, colors: ColorScheme, background: ChatBackground): ClearLimits {
+    if (!hasPicture(background)) return ClearLimits(0, 0, 0)
+    val texts = bubbleTexts(style, colors)
+    val behind = extremes(colors, background)
+    fun highest(needed: Float) = (0..MAX_PLAIN).takeWhile { clear ->
+        texts.all { (text, area) ->
+            val bubble = area.copy(alpha = 1 - clear / 100f)
+            behind.all { contrast(text, bubble.compositeOver(it)) >= needed }
+        }
+    }.lastOrNull() ?: 0
+    return ClearLimits(minOf(highest(4.5f), Wallpapers.DEFAULT_CLEAR), highest(3f), Wallpapers.MAX_CLEAR)
+}
+
+/** Einmal je Chat ermitteln, nicht je Nachricht. */
+@Composable
+fun bubbleLimits(background: ChatBackground): ClearLimits {
+    val style = LocalStyle.current
+    val colors = MaterialTheme.colorScheme
+    return remember(style, colors, background) { clearLimits(style, colors, background) }
+}
+
+/** Alles, was in einer durchscheinenden Sprechblase steht, mit der deckenden Fläche darunter. Fehler gehören nicht dazu, siehe [staysSolid]. */
+private fun bubbleTexts(style: AppStyle, colors: ColorScheme): List<Pair<Color, Color>> {
+    val dark = !colors.isLight()
+    val own = styleColors(style, colors, dark)
+    val others = AVATAR_COLORS.flatMap { contact ->
+        val tint = contact.takeIf { style == AppStyle.COLORFUL }
+        listOf(colors.onSurface, colors.onSurfaceVariant, senderInBubble(contact, tint != null, dark)).map { it to incomingBubble(colors, tint) }
+    }
+    return (others + (own.onOutgoing to own.outgoing)).distinct()
+}
+
+/** Die dunkelste und die hellste Farbe, die der Hintergrund zeigen kann, je Farbkanal. Alles andere liegt dazwischen. */
+private fun extremes(colors: ColorScheme, background: ChatBackground): List<Color> {
+    val area = backdropColor(colors, background)
+    val shown = when (background) {
+        ChatBackground.PHOTO -> listOf(Color.White, Color.Black)
+        ChatBackground.DOTS, ChatBackground.LINES -> listOf(area, colors.primary.copy(alpha = PATTERN).compositeOver(area))
+        else -> {
+            val used = motif(background, 100f, 200f, !colors.isLight(), colors.primary.toArgb().toLong() and 0xFFFFFFFF).flatMap(Shape::colors)
+            val (solid, thin) = used.distinct().map { Color(it) }.partition { it.alpha == 1f }
+            // Rauch, Schein und Wellen überlappen sich höchstens dreifach.
+            solid + ends(solid).flatMap { below -> thin.map { color -> (1..3).fold(below) { area, _ -> color.compositeOver(area) } } }
+        }
+    }
+    return ends(shown)
+}
+
+private fun ends(shown: List<Color>): List<Color> {
+    fun pick(choose: (List<Float>) -> Float) = Color(choose(shown.map { it.red }), choose(shown.map { it.green }), choose(shown.map { it.blue }))
+    return listOf(pick { it.min() }, pick { it.max() })
+}
 
 /** Das gespeicherte Foto, sobald es geladen ist. */
 @Composable
@@ -80,8 +175,8 @@ fun ChatBackdrop(wallpaper: Wallpaper, photo: Bitmap?, modifier: Modifier, stead
             onDrawBehind {
                 drawRect(area)
                 when (wallpaper.background) {
-                    ChatBackground.DOTS -> dots(ink.copy(alpha = .13f))
-                    ChatBackground.LINES -> lines(ink.copy(alpha = .13f))
+                    ChatBackground.DOTS -> dots(ink.copy(alpha = PATTERN))
+                    ChatBackground.LINES -> lines(ink.copy(alpha = PATTERN))
                     ChatBackground.PHOTO -> if (image != null) {
                         cover(image, full)
                         drawRect(Color.Black.copy(alpha = wallpaper.dim / 100f))

@@ -23,7 +23,7 @@ class DeliveryTest {
         val b = connect(bob)
         val frames = List(61) { b.nextRaw() }
         assertEquals(60, frames.take(60).count { it is ServerFrame.Deliver })
-        assertEquals(ServerFrame.Drained(pushRegistered = false), frames.last())
+        assertEquals(ServerFrame.Drained(pushRegistered = false, slips = true), frames.last())
     }
 
     @Test

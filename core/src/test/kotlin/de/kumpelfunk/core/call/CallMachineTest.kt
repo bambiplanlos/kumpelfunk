@@ -28,8 +28,8 @@ class CallMachineTest {
 
     private fun offer(id: String = "a") = signal(Kind.OFFER, id, "angebot-$id")
     private fun end(reason: EndReason, id: String = "a") = signal(Kind.END, id, reason = reason)
-    private fun from(peer: String, vararg signals: CallSignal, phoneBusy: Boolean = false, age: Long = 0) =
-        machine.on(CallEvent.Signals(signals.map { IncomingSignal(peer, it, age) }, phoneBusy))
+    private fun from(peer: String, vararg signals: CallSignal, phoneBusy: Boolean = false, age: Long = 0, quiet: Boolean = false) =
+        machine.on(CallEvent.Signals(signals.map { IncomingSignal(peer, it, age) }, phoneBusy, quiet))
 
     private fun after(millis: Long): List<CallAction> { time += millis; return machine.on(CallEvent.Tick) }
 
@@ -190,6 +190,57 @@ class CallMachineTest {
             listOf(Log("bob", "a", false, EndReason.MISSED, null), Send("bob", signal(Kind.RINGING, "b"))), from("bob", offer("b")),
         )
         assertEquals("b", assertIs<Incoming>(machine.state).id)
+    }
+
+    /** Beim Anrufer sieht es aus, als wäre das Handy nicht erreichbar: weder „klingelt“ noch „besetzt“. */
+    @Test
+    fun nichtStoerenKlingeltNichtUndVerraetNichts() {
+        val missed = listOf<CallAction>(Log("bob", "a", false, EndReason.MISSED, null))
+        assertEquals(missed, from("bob", offer(), quiet = true))
+        assertEquals(Idle, machine.state)
+        // Weder das spätere Ende noch dasselbe Angebot ohne „Nicht stören“ holen den Anruf zurück.
+        assertEquals(emptyList(), from("bob", end(EndReason.MISSED), quiet = true))
+        assertEquals(emptyList(), from("bob", offer()))
+        // Auch wer gerade über das normale Telefon spricht, sagt nicht „besetzt“.
+        assertEquals(listOf<CallAction>(Log("bob", "b", false, EndReason.MISSED, null)), from("bob", offer("b"), phoneBusy = true, quiet = true))
+        // Nach einem beendeten Anruf genauso.
+        dial("c")
+        machine.on(CallEvent.HangUp("c"))
+        val ended = machine.state
+        assertEquals(listOf<CallAction>(Log("carl", "d", false, EndReason.MISSED, null)), from("carl", offer("d"), quiet = true))
+        assertEquals(ended, machine.state)
+    }
+
+    @Test
+    fun nichtStoerenLaesstEigenenAnruf() {
+        dial()
+        assertEquals(
+            listOf<CallAction>(Send("carl", end(EndReason.BUSY, "c")), Log("carl", "c", false, EndReason.MISSED, null)),
+            from("carl", offer("c"), quiet = true),
+        )
+        assertEquals(listOf<CallAction>(AcceptAnswer("a", "antwort")), from("bob", signal(Kind.ANSWER, sdp = "antwort"), quiet = true))
+        assertEquals(Connecting("bob", "a", true, time), machine.state)
+    }
+
+    /** Eingeschaltet, während es schon klingelt: Auch der Zweite darf nichts merken, der erste Anruf klingelt weiter. */
+    @Test
+    fun nichtStoerenVerraetAuchBeimKlingelnNichts() {
+        from("bob", offer())
+        val ringing = machine.state
+        assertIs<Incoming>(ringing)
+        assertEquals(listOf<CallAction>(Log("uwe", "c", false, EndReason.MISSED, null)), from("uwe", offer("c"), quiet = true))
+        assertEquals(ringing, machine.state)
+        // Ohne „Nicht stören“ wie bisher.
+        assertEquals(
+            listOf<CallAction>(Send("eve", end(EndReason.BUSY, "d")), Log("eve", "d", false, EndReason.MISSED, null)), from("eve", offer("d")),
+        )
+    }
+
+    @Test
+    fun gleichzeitigWaehlenTrotzNichtStoeren() {
+        dial("b")
+        assertEquals(listOf(CloseAudio("b"), CreateAnswer("a", "angebot-a")), from("bob", offer("a"), quiet = true))
+        assertEquals(Connecting("bob", "a", false, time), machine.state)
     }
 
     @Test

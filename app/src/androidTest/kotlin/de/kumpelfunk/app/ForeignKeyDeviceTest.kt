@@ -140,6 +140,8 @@ class ForeignKeyDeviceTest {
                         put(frame.from, ServerFrame.Receipt(frame.id, ReceiptKind.DELIVERED))
                     }
                     is ClientFrame.ReceiptAck -> Unit
+                    // Wie der Server bis 1.17.1, der keine Zettel kennt: Er meldet sie nie, also schickt die App auch keine.
+                    is ClientFrame.Slip, ClientFrame.WantSlips, is ClientFrame.DropSlip -> unused()
                 }
             }
 

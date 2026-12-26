@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.semantics.SemanticsProperties
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -20,6 +21,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.test.core.app.ApplicationProvider
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.app.security.AppLock
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.net.ApiRejected
@@ -35,13 +37,51 @@ import de.kumpelfunk.core.wire.RegisterRequest
 import de.kumpelfunk.core.wire.RegisterResponse
 import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.SignedKeysUpload
-import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.channels.Channel
+import android.content.res.Configuration
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlin.math.abs
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.atomic.AtomicInteger
 
 const val WAIT = 5_000L
+
+/**
+ * Für Testregeln, wo gesucht wird. Ohne den StandardTestDispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter,
+ * anders als in der App. Direkt übergeben steht er aber neben dem Dispatcher der Testregel im Kontext. Mit zweien verdrängt
+ * flowOn(Dispatchers.IO) nur einen: Alles läuft doch im Hauptthread, und die Suche bricht ab („Flow invariant is violated“).
+ * Deshalb gibt dieser Kontext den Dispatcher nur auf Nachfrage her und fügt selbst nichts hinzu. Gelesen wird dann wie in der
+ * App im Hintergrund: Nach jedem Seitenwechsel erst auf den Inhalt warten.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+fun testContext(): CoroutineContext = object : CoroutineContext {
+    private val dispatcher = StandardTestDispatcher()
+    override fun <R> fold(initial: R, operation: (R, CoroutineContext.Element) -> R) = initial
+    override fun <E : CoroutineContext.Element> get(key: CoroutineContext.Key<E>) = dispatcher[key]
+    override fun minusKey(key: CoroutineContext.Key<*>) = EmptyCoroutineContext
+}
 
 /**
  * Baut die Oberfläche im Hauptthread wieder ab. Bliebe sie stehen, würde die Testregel die laufenden
@@ -67,6 +107,7 @@ class FakeServerApi : ServerApi {
     var deletions = 0
     val blocks = java.util.concurrent.CopyOnWriteArrayList<Pair<String, Boolean>>()
     var logins = 0
+    var onLogin: suspend () -> Unit = {}
     val pushTokens = java.util.concurrent.CopyOnWriteArrayList<String?>()
     val blobs = mutableMapOf<String, ByteArray>()
     val registered = mutableListOf<String>()
@@ -116,6 +157,7 @@ class FakeServerApi : ServerApi {
     }
     override suspend fun login(username: String, sign: (ByteArray) -> ByteArray) {
         logins++
+        onLogin()
         checkOnline()
         if (revoked) throw ApiRejected(401, "")
     }
@@ -130,12 +172,23 @@ class FakeServerApi : ServerApi {
 
     override suspend fun connect(onOpen: suspend () -> Unit, onFrame: suspend (ServerFrame) -> Unit) {
         onOpen()
-        onFrame(ServerFrame.Drained(pushRegistered = pushTokens.isNotEmpty() && !forgetsPushToken))
-        awaitCancellation()
+        onFrame(ServerFrame.Drained(pushRegistered = pushTokens.isNotEmpty() && !forgetsPushToken, slips = knowsSlips))
+        for (frame in frames) onFrame(frame)
     }
-    override suspend fun send(frame: ClientFrame) = Unit
+
+    /** Was der Server über die Verbindung schickt. */
+    val frames = Channel<ServerFrame>(Channel.UNLIMITED)
+
+    /** Ob der Server Statuszettel kennt. */
+    var knowsSlips = false
+    val sent = java.util.concurrent.CopyOnWriteArrayList<ClientFrame>()
+    override suspend fun send(frame: ClientFrame) { sent += frame }
     override suspend fun uploadBlob(data: ByteArray) = "a".repeat(43)
+    val downloads = AtomicInteger()
+    var onDownload: suspend () -> Unit = {}
     override suspend fun downloadBlob(id: String): ByteArray {
+        downloads.incrementAndGet()
+        onDownload()
         checkOnline()
         return blobs[id] ?: throw ApiRejected(404, "")
     }
@@ -160,7 +213,9 @@ private val testRun = AtomicInteger()
 val testName: String get() = "ui-test-${testRun.get()}"
 
 /** Jeder Test bekommt einen eigenen Ordner, denn die Datenbank des vorigen kann noch offen sein. */
-fun testContainer(api: FakeServerApi, registeredAs: String? = "anna"): AppContainer {
+fun testContainer(
+    api: FakeServerApi, registeredAs: String? = "anna", lock: AppLock = AppLock(SystemClock::elapsedRealtime), deviceSecure: Boolean = false,
+): AppContainer {
     val context = ApplicationProvider.getApplicationContext<Context>()
     val number = testRun.incrementAndGet()
     if (number == 1) {
@@ -168,7 +223,7 @@ fun testContainer(api: FakeServerApi, registeredAs: String? = "anna"): AppContai
     }
     val name = "ui-test-$number"
     context.getSharedPreferences("settings-$name", Context.MODE_PRIVATE).edit().clear().commit()
-    return AppContainer(context, api, name).also { container ->
+    return AppContainer(context, api, name, lock = lock, deviceSecure = { deviceSecure }, phoneLocked = { false }).also { container ->
         container.settings.consented = true
         if (registeredAs != null) {
             SignalCryptoEngine(container.store).createAccountKeys()
@@ -176,6 +231,11 @@ fun testContainer(api: FakeServerApi, registeredAs: String? = "anna"): AppContai
         }
     }
 }
+
+/** Wie nach einem Neustart der App: ein neuer Container über Ordner und Einstellungen des letzten. Der alte schreibt nichts mehr. */
+fun restartedContainer(api: FakeServerApi, lock: AppLock, deviceSecure: Boolean): AppContainer = AppContainer(
+    ApplicationProvider.getApplicationContext(), api, testName, lock = lock, deviceSecure = { deviceSecure }, phoneLocked = { false },
+)
 
 fun message(id: String, text: String?, state: MessageState, chat: String = "bob", time: Long = 1_000) = StoredMessage(
     id, chat, state !in setOf(MessageState.RECEIVED, MessageState.UNDECRYPTABLE), text?.let { Content.Text(it) },
@@ -193,10 +253,73 @@ fun silence(millis: Int): ByteArray {
 }
 
 /**
- * Löst den Knopf direkt aus. performScrollTo() läuft endlos, wenn die Bildschirmtastatur den Knopf verdeckt,
+ * Löst den Knopf direkt aus. [scrollTo] scheitert, wenn die Bildschirmtastatur den Knopf verdeckt,
  * und performClick() träfe ihn dann nicht.
  */
 fun SemanticsNodeInteraction.press() = assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+
+/** Bevor etwas fehlen darf, das aus einer anderen Quelle käme als das schon Sichtbare: Gelesen wird im Hintergrund, in echter Zeit. */
+fun ComposeContentTestRule.settle() = repeat(10) {
+    SystemClock.sleep(50)
+    waitForIdle()
+}
+
+/** Manche Knöpfe sind gesperrt, bis gelesen ist, was sie brauchen. */
+fun ComposeContentTestRule.awaitEnabled(text: String) = waitUntil(WAIT) {
+    onAllNodesWithText(text).fetchSemanticsNodes().let { it.size == 1 && SemanticsProperties.Disabled !in it.single().config }
+}
+
+/** Listen bauen die nächste Zeile auf Vorrat. Sie ist dann schon zu finden, hat aber noch keinen Platz, und ihre Lage stimmt nicht. */
+fun SemanticsNode.placed() = generateSequence(layoutInfo) { it.parentInfo }.all { it.isPlaced }
+
+/**
+ * Statt performScrollTo(), das mit dem StandardTestDispatcher endlos läuft: Es stößt das Rollen nur an und wartet auf Ruhe, gerollt wird
+ * aber erst, wenn die Testuhr läuft. Rollt so weit wie nötig. Geht es nicht weiter, scheitert der Test.
+ */
+fun ComposeContentTestRule.scrollTo(target: SemanticsNodeInteraction): SemanticsNodeInteraction {
+    repeat(10) {
+        val node = target.fetchSemanticsNode()
+        check(node.placed()) { "Nur auf Vorrat gebaut, die Richtung ist unbekannt: ${node.config}" }
+        val list = generateSequence(node.parent) { it.parent }.first { SemanticsProperties.VerticalScrollAxisRange in it.config }
+        val above = node.positionInRoot.y - list.boundsInRoot.top
+        val below = node.positionInRoot.y + node.size.height - list.boundsInRoot.bottom
+        // Ragt es oben und unten hinaus, ist es größer als der Platz.
+        val missing = if (above * below > 0) minOf(above, below, compareBy { abs(it) }) else 0f
+        if (abs(missing) < 1) return target
+        roll(list, if (list.config[SemanticsProperties.VerticalScrollAxisRange].reverseScrolling) -missing else missing)
+    }
+    throw AssertionError("Lässt sich nicht herholen: ${target.fetchSemanticsNode().config}")
+}
+
+/** Statt performScrollToNode(), siehe [scrollTo]. Sucht in [list] von der jetzigen Stelle an vorwärts. */
+fun ComposeContentTestRule.scrollTo(list: String, text: String): SemanticsNodeInteraction {
+    repeat(40) {
+        if (onAllNodesWithText(text).fetchSemanticsNodes().any { it.placed() }) return scrollTo(onNodeWithText(text))
+        onNodeWithTag(list).fetchSemanticsNode().let { roll(it, it.size.height * .8f) }
+    }
+    throw AssertionError("„$text“ steht nicht in der Liste. Zu lesen ist: ${texts()}")
+}
+
+private fun ComposeContentTestRule.roll(list: SemanticsNode, by: Float) {
+    runOnUiThread { list.config[SemanticsActions.ScrollBy].action!!(0f, by) }
+    mainClock.advanceTimeByFrame()
+    waitForIdle()
+}
+
+/**
+ * So niedrig wie ein quer gehaltenes kleines Handy, bei doppelter Schrift. 340 dp bleiben zwischen den Systemleisten. Die des
+ * aufrechten Testhandys zählen nicht mit: In diesem Maßstab wären sie fast doppelt so hoch und nähmen der Chatliste den Platz.
+ */
+@Composable
+fun LowScreen(content: @Composable () -> Unit) {
+    val configuration = Configuration(LocalConfiguration.current).apply {
+        screenWidthDp = 640; screenHeightDp = 340; orientation = Configuration.ORIENTATION_LANDSCAPE
+    }
+    val scale = LocalContext.current.resources.displayMetrics.widthPixels / 640f
+    CompositionLocalProvider(LocalDensity provides Density(scale, 2f), LocalConfiguration provides configuration) {
+        Box(Modifier.fillMaxWidth().height(340.dp).consumeWindowInsets(WindowInsets.systemBars.union(WindowInsets.displayCutout))) { content() }
+    }
+}
 
 /** Steht über der Chatliste. In Prüf-Builds heißt die App anders. */
 val APP_NAME: String get() = ApplicationProvider.getApplicationContext<Context>().getString(de.kumpelfunk.app.R.string.app_name)

@@ -7,7 +7,9 @@ Wants=network-online.target
 User=kumpelfunk
 Environment=KUMPELFUNK_DATA=/var/lib/kumpelfunk
 Environment=KUMPELFUNK_FCM=/etc/kumpelfunk/firebase.json
-ExecStart=/usr/bin/java -Xmx1g -XX:+ExitOnOutOfMemoryError -cp /opt/kumpelfunk/lib/* de.kumpelfunk.server.MainKt serve
+# Statuszettel und Anmeldungen stehen nur im Arbeitsspeicher. Auch ein Absturz schreibt ihn nirgends hin:
+# kein Speicherabbild, keine hs_err- und keine replay-Datei. Im Journal steht dann nur, dass der Dienst endete.
+ExecStart=/usr/bin/java -Xmx1g -XX:+ExitOnOutOfMemoryError -XX:-HeapDumpOnOutOfMemoryError -XX:-CreateCoredumpOnCrash -XX:+SuppressFatalErrorMessage -cp /opt/kumpelfunk/lib/* de.kumpelfunk.server.MainKt serve
 Restart=always
 RestartSec=5
 NoNewPrivileges=true
@@ -23,6 +25,10 @@ ProtectKernelModules=true
 LockPersonality=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 MemoryMax=1600M
+# Nichts davon auf die Festplatte auslagern.
+MemorySwapMax=0
+# Auch das System legt bei einem Absturz kein Abbild ab.
+LimitCORE=0
 TasksMax=512
 CapabilityBoundingSet=
 UMask=0077

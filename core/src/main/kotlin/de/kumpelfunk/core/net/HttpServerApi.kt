@@ -32,6 +32,7 @@ import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.HttpMethod
+import io.ktor.http.contentLength
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readRemaining
@@ -163,6 +164,12 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
             // Ohne das wartet Ktor beim Aufräumen manchmal für immer auf den Rest.
             response.cancel()
             throw IOException("answer too large")
+        }
+        // Ein Abriss unter Last sieht manchmal aus wie ein normales Ende.
+        val announced = response.contentLength()
+        if (announced != null && announced != bytes.size.toLong()) {
+            response.cancel()
+            throw IOException("answer incomplete")
         }
         return bytes
     }

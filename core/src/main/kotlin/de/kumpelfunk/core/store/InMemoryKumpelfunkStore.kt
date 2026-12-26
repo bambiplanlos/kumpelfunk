@@ -1,6 +1,7 @@
 package de.kumpelfunk.core.store
 
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.status.StatusKeys
 
 open class InMemoryKumpelfunkStore : KumpelfunkStore() {
     private data class State(
@@ -14,6 +15,7 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         val deliveries: Map<String, Delivery> = emptyMap(),
         val seen: Map<Pair<String, String>, Long> = emptyMap(),
         val pictures: Map<String, ByteArray> = emptyMap(),
+        val status: Map<String, StatusKeys> = emptyMap(),
     )
 
     private var state = State()
@@ -65,6 +67,8 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         state.messages.any { !it.outgoing && it.chat == from && it.id == id }
     override fun messages(chat: String) = state.messages.filter { it.chat == chat && target(it) == null }
     override fun reactions(chat: String) = state.messages.filter { it.chat == chat && target(it) != null }
+    override fun hasOutgoing(chat: String) = state.messages.any { it.chat == chat && it.outgoing }
+    override fun hasContacted(chat: String) = state.messages.any { it.chat == chat && it.isContact }
     override fun outgoing(id: String) = state.messages.firstOrNull { it.outgoing && it.id == id }
 
     override fun deleteMessages(chat: String) {
@@ -121,8 +125,16 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
     override fun forgetSeen(before: Long) {
         state = state.copy(seen = state.seen.filterValues { it >= before })
     }
+    override fun forEachMessage(visit: (chat: String, outgoing: Boolean, id: String) -> Unit) =
+        state.messages.forEach { visit(it.chat, it.outgoing, it.id) }
     override fun expired(now: Long) = state.messages.filter { it.expiresAt != null && it.expiresAt <= now }
     override fun wipe() { state = State() }
+
+    override fun statusKeys(username: String) = state.status[username]
+    override fun allStatusKeys() = state.status.values.sortedBy { it.username }
+    override fun statusNames() = state.status.keys.sorted()
+    override fun saveStatusKeys(keys: StatusKeys) { state = state.copy(status = state.status + (keys.username to keys)) }
+    override fun deleteStatusKeys(username: String) { state = state.copy(status = state.status - username) }
 
     override fun outbox() = state.outbox
     override fun outbox(messageId: String) = state.outbox.firstOrNull { it.messageId == messageId }

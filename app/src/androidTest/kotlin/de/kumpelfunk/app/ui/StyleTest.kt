@@ -39,16 +39,14 @@ import kotlin.math.abs
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 
-// Ohne diesen Dispatcher liefen Effekte nach withContext im Hintergrund-Thread weiter, anders als in der App.
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class StyleTest {
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
+    val compose = createAndroidComposeRule<ComponentActivity>(testContext())
     private val screen = TestScreen(compose)
     private val container = testContainer(FakeServerApi())
     private val settings = container.settings
@@ -176,12 +174,14 @@ class StyleTest {
     @Test
     fun nurVersteckteChatsWieLeer() {
         show(AppStyle.COLORFUL, bob = false)
+        compose.settle()
         val empty = compose.texts()
         container.store.saveHiddenCode("apfel77")
         container.store.saveContact(Contact("bob"))
         compose.await("bob")
         container.store.setHidden("bob", true)
         compose.await(EMPTY)
+        compose.settle()
         compose.waitUntil(WAIT) { compose.texts() == empty }
     }
 
@@ -268,6 +268,7 @@ class StyleTest {
         settings.setThemeMode(ThemeMode.LIGHT)
         screen.show { App(2f) }
         compose.await("eve möchte dir schreiben")
+        compose.settle()
         assertEquals(0, compose.count(EMPTY))
         settings.setBackupReminder(true)
         compose.await("Zeit für eine neue Sicherung")

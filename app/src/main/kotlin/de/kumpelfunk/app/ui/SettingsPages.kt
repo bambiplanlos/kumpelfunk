@@ -53,7 +53,7 @@ import kotlinx.coroutines.withContext
 
 enum class SettingsPage(val title: Int) {
     APPEARANCE(R.string.appearance), PRIVACY(R.string.settings_privacy), NOTIFICATIONS(R.string.settings_notifications),
-    HELP(R.string.settings_help), ACCOUNT(R.string.settings_account),
+    STATUS(R.string.status), HELP(R.string.settings_help), ACCOUNT(R.string.settings_account),
 }
 
 /** Eine Zeile oder Kachel auf der Startseite der Einstellungen. */
@@ -161,6 +161,7 @@ fun SettingsPageScreen(
                     SwitchRow(R.string.settings_call_name, R.string.settings_call_name_hint, "callName", callName, true, settings::setCallNameLocked)
                     FullScreenCallSetting()
                 }
+                SettingsPage.STATUS -> StatusSettings(container)
                 SettingsPage.HELP -> {
                     Group {
                         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -193,4 +194,4 @@ fun ownUsername(container: AppContainer): String =
     produceState("") { value = withContext(Dispatchers.IO) { container.store.username().orEmpty() } }.value
 
 @Composable
-private fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+internal fun Note(text: String) = Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

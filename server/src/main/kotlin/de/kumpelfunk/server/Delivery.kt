@@ -30,9 +30,11 @@ class Delivery(
     private val limiter: RateLimiter,
     private val limits: Limits,
     private val push: Push,
+    private val slips: Slips,
 ) {
     private class Connection(val socket: DefaultWebSocketServerSession) {
         val wake = Channel<Unit>(Channel.CONFLATED)
+        @Volatile var wantsSlips = false
     }
 
     private val connections = ConcurrentHashMap<String, Connection>()
@@ -56,7 +58,8 @@ class Delivery(
                 } catch (_: IllegalArgumentException) {
                     return socket.close(invalid)
                 }
-                handle(session, message)?.let { socket.send(Frame.Text(it.encode())) }
+                if (tooMany(session, message)) return socket.close(busy)
+                handle(session, connection, message)?.let { socket.send(Frame.Text(it.encode())) }
             }
         } finally {
             writer.cancel()
@@ -71,6 +74,9 @@ class Delivery(
         var drainedReported = false
         while (true) {
             if (!accounts.exists(session.accountId)) return connection.socket.close(revoked)
+            // Vor dem Lesen der Umschläge gemerkt: Was der Absender vor einem Zettel bis hierher geschickt hat, etwa
+            // der Schlüssel dazu, ist dann dabei. Ein neuerer Zettel hat selbst geweckt und kommt im nächsten Durchgang.
+            val cutoff = slips.cutoff()
             val envelopes = envelopes(session.accountId, lastEnvelope)
             for ((seq, frame) in envelopes) {
                 connection.socket.send(Frame.Text(frame.encode()))
@@ -82,6 +88,12 @@ class Delivery(
                 connection.socket.send(Frame.Text(frame.encode()))
                 lastReceipt = seq
             }
+            // Zettel erst, wenn kein Rückstand mehr da ist. Eine ersetzte Verbindung verbraucht nichts.
+            if (envelopes.size < BATCH && connection.wantsSlips && connections[session.accountId] === connection) {
+                for (note in slips.take(session.accountId, cutoff)) {
+                    if (deliverable(note, session.accountId)) connection.socket.send(Frame.Text(note.encode()))
+                }
+            }
             val keys = accounts.oneTimeKeyCount(session.accountId)
             if (keys >= KEYS_LOW) {
                 reportedKeys = Int.MAX_VALUE
@@ -90,7 +102,7 @@ class Delivery(
                 reportedKeys = keys
             }
             if (envelopes.size < BATCH && !drainedReported) {
-                val drained = ServerFrame.Drained(push.isRegistered(session.accountId))
+                val drained = ServerFrame.Drained(push.isRegistered(session.accountId), slips = true)
                 connection.socket.send(Frame.Text(drained.encode()))
                 drainedReported = true
             }
@@ -98,7 +110,17 @@ class Delivery(
         }
     }
 
-    private fun handle(session: Session, frame: ClientFrame): ServerFrame? = when (frame) {
+    /**
+     * Dann endet die Verbindung, noch vor dem nächsten Frame: Die App hält eine Rücknahme für angekommen, sobald etwas
+     * beantwortet wird, das danach hinausging, und nach Zetteln fragt sie je Verbindung nur einmal.
+     */
+    private fun tooMany(session: Session, frame: ClientFrame): Boolean = when (frame) {
+        is ClientFrame.DropSlip -> !limiter.allow("slipDrop:" + session.accountId, limits.slipDropsPerMinute)
+        ClientFrame.WantSlips -> !limiter.allow("slipRequest:" + session.accountId, limits.slipRequestsPerMinute)
+        else -> false
+    }
+
+    private fun handle(session: Session, connection: Connection, frame: ClientFrame): ServerFrame? = when (frame) {
         is ClientFrame.Send -> accept(session, frame)
         is ClientFrame.Ack -> {
             acknowledge(session, frame)?.let(::wake)
@@ -108,6 +130,38 @@ class Delivery(
             db.tx { update("DELETE FROM receipts WHERE account_id = ? AND id = ?", session.accountId, frame.id) }
             null
         }
+        is ClientFrame.Slip -> {
+            leaveSlip(session, frame)
+            null
+        }
+        ClientFrame.WantSlips -> {
+            connection.wantsSlips = true
+            connection.wake.trySend(Unit)
+            null
+        }
+        is ClientFrame.DropSlip -> {
+            slips.drop(session.accountId, frame.toAccountId)
+            null
+        }
+    }
+
+    /** Ohne Antwort, was auch geschieht. */
+    private fun leaveSlip(session: Session, frame: ClientFrame.Slip) {
+        if (!limiter.allow("slip:" + session.accountId, limits.slipsPerMinute)) return
+        // Ablegen noch in der Transaktion, damit kein Blockieren, Löschen oder Umzug dazwischen gerät.
+        val left = db.tx {
+            val allowed = query(
+                "SELECT 1 FROM accounts WHERE username = ? AND account_id = ? " +
+                    "AND EXISTS (SELECT 1 FROM accounts WHERE account_id = ?) " +
+                    "AND NOT EXISTS (SELECT 1 FROM blocks WHERE (account_id = ? AND blocked_account = ?) " +
+                    "OR (account_id = ? AND blocked_account = ?))",
+                frame.to, frame.toAccountId, session.accountId,
+                frame.toAccountId, session.accountId, session.accountId, frame.toAccountId,
+            ) { true }.isNotEmpty()
+            if (allowed) slips.put(session.accountId, session.username, frame.toAccountId, frame.body)
+            allowed
+        }
+        if (left) wake(frame.toAccountId)
     }
 
     private fun accept(session: Session, frame: ClientFrame.Send): ServerFrame {
@@ -139,16 +193,17 @@ class Delivery(
                 if (waiting >= limits.waitingPerRecipient || own >= limits.waitingPerSender) return@tx ErrorCodes.BUSY
                 stored = true
                 update(
-                    "INSERT INTO envelopes (id, from_account, from_user, to_account, type, body, created_at) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO envelopes (id, from_account, from_user, to_account, type, body, created_at, quiet) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                     frame.id, session.accountId, session.username, account, frame.type, frame.body, clock.millis(),
+                    frame.quiet,
                 )
             }
             null
         }
         if (error != null) return ServerFrame.Rejected(frame.id, error)
         wake(frame.toAccountId)
-        if (stored) push.notify(frame.toAccountId, connections.containsKey(frame.toAccountId))
+        if (stored && !frame.quiet) push.notify(frame.toAccountId, connections.containsKey(frame.toAccountId))
         return ServerFrame.Accepted(frame.id)
     }
 
@@ -182,6 +237,19 @@ class Delivery(
         }
     }
 
+    /**
+     * Noch einmal direkt vor dem Senden: Der Betreiber löscht in einem eigenen Prozess, und zwischen Abholen und
+     * Senden erreicht auch ein Blockieren den Zettel nicht mehr.
+     */
+    private fun deliverable(note: ServerFrame.Slip, to: String): Boolean = db.tx {
+        query(
+            "SELECT 1 FROM accounts WHERE account_id = ? AND EXISTS (SELECT 1 FROM accounts WHERE account_id = ?) " +
+                "AND NOT EXISTS (SELECT 1 FROM blocks " +
+                "WHERE (account_id = ? AND blocked_account = ?) OR (account_id = ? AND blocked_account = ?))",
+            note.fromAccountId, to, to, note.fromAccountId, note.fromAccountId, to,
+        ) { true }.isNotEmpty()
+    }
+
     private fun receipts(accountId: String, after: Long): List<Pair<Long, ServerFrame>> = db.tx {
         query("SELECT seq, id, kind FROM receipts WHERE account_id = ? AND seq > ? ORDER BY seq LIMIT $BATCH", accountId, after) {
             it.getLong(1) to ServerFrame.Receipt(it.getString(2), ReceiptKind.valueOf(it.getString(3)))
@@ -191,5 +259,6 @@ class Delivery(
     private companion object {
         val revoked = CloseReason(CloseReason.Codes.VIOLATED_POLICY, "revoked")
         val invalid = CloseReason(CloseReason.Codes.CANNOT_ACCEPT, "invalid")
+        val busy = CloseReason(CloseReason.Codes.TRY_AGAIN_LATER, "busy")
     }
 }

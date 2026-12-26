@@ -1,5 +1,7 @@
 package de.kumpelfunk.core.store
 
+import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.status.StatusKeys
 import org.signal.libsignal.protocol.IdentityKey
 import org.signal.libsignal.protocol.IdentityKeyPair
 import org.signal.libsignal.protocol.InvalidKeyIdException
@@ -25,7 +27,7 @@ fun signalAddress(username: String) = SignalProtocolAddress(username, 1)
  * die Regeln für Signal-Schlüssel stehen einmalig hier.
  */
 abstract class KumpelfunkStore : SignalProtocolStore {
-    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INVITATIONS = "invitations"; const val INVITER = "inviter" }
+    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INVITATIONS = "invitations"; const val INVITER = "inviter"; const val SHARING = "statusSharing"; const val STATUS_SENT = "statusSent" }
 
     protected enum class Kind { LOCAL, SESSION, PRE_KEY, SIGNED_PRE_KEY, KYBER_PRE_KEY, USED_BASE_KEY }
 
@@ -49,13 +51,37 @@ abstract class KumpelfunkStore : SignalProtocolStore {
 
     /** Alle Reaktionen eines Chats in Schreibreihenfolge, auch ersetzte. */
     abstract fun reactions(chat: String): List<StoredMessage>
+
+    /**
+     * Für alles, was jemand zu sehen bekommt, auch Mitteilungen: [messages] ohne die, deren Zeit [now] um ist.
+     * [now] kommt von derselben Uhr wie beim Löschen.
+     */
+    fun visibleMessages(chat: String, now: Long): List<StoredMessage> = messages(chat).filterNot { it.isOver(now) }
+
+    /** Ebenso [reactions], denn mit einer Nachricht enden auch die Reaktionen darauf. */
+    fun visibleReactions(chat: String, now: Long): List<StoredMessage> {
+        val over = messages(chat).filter { it.isOver(now) }.map { it.id }.toSet()
+        return reactions(chat).filterNot { it.isOver(now) || (it.content as? Content.Reaction)?.target in over }
+    }
     abstract fun outgoing(id: String): StoredMessage?
+
+    /** Ob in diesem Chat eine eigene Nachricht oder Reaktion steht. Entschlüsselt keinen Inhalt. */
+    abstract fun hasOutgoing(chat: String): Boolean
+
+    /**
+     * Ob in diesem Chat etwas steht, das [StoredMessage.isContact] ist. Fragt nur nach dem Anfang des Inhalts, damit
+     * niemand dafür den ganzen Chat lesen muss.
+     */
+    abstract fun hasContacted(chat: String): Boolean
 
     /** Löscht Nachrichten und Postausgang eines Chats, nicht den Kontakt. Was aus Gruppen an ihn unterwegs ist, bleibt. */
     abstract fun deleteMessages(chat: String)
 
     /** Löscht auch die Reaktionen darauf und alles, was davon noch zu senden wäre. */
     abstract fun deleteMessage(message: StoredMessage)
+
+    /** Wirklich jede Zeile, auch Reaktionen und unsichtbare Chats. Liest keinen Inhalt, ein kaputter stört also nicht. */
+    abstract fun forEachMessage(visit: (chat: String, outgoing: Boolean, id: String) -> Unit)
 
     /** Nachrichten, deren Zeit abgelaufen ist. */
     abstract fun expired(now: Long): List<StoredMessage>
@@ -103,6 +129,26 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     abstract fun wasSeen(from: String, envelopeId: String): Boolean
     abstract fun markSeen(from: String, envelopeId: String, now: Long)
     abstract fun forgetSeen(before: Long)
+
+    // --- Status ---
+
+    /** Ob der eigene Status geteilt wird. Anfangs nicht, und nach jedem Zurücksetzen wieder nicht. */
+    fun statusSharing(): Boolean = get(Kind.LOCAL, SHARING) != null
+    fun saveStatusSharing(on: Boolean) = if (on) put(Kind.LOCAL, SHARING, ByteArray(0)) else remove(Kind.LOCAL, SHARING)
+
+    /** Wer wann zuletzt „abwesend“ oder „nicht stören“ bekam. */
+    internal fun statusSent(): ByteArray? = get(Kind.LOCAL, STATUS_SENT)
+    internal fun saveStatusSent(sent: ByteArray?) =
+        if (sent == null) remove(Kind.LOCAL, STATUS_SENT) else put(Kind.LOCAL, STATUS_SENT, sent)
+
+    /** Getrennt von den Kontakten, damit deren Ersetzen keine Schlüssel verliert. */
+    abstract fun statusKeys(username: String): StatusKeys?
+    abstract fun allStatusKeys(): List<StatusKeys>
+
+    /** Nur die Namen, damit ein unlesbarer Eintrag nicht die ganze Liste verdirbt. */
+    abstract fun statusNames(): List<String>
+    abstract fun saveStatusKeys(keys: StatusKeys)
+    abstract fun deleteStatusKeys(username: String)
 
     // --- eigenes Konto ---
 
@@ -170,6 +216,8 @@ abstract class KumpelfunkStore : SignalProtocolStore {
             // Ein neues Konto über alten Chats behält die gemerkten Codes.
             if (kind != Kind.LOCAL || key != CODE && key != RESTORE && key != HIDDEN) remove(kind, key)
         }
+        // Die Statusschlüssel gehören zum alten Konto. Der Schalter ist oben schon mit entfernt.
+        for (name in statusNames()) deleteStatusKeys(name)
         put(Kind.LOCAL, "identity", identity.serialize())
         put(Kind.LOCAL, "registrationId", registrationId.toString().toByteArray())
         put(Kind.LOCAL, "authPrivate", auth.privateKey.serialize())

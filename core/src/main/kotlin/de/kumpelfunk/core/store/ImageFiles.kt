@@ -10,6 +10,9 @@ interface ImageFiles {
     fun exists(name: String): Boolean
     fun delete(name: String)
     fun clear()
+
+    /** Alle Dateien im Ordner, auch halb geschriebene. Leer, wenn er sich nicht lesen lässt. */
+    fun names(): Set<String>
 }
 
 /** Die id kommt bei empfangenen Nachrichten von außen und darf nie direkt Dateiname sein. */
@@ -24,4 +27,5 @@ class InMemoryImageFiles : ImageFiles {
     override fun exists(name: String) = files.containsKey(name)
     override fun delete(name: String) { files.remove(name) }
     override fun clear() = files.clear()
+    override fun names(): Set<String> = files.keys.toSet()
 }

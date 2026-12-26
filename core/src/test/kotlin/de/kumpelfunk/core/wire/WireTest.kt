@@ -13,7 +13,16 @@ class WireTest {
         val send = ClientFrame.decode(ClientFrame.Send("m1", "bob", "acc", 3, bytes).encode()) as ClientFrame.Send
         assertEquals(listOf("m1", "bob", "acc", 3), listOf(send.id, send.to, send.toAccountId, send.type))
         assertContentEquals(bytes, send.body)
-        for (frame in listOf(ClientFrame.Ack("bob", "m1"), ClientFrame.ReceiptAck("m1"))) {
+        assertEquals(false, send.quiet)
+        val quiet = ClientFrame.Send("m2", "bob", "acc", 3, bytes, quiet = true).encode()
+        assertEquals(true, (ClientFrame.decode(quiet) as ClientFrame.Send).quiet)
+        val slip = ClientFrame.decode(ClientFrame.Slip("bob", "acc", bytes).encode()) as ClientFrame.Slip
+        assertEquals(listOf("bob", "acc"), listOf(slip.to, slip.toAccountId))
+        assertContentEquals(bytes, slip.body)
+        val others = listOf(
+            ClientFrame.Ack("bob", "m1"), ClientFrame.ReceiptAck("m1"), ClientFrame.WantSlips, ClientFrame.DropSlip("acc"),
+        )
+        for (frame in others) {
             assertEquals(frame, ClientFrame.decode(frame.encode()))
         }
     }
@@ -26,9 +35,18 @@ class WireTest {
         val frames = listOf(
             ServerFrame.Accepted("m1"), ServerFrame.Rejected("m1", ErrorCodes.ACCOUNT_CHANGED),
             ServerFrame.Receipt("m1", ReceiptKind.DELIVERED), ServerFrame.Receipt("m2", ReceiptKind.EXPIRED),
-            ServerFrame.KeysLow(7),
+            ServerFrame.KeysLow(7), ServerFrame.Drained(pushRegistered = true, slips = true),
         )
         for (frame in frames) assertEquals(frame, ServerFrame.decode(frame.encode()))
+    }
+
+    @Test
+    fun zettelUeberstehtHinUndZurueck() {
+        val slip = ServerFrame.decode(ServerFrame.Slip("anna", "acc", bytes, 5).encode()) as ServerFrame.Slip
+        assertEquals(listOf("anna", "acc", 5L), listOf(slip.from, slip.fromAccountId, slip.age))
+        assertContentEquals(bytes, slip.body)
+        // Ein alter Server meldet nichts von Zetteln.
+        assertEquals(ServerFrame.Drained(pushRegistered = false), ServerFrame.decode("""{"t":"drained","pushRegistered":false}"""))
     }
 
     @Test

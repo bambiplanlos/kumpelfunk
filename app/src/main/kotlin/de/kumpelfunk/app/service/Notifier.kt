@@ -31,6 +31,8 @@ class Notifier(
     private val title: (chat: String) -> String = { it },
     /** Versteckte Chats melden sich nur mit „Neue Nachricht“, und Antippen öffnet nur die App. */
     private val hidden: (chat: String) -> Boolean = { false },
+    /** „Nicht stören“: Alles erscheint ohne Ton und Vibration. */
+    private val quiet: () -> Boolean = { false },
     private val detail: () -> NotificationDetail,
 ) {
     private val manager = NotificationManagerCompat.from(context)
@@ -51,7 +53,7 @@ class Notifier(
         val builder = base(if (level == NotificationDetail.NONE) null else title(chat), chat.takeIf { !secret })
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(base(null, null).build())
-            .setSilent(silent)
+            .setSilent(silent || quiet())
         if (level == NotificationDetail.NAME_AND_TEXT) {
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.me)).build())
             if (Group.idOf(chat) != null) style.setConversationTitle(title(chat)).setGroupConversation(true)
@@ -73,18 +75,20 @@ class Notifier(
 
     /** Es wartet etwas, konnte aber noch nicht abgeholt werden. */
     @SuppressLint("MissingPermission")
-    fun showGeneric() { if (allowed()) manager.notify(null, MESSAGE_ID, base(null, null).build()) }
+    fun showGeneric() { if (allowed()) manager.notify(null, MESSAGE_ID, base(null, null).setSilent(quiet()).build()) }
 
     /** Wer es ist, steht erst in der App: Den Namen hat sich jemand Unbekanntes ausgesucht. */
     @SuppressLint("MissingPermission")
     fun showRequest(username: String) {
-        if (allowed()) manager.notify(username, REQUEST_ID, base(null, null).setContentText(context.getString(R.string.request_notification)).build())
+        if (!allowed()) return
+        manager.notify(username, REQUEST_ID, base(null, null).setContentText(context.getString(R.string.request_notification)).setSilent(quiet()).build())
     }
 
     /** Ersetzt eine Anfrage derselben Person, die vielleicht noch dasteht. */
     @SuppressLint("MissingPermission")
     fun showJoined(username: String) {
-        if (allowed()) manager.notify(username, REQUEST_ID, base(null, null).setContentText(context.getString(R.string.joined_notification)).build())
+        if (!allowed()) return
+        manager.notify(username, REQUEST_ID, base(null, null).setContentText(context.getString(R.string.joined_notification)).setSilent(quiet()).build())
     }
 
     fun clearRequest(username: String) = manager.cancel(username, REQUEST_ID)

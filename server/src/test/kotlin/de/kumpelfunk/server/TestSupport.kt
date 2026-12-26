@@ -42,7 +42,12 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 
 class TestClock(var now: Instant = Instant.parse("2026-12-19T12:00:00Z")) : Clock() {
-    override fun instant() = now
+    /** Läuft bei jedem Lesen der Uhr. Damit greift ein Test mitten in einen Ablauf des Servers ein. */
+    @Volatile var onRead: () -> Unit = {}
+    override fun instant(): Instant {
+        onRead()
+        return now
+    }
     override fun getZone(): ZoneId = ZoneOffset.UTC
     override fun withZone(zone: ZoneId) = this
     fun advance(duration: Duration) { now += duration }
@@ -81,7 +86,7 @@ class TestSocket(val session: DefaultClientWebSocketSession) {
     suspend fun close() = session.close()
 }
 
-class ServerTest(val http: HttpClient, val db: Database, val clock: TestClock, val dir: Path, val push: Push) {
+class ServerTest(val http: HttpClient, val db: Database, val clock: TestClock, val dir: Path, val push: Push, val slips: Slips) {
     suspend inline fun <reified T> post(path: String, body: T, token: String? = null): HttpResponse =
         http.post(path) {
             contentType(ContentType.Application.Json)
@@ -126,13 +131,14 @@ fun serverTest(
 ) {
     val dir = Files.createTempDirectory("kumpelfunk-test")
     val clock = TestClock()
+    val slips = Slips(clock, limits)
     try {
         Database(dir.resolve("kumpelfunk.db")).use { db ->
             testApplication {
                 lateinit var pusher: Push
-                application { pusher = kumpelfunkModule(db, clock, dir.resolve("blobs"), limits, push, timings, relay = relay) }
+                application { pusher = kumpelfunkModule(db, clock, dir.resolve("blobs"), limits, push, timings, relay = relay, slips = slips) }
                 startApplication()
-                ServerTest(createClient { install(WebSockets) }, db, clock, dir, pusher).block()
+                ServerTest(createClient { install(WebSockets) }, db, clock, dir, pusher, slips).block()
             }
         }
     } finally {

@@ -41,18 +41,23 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Update von 1.17 auf 1.17.1 mit echten Daten. Braucht den Testserver auf dem PC (adb reverse tcp:8080 tcp:8080),
- * und zwar beide Male denselben mit denselben Daten.
+ * Update von 1.17 oder 1.17.1 auf 1.18 mit echten Daten. Braucht den Testserver auf dem PC (adb reverse tcp:8080 tcp:8080),
+ * und zwar beide Male denselben mit denselben Daten. Er muss schon 1.18 sein, sonst gibt es am Ende keinen Status.
  *
  * 1. In der alten App: -e update prepare -e invite <Code für 4 Personen>
  * 2. Die neue App samt Tests darüber installieren, nichts löschen.
  * 3. In der neuen App: -e update check
  *
- * Die Datei muss unverändert auch mit 1.17 kompilieren. Nach einem Fehler in Schritt 3 bleiben die Daten liegen,
+ * In den Ordner der alten App gehört nur diese Datei. Sie muss unverändert auch mit 1.17 und 1.17.1 kompilieren, was es
+ * erst ab 1.18 gibt, prüft [AfterUpdate]. Nach einem Fehler in Schritt 3 bleiben die Daten liegen,
  * für einen neuen Versuch muss es aber wieder bei Schritt 1 losgehen.
  */
 @RunWith(AndroidJUnit4::class)
 class UpdateTest {
+    /** Erst beim Prüfen gesucht, denn in der alten App gibt es die Klasse nicht. Fehlt sie danach, scheitert Schritt 3. */
+    private fun afterUpdate() =
+        Class.forName("de.kumpelfunk.app.StatusAfterUpdate").getDeclaredConstructor().newInstance() as AfterUpdate
+
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val arguments = InstrumentationRegistry.getArguments()
     private val notes = File(context.noBackupFilesDir, PREFIX + "notizen")
@@ -112,12 +117,14 @@ class UpdateTest {
         }
     }
 
-    // --- 1.17 ---
+    // --- 1.17 oder 1.17.1 ---
 
     @Test
     fun vorDemUpdate(): Unit = runBlocking {
         assumeTrue(arguments.getString("update") == "prepare")
         val invite = assertNotNull(arguments.getString("invite"), "-e invite fehlt")
+        assertTrue(version() in VERSION_1_17..VERSION_1_17_1, "Vorbereitet wird in der alten App, 1.17 oder 1.17.1")
+        val keeps = version() >= VERSION_1_17_1
         removeEverything()
         val names = listOf("anna", "bob", "uwe", "eve").map { it + "_" + Random.nextInt(100_000, 999_999) }
         val phones = names.map(::Phone)
@@ -187,8 +194,8 @@ class UpdateTest {
             val shelf = "?" + round.substring(1)
             eventually("drei warten") { a.store.messages(shelf).size == 3 }
             assertEquals(
-                setOf("$bob ${digest(b.key)}", "$uwe ${digest(u.key)}"), a.store.messages(shelf).map { it.sender }.toSet(),
-                "Vermerk nicht wie in 1.17, läuft hier die alte App?",
+                setOf("$bob ${digest(b.key)}", "$uwe ${digest(u.key)}").map { if (keeps) "3 $it" else it }.toSet(),
+                a.store.messages(shelf).map { it.sender }.toSet(), "Vermerk nicht wie in dieser Version",
             )
             assertEquals(1, a.unread(round), "nur die Einladung")
 
@@ -201,7 +208,9 @@ class UpdateTest {
             e.client.sendText(anna, "vom neuen Handy")
             e.client.setTimer(anna, 3_600)
             eventually("Eves Frist wartet") { a.store.messages("?key:$eve").any { it.content is Content.Timer } }
-            assertEquals("2 " + digest(e.key), a.store.messages("?key:$eve").single().sender, "Vermerk nicht wie in 1.17")
+            assertEquals(
+                (if (keeps) "3 " else "2 ") + digest(e.key), a.store.messages("?key:$eve").single().sender, "Vermerk nicht wie in dieser Version",
+            )
             assertContentEquals(e.key, a.store.contact(eve)!!.pendingIdentityKey)
             assertNull(a.store.contact(eve)!!.timer)
             a.container.acceptRequest(eve)
@@ -235,7 +244,7 @@ class UpdateTest {
         }
     }
 
-    // --- 1.17.1 ---
+    // --- 1.18 ---
 
     @Test
     fun nachDemUpdate(): Unit = runBlocking {
@@ -245,7 +254,10 @@ class UpdateTest {
         val lines = saved.readLines()
         val names = lines.take(4)
         val (hike, round, before) = lines.drop(4)
-        assertTrue(version() > before.toInt(), "Es läuft noch dieselbe Version wie bei der Vorbereitung")
+        assertTrue(version() > VERSION_1_17_1, "Es läuft noch die alte App")
+        // Was in 1.17 wartete, kann falsch zugeordnet sein und verfällt sichtbar. Ab 1.17.1 stimmt der Vermerk, und alles kommt an.
+        val keeps = before.toInt() >= VERSION_1_17_1
+        val status = afterUpdate()
         val (anna, bob, uwe, eve) = names
         var phones = names.map(::Phone)
         try {
@@ -253,6 +265,7 @@ class UpdateTest {
 
             // Noch ohne Verbindung: Nichts fehlt, nichts hat sich verändert.
             for (phone in phones) assertEquals(File(notes, phone.name).readText(), phone.inventory().joinToString("\n"), phone.name)
+            status.untouched(phones.map { it.container })
             assertTrue(a.store.contact(bob)!!.verified)
             assertEquals("Bob Arbeit", a.store.contact(bob)!!.nickname)
             assertEquals(listOf("Glück auf", "Danke", "mit Frist", "ungelesen", "schon verschlüsselt", "noch nicht verschlüsselt"), a.texts(bob))
@@ -271,7 +284,7 @@ class UpdateTest {
             assertEquals("nur für uns", b.texts(uwe).single())
             assertTrue(b.store.search("nur für uns").isEmpty())
 
-            // Was in 1.17 hängen blieb, kommt an.
+            // Was in der alten App hängen blieb, kommt an.
             for (phone in phones) phone.online()
             eventually("Annas Postausgang") { b.texts(anna).takeLast(2).toSet() == setOf("schon verschlüsselt", "noch nicht verschlüsselt") }
             eventually("Annas Postausgang zugestellt") { a.state(bob, "schon verschlüsselt") == MessageState.DELIVERED }
@@ -302,17 +315,20 @@ class UpdateTest {
             a.client.acceptGroup(round.substring(1))
             assertEquals(GroupStatus.ACTIVE, a.group(round)!!.status)
             val lost = a.unreadable(round)
-            assertEquals(3, lost.size)
+            assertEquals(if (keeps) 0 else 3, lost.size)
             assertTrue(lost.all { it.content == null && it.sender == null && !it.read && !it.outgoing })
-            assertEquals(listOf<Pair<String?, String>>(bob to "liegt für die Runde beim Server"), a.groupTexts(round))
-            assertEquals(5, a.unread(round), "Einladung, drei unlesbare, eine neue")
+            val kept = if (keeps) listOf(bob to "wartet 1", bob to "wartet 2", uwe to "wartet 3") else emptyList()
+            val expected: List<Pair<String?, String>> = kept + (bob to "liegt für die Runde beim Server")
+            assertEquals(expected.size, a.groupTexts(round).size)
+            assertEquals(expected.toSet(), a.groupTexts(round).toSet())
+            assertEquals(5, a.unread(round), "Einladung, drei von vorher, eine neue")
             assertTrue(a.store.messages(shelf).isEmpty())
             b.client.sendText(round, "nach dem Beitritt")
             eventually("nach dem Beitritt") { listOf(a, u).all { bob to "nach dem Beitritt" in it.groupTexts(round) } }
             u.client.sendText(round, "willkommen")
             eventually("willkommen") { listOf(a, b).all { uwe to "willkommen" in it.groupTexts(round) } }
             assertEquals(7, a.unread(round))
-            assertEquals(3, a.unreadable(round).size)
+            assertEquals(lost.size, a.unreadable(round).size)
             a.container.markRead(round)
             assertEquals(0, a.unread(round))
             a.client.sendText(round, "Anna ist da")
@@ -331,15 +347,17 @@ class UpdateTest {
             assertEquals(MessageState.BLOCKED_KEY_CHANGE, a.state(eve, "wartet auf Bestätigung"))
             assertTrue(patiently { a.client.confirmNewKey(eve) })
             assertContentEquals(e.key, a.store.contact(eve)!!.identityKey)
-            assertNull(a.store.contact(eve)!!.timer)
-            assertEquals(listOf(false), a.timerNotices(eve).map { it.read }, "ein ungelesener Hinweis")
-            assertTrue(a.store.messages(eve).none { it.content is Content.Timer })
+            // Eves Frist gilt jetzt, oder ein ungelesener Hinweis sagt, dass sie unklar ist.
+            val timer = if (keeps) 3_600 else null
+            assertEquals(timer, a.store.contact(eve)!!.timer)
+            assertEquals(if (keeps) emptyList() else listOf(false), a.timerNotices(eve).map { it.read })
+            assertEquals(if (keeps) 1 else 0, a.store.messages(eve).count { it.content is Content.Timer })
             assertTrue(a.store.messages("?key:$eve").isEmpty())
-            assertEquals(3, a.unread(eve), "zwei Texte und der Hinweis")
+            assertEquals(if (keeps) 2 else 3, a.unread(eve), "zwei Texte und vielleicht der Hinweis")
             eventually("wartet auf Bestätigung") { "wartet auf Bestätigung" in e.texts(anna) }
             e.client.sendText(anna, "bestätigt")
             eventually("bestätigt") { "bestätigt" in a.texts(eve) }
-            assertNull(a.store.contact(eve)!!.timer)
+            assertEquals(timer, a.store.contact(eve)!!.timer)
 
             // Niemand warnt vor einem neuen Schlüssel, und Bob ist weiter geprüft.
             for (phone in phones) {
@@ -357,8 +375,8 @@ class UpdateTest {
             phones = names.map(::Phone)
             for (phone in phones) phone.fetch()
             phones.forEachIndexed { n, phone -> assertEquals(history[n], phone.history(), "nach dem Neustart bei ${phone.name}") }
-            assertEquals(1, phones[0].timerNotices(eve).size)
-            assertEquals(3, phones[0].unreadable(round).size)
+            assertEquals(if (keeps) 0 else 1, phones[0].timerNotices(eve).size)
+            assertEquals(lost.size, phones[0].unreadable(round).size)
             for (phone in phones) phone.online()
             for ((n, from) in listOf(1 to bob, 3 to eve)) {
                 phones[n].client.sendText(anna, "nach dem Neustart")
@@ -366,6 +384,10 @@ class UpdateTest {
                 phones[0].client.sendText(from, "auch nach dem Neustart")
                 eventually("auch nach dem Neustart an $from") { "auch nach dem Neustart" in phones[n].texts(anna) }
             }
+
+            // Bis hierher hat niemand etwas eingeschaltet, also teilt auch niemand. Erst auf Wunsch geht es, bei Anna und Bob.
+            status.untouched(phones.map { it.container })
+            status.use(phones[0].container, phones[1].container, phones.drop(2).map { it.container })
 
             // Nur wenn alles stimmt.
             for (phone in phones) phone.container.deleteAccount()
@@ -437,6 +459,9 @@ class UpdateTest {
     }
 
     private companion object {
+        const val VERSION_1_17 = 26
+        const val VERSION_1_17_1 = 27
+
         /** Nicht „ui-test“, das räumen die Oberflächentests weg. */
         const val PREFIX = "update-test-"
         const val NAMES = "namen"
@@ -452,4 +477,13 @@ class UpdateTest {
             throw AssertionError("nicht eingetreten: $what", e)
         }
     }
+}
+
+/** Was erst die neue App kann. Nur mit dem, was es auch in der alten gibt, damit diese Datei dort kompiliert. */
+interface AfterUpdate {
+    /** Das Update hat bei niemandem etwas eingeschaltet. */
+    fun untouched(phones: List<AppContainer>)
+
+    /** Eingeschaltet wirkt es bei [one] und [other], die einander schon geschrieben haben, und bei sonst niemandem. */
+    suspend fun use(one: AppContainer, other: AppContainer, uninvolved: List<AppContainer>)
 }

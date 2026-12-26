@@ -69,8 +69,8 @@ sealed interface CallEvent {
     /** Den beendeten Anruf vom Bildschirm nehmen. */
     data object Dismiss : CallEvent
 
-    /** [phoneBusy], wenn über das normale Telefon oder eine andere App gesprochen wird. */
-    data class Signals(val signals: List<IncomingSignal>, val phoneBusy: Boolean = false) : CallEvent
+    /** [phoneBusy], wenn über das normale Telefon oder eine andere App gesprochen wird. [quiet] bei „Nicht stören“. */
+    data class Signals(val signals: List<IncomingSignal>, val phoneBusy: Boolean = false, val quiet: Boolean = false) : CallEvent
     data class OfferReady(val id: String, val sdp: String) : CallEvent
     data class AnswerReady(val id: String, val sdp: String) : CallEvent
     data class AudioConnected(val id: String) : CallEvent
@@ -118,7 +118,7 @@ class CallMachine(private val elapsed: () -> Long) {
             is CallEvent.Signals -> {
                 // Erst alle Enden: Ein Anruf, der im selben Schwung wieder endet, darf nicht klingeln.
                 for ((from, signal) in event.signals) if (signal.kind == CallSignal.Kind.END) over.add(from, signal.id)
-                for (incoming in event.signals) receive(incoming, event.phoneBusy)
+                for (incoming in event.signals) receive(incoming, event.phoneBusy, event.quiet)
             }
             is CallEvent.OfferReady -> (state as? CallState.Calling)?.takeIf { it.id == event.id && !it.offered }?.let {
                 state = it.copy(offered = true)
@@ -140,9 +140,9 @@ class CallMachine(private val elapsed: () -> Long) {
         }
     }
 
-    private fun MutableList<CallAction>.receive(incoming: IncomingSignal, phoneBusy: Boolean) {
+    private fun MutableList<CallAction>.receive(incoming: IncomingSignal, phoneBusy: Boolean, quiet: Boolean) {
         val (from, signal) = incoming
-        if (signal.kind == CallSignal.Kind.OFFER) return receiveOffer(from, signal, incoming.age, phoneBusy)
+        if (signal.kind == CallSignal.Kind.OFFER) return receiveOffer(from, signal, incoming.age, phoneBusy, quiet)
         val now = state as? CallState.Call ?: return
         if (now.peer != from || now.id != signal.id) return
         when (signal.kind) {
@@ -158,7 +158,7 @@ class CallMachine(private val elapsed: () -> Long) {
         }
     }
 
-    private fun MutableList<CallAction>.receiveOffer(from: String, signal: CallSignal, age: Long, phoneBusy: Boolean) {
+    private fun MutableList<CallAction>.receiveOffer(from: String, signal: CallSignal, age: Long, phoneBusy: Boolean, quiet: Boolean) {
         if (signal.sdp == null || !seen.add(from, signal.id)) return
         val missed = CallAction.Log(from, signal.id, false, EndReason.MISSED, null, signal.video)
         if (over.contains(from, signal.id) || age > MAX_AGE) {
@@ -179,6 +179,12 @@ class CallMachine(private val elapsed: () -> Long) {
         // Wer neu anruft, während sein voriger Anruf noch klingelt, dessen App wurde wohl beendet.
         if (now is CallState.Incoming && now.peer == from) finish(EndReason.MISSED, tell = false)
         val free = state is CallState.Idle || state is CallState.Ended
+        // „Nicht stören“: keine Antwort, sonst erführe der Anrufer davon. Deshalb auch vor „besetzt“ am normalen Telefon,
+        // und auch, wenn es beim Einschalten schon klingelte. Nur ein eigenes Gespräch bleibt „besetzt“.
+        if (quiet && (free || state is CallState.Incoming)) {
+            add(missed)
+            return
+        }
         if (!free || phoneBusy) {
             send(from, signal.id, CallSignal.Kind.END, reason = EndReason.BUSY)
             add(missed)

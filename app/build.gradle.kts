@@ -39,13 +39,13 @@ android {
         applicationId = "de.kumpelfunk.app"
         minSdk = 26
         targetSdk = 36
-        versionCode = 27
-        versionName = "1.17.1"
+        versionCode = 29
+        versionName = "1.18.1"
         for (name in listOf("FIREBASE_PROJECT", "FIREBASE_SENDER", "FIREBASE_APP", "FIREBASE_KEY")) {
             buildConfigField("String", name, "\"${firebase[name].orEmpty()}\"")
         }
         buildConfigField("String", "DEFAULT_SERVER", "\"https://kumpelfunk.de\"")
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        testInstrumentationRunner = "de.kumpelfunk.app.UprightRunner"
     }
     if (!signing.isEmpty) {
         signingConfigs.create("release") {

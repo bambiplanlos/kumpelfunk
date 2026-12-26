@@ -92,6 +92,9 @@ import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.app.images.ImagePreparer
 import de.kumpelfunk.core.client.KeyStanding
 import de.kumpelfunk.core.client.keyStanding
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.platform.LocalConfiguration
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Group
 import de.kumpelfunk.core.store.GroupStatus
@@ -159,13 +162,21 @@ private fun mismatchInGroup(container: AppContainer, username: String): Boolean 
     return found
 }
 
+/** Was klein unter dem Namen steht. Quer teilen sich die Angaben eine Zeile, sonst bliebe unter dem Kopf kaum Platz für den Chat. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun HeaderLines(content: @Composable () -> Unit) {
+    if (LocalConfiguration.current.screenHeightDp < 480) FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) { content() }
+    else Column { content() }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatContent(
     container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit, onVerifyMember: (String) -> Unit,
 ) {
-    /** null, solange noch nichts gelesen ist. */
-    val loaded by remember(username) { container.store.observeMessages(username) }.collectAsStateWithLifecycle(null)
+    /** null, solange noch nichts gelesen ist, auch kurz nach der Rückkehr zur App. */
+    val loaded by remember(username) { container.store.observeMessages(username) }.collectWhileVisible()
     val messages = loaded.orEmpty()
     val groupId = Group.idOf(username)
     val group by remember(username) { container.store.observeGroup(groupId) }.collectAsStateWithLifecycle(null)
@@ -244,6 +255,7 @@ private fun ChatContent(
     val wallpapers by container.wallpapers.chosen.collectAsStateWithLifecycle()
     val wallpaper = container.wallpapers.of(username, wallpapers)
     val photo = wallpaperPhoto(container, wallpaper)
+    val clear = bubbleLimits(wallpaper.background).at(wallpaper.clear)
     val textSize by container.settings.textSize.collectAsStateWithLifecycle()
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var visible by remember { mutableStateOf(false) }
@@ -273,6 +285,8 @@ private fun ChatContent(
     // Die Liste hält sonst die alte Nachricht fest, und neue blieben unsichtbar unter dem Rand.
     // Wer weiter oben liest, wird nur durch eigene Nachrichten nach unten geholt.
     val list = rememberLazyListState()
+    // Die Liste verschwindet, solange die App nicht zu sehen ist. Ein offenes Video und seine Stelle bleiben so.
+    val rows = rememberSaveableStateHolder()
     var highlighted by remember { mutableStateOf<String?>(null) }
     fun jumpTo(id: String) {
         val index = messages.asReversed().indexOfFirst { it.id == id }
@@ -286,6 +300,8 @@ private fun ChatContent(
     val newest = messages.lastOrNull()
     val shown = remember { arrayOfNulls<String>(1) }
     SideEffect {
+        // Noch nicht oder gerade nicht gelesen: Dann ist auch nichts verschwunden.
+        if (loaded == null) return@SideEffect
         val key = newest?.let(::listKey)
         // Ist die bisher letzte Nachricht gelöscht, kam nichts Neues dazu.
         if (key != null && key != shown[0] && (shown[0] == null || messages.any { listKey(it) == shown[0] })) {
@@ -296,6 +312,7 @@ private fun ChatContent(
         shown[0] = key
     }
 
+    val statuses by container.client.statuses.collectAsStateWithLifecycle()
     val chatColor = chatColor(username, title)
     val colorful = LocalStyle.current == AppStyle.COLORFUL
     Scaffold(topBar = { StyledHeader(chatColor) {
@@ -307,18 +324,21 @@ private fun ChatContent(
                     if (groupId == null) Avatar(username, 38.dp, verified = contact?.verified == true, ring = ring) else Avatar(title, 38.dp, user = null, ring = ring)
                     Column {
                         Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.titleMedium)
-                        contact?.takeIf { it.nickname != null }?.let { Text(it.ownTitle, style = MaterialTheme.typography.labelSmall) }
-                        group?.let {
-                            Text(
-                                pluralStringResource(R.plurals.group_people, it.members.size, it.members.size),
-                                style = MaterialTheme.typography.labelSmall,
-                            )
-                        }
-                        (contact?.timer ?: group?.timer)?.let {
-                            Text(
-                                stringResource(R.string.timer_active, timerLabel(LocalContext.current, it)),
-                                style = MaterialTheme.typography.labelSmall,
-                            )
+                        HeaderLines {
+                            statusText(statusFor(contact, statuses))?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
+                            contact?.takeIf { it.nickname != null }?.let { Text(it.ownTitle, style = MaterialTheme.typography.labelSmall) }
+                            group?.let {
+                                Text(
+                                    pluralStringResource(R.plurals.group_people, it.members.size, it.members.size),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                            (contact?.timer ?: group?.timer)?.let {
+                                Text(
+                                    stringResource(R.string.timer_active, timerLabel(LocalContext.current, it)),
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
                         }
                     }
                 }
@@ -341,29 +361,31 @@ private fun ChatContent(
             group?.takeIf { it.status == GroupStatus.ACTIVE }?.let { GroupKeyNotice(container, it, members, onVerifyMember, onContact) }
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 ChatBackdrop(wallpaper, photo, Modifier.matchParentSize(), steady = true)
-                LazyColumn(
-                    Modifier.fillMaxSize().testTag("messages"),
-                    state = list,
-                    reverseLayout = true,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    itemsIndexed(messages.asReversed(), key = { _, message -> listKey(message) }) { index, message ->
-                        val before = messages.getOrNull(messages.lastIndex - index - 1)
-                        // Der Trenner gehört zur Nachricht. Als eigener Eintrag brächte er das Mitlaufen der Liste durcheinander.
-                        Column(Modifier.fillMaxWidth().padding(top = if (follows(before, message)) 2.dp else 8.dp)) {
-                            if (before == null || daysAgo(before.timestamp, message.timestamp) != 0L) {
-                                Pill(dayText(LocalContext.current, message.timestamp, maxOf(now, messages.last().timestamp)))
-                            }
-                            val content = message.content
-                            if (content is Content.Timer) TimerNotice(container, message, content)
-                            else if (content is Content.GroupNotice) Pill(groupNotice(LocalContext.current, message, content, nameLookup()))
-                            else if (content is Content.CallNotice) Pill(callNotice(LocalContext.current, message.outgoing, content))
-                            else {
-                                val answer = canAnswer(message) && contact?.blocked != true && (groupId == null || group?.status == GroupStatus.ACTIVE)
-                                MessageBubble(
-                                    container, player, message, textSize, reactions[message.id], content?.replyTo?.let { byId[it] },
-                                    highlighted == message.id, showSender = message.sender != null && !follows(before, message), onQuote = ::jumpTo, onReply = if (answer) ({ replyTo = message.id }) else null,
-                                )
+                if (loaded != null) rows.SaveableStateProvider("messages") {
+                    LazyColumn(
+                        Modifier.fillMaxSize().testTag("messages"),
+                        state = list,
+                        reverseLayout = true,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        itemsIndexed(messages.asReversed(), key = { _, message -> listKey(message) }) { index, message ->
+                            val before = messages.getOrNull(messages.lastIndex - index - 1)
+                            // Der Trenner gehört zur Nachricht. Als eigener Eintrag brächte er das Mitlaufen der Liste durcheinander.
+                            Column(Modifier.fillMaxWidth().padding(top = if (follows(before, message)) 2.dp else 8.dp)) {
+                                if (before == null || daysAgo(before.timestamp, message.timestamp) != 0L) {
+                                    Pill(dayText(LocalContext.current, message.timestamp, maxOf(now, messages.last().timestamp)))
+                                }
+                                val content = message.content
+                                if (content is Content.Timer) TimerNotice(container, message, content)
+                                else if (content is Content.GroupNotice) Pill(groupNotice(LocalContext.current, message, content, nameLookup()))
+                                else if (content is Content.CallNotice) Pill(callNotice(LocalContext.current, message.outgoing, content))
+                                else {
+                                    val answer = canAnswer(message) && contact?.blocked != true && (groupId == null || group?.status == GroupStatus.ACTIVE)
+                                    MessageBubble(
+                                        container, player, message, textSize, clear, reactions[message.id], content?.replyTo?.let { byId[it] },
+                                        highlighted == message.id, showSender = message.sender != null && !follows(before, message), onQuote = ::jumpTo, onReply = if (answer) ({ replyTo = message.id }) else null,
+                                    )
+                                }
                             }
                         }
                     }
@@ -516,7 +538,7 @@ private fun MessageInput(
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageBubble(
-    container: AppContainer, player: VoicePlayer, message: StoredMessage, textSize: TextSize, reactions: Reactions?,
+    container: AppContainer, player: VoicePlayer, message: StoredMessage, textSize: TextSize, clear: Clear, reactions: Reactions?,
     quoted: StoredMessage?, highlighted: Boolean, showSender: Boolean, onQuote: (String) -> Unit, onReply: (() -> Unit)?,
 ) {
     var menu by remember { mutableStateOf(false) }
@@ -533,6 +555,12 @@ private fun MessageBubble(
     val sender = avatarColor(message.sender ?: message.chat).takeIf { LocalStyle.current == AppStyle.COLORFUL }
     val corners = if (message.outgoing) RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp) else RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp)
     val glow by animateColorAsState(if (highlighted) colors.primary.copy(alpha = .25f) else Color.Transparent, label = "glow")
+    var imageFailed by remember { mutableStateOf(false) }
+    val contentFailed = imageFailed || message.content is Content.Voice && voiceFailed(player, message)
+    // Erst wenn das Leuchten ganz verklungen ist, scheint wieder etwas durch.
+    val glowing = highlighted || glow.alpha > 0f
+    val look = bubbleLook(own, colors, message.outgoing, clear, sender, message.state, glowing, contentFailed)
+    val area by animateColorAsState(look.area, label = "area")
     SwipeToReply(onReply) {
         Column(
             Modifier.fillMaxWidth().clip(corners).background(glow),
@@ -541,43 +569,46 @@ private fun MessageBubble(
             Box {
                 Column(
                     Modifier.widthIn(max = 300.dp).clip(corners)
-                        .background(if (message.outgoing) own.outgoing else incomingBubble(colors, sender))
+                        .background(area)
                         .combinedClickable(
                             interactionSource = null, indication = null, onLongClickLabel = stringResource(R.string.message_actions),
                             onLongClick = openMenu, onClick = {},
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
-                    if (showSender) Text(
-                        displayName(message.sender.orEmpty()), color = if (sender != null) senderOnTint(sender, !colors.isLight()) else senderColor(message.sender.orEmpty(), !colors.isLight()),
-                        style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    )
-                    message.content?.replyTo?.let { id ->
-                        Quote(
-                            quoted, ink,
-                            Modifier.combinedClickable(
-                                onLongClickLabel = stringResource(R.string.message_actions), onLongClick = openMenu,
-                            ) { onQuote(id) }.padding(bottom = 6.dp),
+                    Haloed(look.solid, look.halo) {
+                        if (showSender) Text(
+                            displayName(message.sender.orEmpty()), Modifier.halo(),
+                            color = senderInBubble(avatarColor(message.sender.orEmpty()), tinted = sender != null, dark = !colors.isLight()),
+                            style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                    }
-                    CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {
-                        MessageContent(container, player, message, openMenu)
-                    }
-                    val details = message.outgoing && Group.idOf(message.chat) != null && message.state != MessageState.NOT_DELIVERED
-                    Row(
-                        Modifier.align(Alignment.End).then(
-                            if (details) Modifier.clickable(onClickLabel = stringResource(R.string.delivery_show)) { showDelivery = true }
-                            else Modifier,
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Text(
-                            clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
-                            color = if (message.outgoing) ink else colors.onSurfaceVariant,
-                        )
-                        StateSign(message.state, ink, if (message.outgoing) own.errorOnOutgoing else colors.error, onResend = {
-                            scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
-                        })
+                        message.content?.replyTo?.let { id ->
+                            Quote(
+                                quoted, ink,
+                                Modifier.combinedClickable(
+                                    onLongClickLabel = stringResource(R.string.message_actions), onLongClick = openMenu,
+                                ) { onQuote(id) }.padding(bottom = 6.dp),
+                            )
+                        }
+                        CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {
+                            MessageContent(container, player, message, look.solid, { imageFailed = it }, openMenu)
+                        }
+                        val details = message.outgoing && Group.idOf(message.chat) != null && message.state != MessageState.NOT_DELIVERED
+                        Row(
+                            Modifier.align(Alignment.End).then(
+                                if (details) Modifier.clickable(onClickLabel = stringResource(R.string.delivery_show)) { showDelivery = true }
+                                else Modifier,
+                            ).halo(),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
+                                color = if (message.outgoing) ink else colors.onSurfaceVariant,
+                            )
+                            StateSign(message.state, ink, if (message.outgoing) own.errorOnOutgoing else colors.error, onResend = {
+                                scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
+                            })
+                        }
                     }
                 }
                 MessageMenu(
@@ -627,15 +658,18 @@ private fun TimerNotice(container: AppContainer, message: StoredMessage, content
 }
 
 @Composable
-private fun MessageContent(container: AppContainer, player: VoicePlayer, message: StoredMessage, onLongPress: () -> Unit) {
+private fun MessageContent(
+    container: AppContainer, player: VoicePlayer, message: StoredMessage, solid: Color, onImageFailed: (Boolean) -> Unit, onLongPress: () -> Unit,
+) {
     when (val content = message.content) {
-        is Content.Text -> Text(content.text)
-        is Content.Image -> ChatImage(container, message, content, onLongPress)
-        is Content.Video -> ChatVideo(container, message, content, onLongPress)
-        is Content.Voice -> VoiceMessage(container, player, message, content)
+        is Content.Text -> Text(content.text, Modifier.halo())
+        is Content.Image -> ChatImage(container, message, content, onImageFailed, onLongPress)
+        // Weiße Schrift auf dunklem Grund, auch beim Abspielen im Vollbild. Ein Schein in Blasenfarbe würde sie dort nur trüben.
+        is Content.Video -> Haloed(solid, 0) { ChatVideo(container, message, content, onLongPress) }
+        is Content.Voice -> VoiceMessage(container, player, message, content, solid)
         // Steht als Hinweis ohne Sprechblase im Chat.
         is Content.Timer, is Content.Reaction, is Content.GroupNotice, is Content.CallNotice, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> Unit
-        Content.Unknown -> Text(stringResource(R.string.message_unknown), fontStyle = FontStyle.Italic)
+        Content.Unknown -> Text(stringResource(R.string.message_unknown), Modifier.halo(), fontStyle = FontStyle.Italic)
         null -> Text(stringResource(R.string.message_undecryptable), fontStyle = FontStyle.Italic)
     }
 }

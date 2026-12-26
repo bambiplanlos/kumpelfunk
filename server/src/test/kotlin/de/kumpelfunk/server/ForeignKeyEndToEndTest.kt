@@ -68,7 +68,8 @@ class ForeignKeyEndToEndTest {
         val other = SecondHand(bob, bob.api.keyBundle("anna"))
         other.send("f1", Content.Text("ungeklärt"))
         eventually("Warnung") { anna.store.contact("bob")!!.pendingIdentityKey.contentEquals(other.key) }
-        bob.store.deleteAllSessions("anna")
+        settled(anna, bob, uwe)
+        bob.store.transaction { bob.store.deleteAllSessions("anna") }
         bob.client.sendText("anna", "echt 2")
         eventually("echt 2") { "echt 2" in anna.texts("bob") }
         assertNotNull(anna.store.contact("bob")!!.pendingIdentityKey, "die Warnung bleibt")
@@ -132,6 +133,7 @@ class ForeignKeyEndToEndTest {
         val bob = device("bob").start(scope)
         anna.client.addContact("bob"); bob.client.addContact("anna")
         val old = SecondHand(bob, bob.api.keyBundle("anna"))
+        settled(anna, bob)
         // Das alte Handy war zuerst da, der Schlüssel des Kontos ist der neue.
         anna.store.transaction {
             anna.store.deleteAllSessions("bob")
@@ -140,7 +142,8 @@ class ForeignKeyEndToEndTest {
         old.send("a1", Content.Text("alt 1"))
         eventually("alt 1") { "alt 1" in anna.texts("bob") }
         assertNull(anna.store.contact("bob")!!.pendingIdentityKey)
-        bob.store.deleteAllSessions("anna")
+        settled(anna, bob)
+        bob.store.transaction { bob.store.deleteAllSessions("anna") }
         bob.client.sendText("anna", "neu 1")
         eventually("Warnung") { anna.store.contact("bob")!!.pendingIdentityKey != null && "neu 1" in anna.texts("bob") }
         // Solange nichts geklärt ist, bleibt auch das alte lesbar.

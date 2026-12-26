@@ -59,6 +59,8 @@ class Calls(
     private val voices: CallVoice.Factory,
     elapsed: () -> Long,
     private val phoneBusy: () -> Boolean = { false },
+    /** „Nicht stören“: Dann klingelt kein Anruf. */
+    private val quiet: () -> Boolean = { false },
 ) {
     private val machine = CallMachine(elapsed)
     private val current = MutableStateFlow<CallState>(CallState.Idle)
@@ -89,7 +91,7 @@ class Calls(
 
     init {
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            client.calls.collect { post(CallEvent.Signals(it, phoneBusy())) }
+            client.calls.collect { post(CallEvent.Signals(it, phoneBusy(), quiet())) }
         }
         scope.launch { for (step in work) step() }
         scope.launch {

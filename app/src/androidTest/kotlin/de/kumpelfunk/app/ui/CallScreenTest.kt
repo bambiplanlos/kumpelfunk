@@ -104,7 +104,7 @@ class CallScreenTest {
             ended(EndReason.BUSY) to "Besetzt",
             ended(EndReason.DECLINED) to "Abgelehnt",
             ended(EndReason.MISSED) to "Nicht erreicht",
-            ended(EndReason.MISSED, rang = false) to "Nicht erreicht. Für Anrufe braucht ihr beide mindestens Version 1.13.",
+            ended(EndReason.MISSED, rang = false) to "Nicht erreicht.",
         )) {
             state = next
             compose.waitForIdle()

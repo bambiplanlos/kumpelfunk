@@ -21,15 +21,19 @@ import de.kumpelfunk.app.service.NotificationDetail
 import de.kumpelfunk.app.service.Notifier
 import de.kumpelfunk.core.call.CallState
 import de.kumpelfunk.core.call.Calls
+import de.kumpelfunk.core.client.AttachmentLoads
 import de.kumpelfunk.core.client.ConnectionState
 import de.kumpelfunk.core.client.KumpelfunkClient
+import de.kumpelfunk.core.client.LoadReason
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.net.ServerApi
 import de.kumpelfunk.core.crypto.ScannedCode
+import de.kumpelfunk.core.status.OwnStatus
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Group
+import de.kumpelfunk.core.store.StoredMessage
 import java.io.File
 import java.io.IOException
 import java.time.Clock
@@ -40,6 +44,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
@@ -48,6 +53,8 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.dropWhile
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -57,7 +64,9 @@ import de.kumpelfunk.core.store.title
 import java.io.InputStream
 import java.io.OutputStream
 import android.os.SystemClock
+import de.kumpelfunk.app.security.AppLock
 import de.kumpelfunk.app.security.HiddenDoor
+import de.kumpelfunk.app.security.isShut
 import de.kumpelfunk.app.ui.clearSharedCodes
 
 /** Die Datei mit der Sicherung ließ sich nicht schreiben oder lesen. */
@@ -67,6 +76,10 @@ class BackupFileException(cause: Throwable) : Exception("backup file", cause)
 class AppContainer(
     context: Context, api: ServerApi? = null, name: String = "main",
     val door: HiddenDoor = HiddenDoor(SystemClock::elapsedRealtime),
+    private val lock: AppLock = AppLock(SystemClock::elapsedRealtime),
+    private val deviceSecure: () -> Boolean = { context.getSystemService(KeyguardManager::class.java).isDeviceSecure },
+    /** Ob der Sperrbildschirm von Android zu sehen ist. Auf einem Handy ohne einen solchen immer false. */
+    private val phoneLocked: () -> Boolean = { context.getSystemService(KeyguardManager::class.java).isKeyguardLocked },
 ) {
     private val appContext = context.applicationContext
     private val dir = File(context.noBackupFilesDir, name).apply { mkdirs() }
@@ -80,14 +93,31 @@ class AppContainer(
     private val crypto = SignalCryptoEngine(store)
     private val images = EncryptedImageFiles(File(dir, "images"), vault.key("images"))
     private val backups = Backups(store, crypto, images, Clock.systemUTC())
-    val client = KumpelfunkClient(store, crypto, api ?: HttpServerApi.create { settings.serverUrl }, images, Clock.systemUTC())
+    val client = KumpelfunkClient(
+        store, crypto, api ?: HttpServerApi.create { settings.serverUrl }, images, Clock.systemUTC(),
+        elapsedMillis = SystemClock::elapsedRealtime,
+    )
+
+    private val loads = AttachmentLoads(
+        scope, store::observePresent, { FreeNetwork.isFree(appContext) },
+        // Einmal für alle, denn Android erlaubt nur eine begrenzte Zahl. Ein alter Stand darf später nichts anhalten.
+        FreeNetwork.watch(appContext).shareIn(scope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1),
+        client::loadAttachment,
+    )
+
+    /**
+     * Lädt auch weiter, wenn der Chat nicht mehr zu sehen ist. Nur was dann noch wartet und nicht angetippt wurde,
+     * fällt weg.
+     */
+    suspend fun loadAttachment(message: StoredMessage, reason: LoadReason = LoadReason.TAPPED): ByteArray =
+        if (client.hasAttachment(message)) client.loadAttachment(message) else loads.load(message, reason)
 
     /** Beim letzten Wählen kam schon der Hinweis auf das Datenvolumen. */
     @Volatile var mobileVideoAsked = false
     val callPictures = CallPictures()
     val calls = Calls(
         client, scope, { relay, events -> CallAudio(context, relay, callPictures, events) },
-        SystemClock::elapsedRealtime, ::phoneBusy,
+        SystemClock::elapsedRealtime, ::phoneBusy, { settings.isQuiet() },
     )
     val callRoute = CallRoute(context.applicationContext, calls)
 
@@ -121,7 +151,7 @@ class AppContainer(
 
     val notifier = Notifier(context, title = { chat ->
         Group.idOf(chat)?.let(store::group)?.name ?: store.contact(chat)?.title ?: chat
-    }, hidden = { store.isHidden(it) }, detail = { settings.notificationDetail.value })
+    }, hidden = { store.isHidden(it) }, quiet = { settings.isQuiet() }, detail = { settings.notificationDetail.value })
 
     /** Meldet das Handy zum Wecken an. Nur die echte App setzt das, Tests nicht. */
     var startPush: () -> Unit = {}
@@ -138,7 +168,21 @@ class AppContainer(
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var leaving: Job? = null
 
+    private val presence = Presence(
+        phoneLocked = phoneLocked,
+        unlocked = { !isShut(lock.locked.value, settings.lockEnabled.value, deviceSecure()) },
+        account = { store.username() != null }, report = client::setPresent,
+    )
+
+    private fun tellStatus(now: StatusNow) = client.setOwnStatus(now.status, now.minutes)
+
     init {
+        // Noch vor dem ersten „online“, sonst ginge es trotz „abwesend“ hinaus.
+        tellStatus(settings.statusNow())
+        scope.launch { settings.followStatus(::tellStatus) }
+        scope.launch {
+            merge(lock.locked, settings.lockEnabled, store.observeAccount().distinctUntilChanged()).collect { presence.update() }
+        }
         scope.launch {
             // Schon gelesen ist zum Beispiel eine zurückgenommene Reaktion. Dafür soll es nicht noch einmal klingeln.
             client.incoming.collect {
@@ -147,7 +191,17 @@ class AppContainer(
                 if (it.chat != visibleChat && !muted) synchronized(notifying) { notifier.update(it.chat, unread(it.chat), silent = it.read) }
             }
         }
-        scope.launch { client.requests.collect(notifier::showRequest) }
+        // Was gemeldet wird, muss es noch geben: Nach dem Löschen des Kontos kann hier noch etwas von vorher ankommen.
+        scope.launch {
+            client.requests.collect { synchronized(notifying) { if (store.contact(it)?.request == true) notifier.showRequest(it) } }
+        }
+        scope.launch {
+            try {
+                client.deleteOrphanedFiles()
+            } catch (_: RuntimeException) {
+                // Lässt sich etwas nicht lesen, bleibt alles liegen. Beim nächsten Start noch einmal.
+            }
+        }
         scope.launch {
             // Beim Annehmen noch einmal, denn erst dann darf der Dienst ans Mikrofon.
             calls.state.distinctUntilChangedBy { if (it is CallState.Call && calling(it)) it.id to (it is CallState.Incoming) else null }
@@ -155,6 +209,8 @@ class AppContainer(
                     // Ohne Dienst steht die Mitteilung für sich, dann hört sie nur so auf zu klingeln.
                     if (it !is CallState.Incoming) appContext.getSystemService(NotificationManager::class.java).cancel(CallNotifications.RINGING_ID)
                     if (it !is CallState.Call || !calling(it)) return@collect onCallOver()
+                    // Das Konto ist inzwischen gelöscht.
+                    if (store.username() == null) return@collect calls.hangUp(it.id)
                     holdForCall()
                     showCall(it)
                 }
@@ -169,7 +225,13 @@ class AppContainer(
                 calls.dismiss()
             }
         }
-        scope.launch { client.joined.collect { if (showsInvitation) notifier.clearRequest(it) else notifier.showJoined(it) } }
+        scope.launch {
+            client.joined.collect {
+                synchronized(notifying) {
+                    if (showsInvitation) notifier.clearRequest(it) else if (store.contact(it) != null) notifier.showJoined(it)
+                }
+            }
+        }
         scope.launch {
             client.connection.collect { if (it == ConnectionState.ONLINE) uploadPushToken() }
         }
@@ -194,15 +256,24 @@ class AppContainer(
             }
         }
         val unlocked = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) { scope.launch { refreshNotifications() } }
+            override fun onReceive(context: Context, intent: Intent) {
+                scope.launch {
+                    // Beim Sichtbarwerden galt das Handy vielleicht noch als gesperrt.
+                    presence.update()
+                    refreshNotifications()
+                }
+            }
         }
         ContextCompat.registerReceiver(
             appContext, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
     }
 
-    private fun unread(chat: String) = (store.messages(chat) + store.reactions(chat))
-        .filter { !it.outgoing && !it.read }.sortedBy { it.timestamp }
+    private fun unread(chat: String): List<StoredMessage> {
+        val now = System.currentTimeMillis()
+        return (store.visibleMessages(chat, now) + store.visibleReactions(chat, now))
+            .filter { !it.outgoing && !it.read }.sortedBy { it.timestamp }
+    }
 
     private fun refreshNotifications() = synchronized(notifying) { notifier.refresh(::unread) }
     private fun clearNotification(chat: String) = synchronized(notifying) { notifier.update(chat, emptyList()) }
@@ -246,12 +317,12 @@ class AppContainer(
     fun hide(chat: String, code: String?) {
         if (code != null) store.saveHiddenCode(code)
         check(store.hasHiddenCode()) { "no code" }
-        store.setHidden(chat, true)
+        client.setHidden(chat, true)
         // Eine noch stehende Mitteilung soll Name und Text verlieren.
         refreshNotifications()
     }
 
-    fun unhide(chat: String) = store.setHidden(chat, false)
+    fun unhide(chat: String) = client.setHidden(chat, false)
 
     /** Für einen vergessenen Geheimcode. */
     fun deleteHidden() {
@@ -324,10 +395,12 @@ class AppContainer(
     }
 
     private fun forget() {
+        loads.stop()
         door.close()
         settings.setLastBackup(0)
         settings.setBackupReminder(false)
         settings.setBackupSnooze(0)
+        settings.setOwnStatus(OwnStatus.AUTO)
         wallpapers.clear()
         clearSharedCodes(appContext)
         stopPush()
@@ -335,7 +408,9 @@ class AppContainer(
         settings.pushToken = ""
         settings.uploadedPushToken = ""
         pushBlockedState.value = false
-        notifier.clearAll()
+        (calls.state.value as? CallState.Call)?.let { calls.hangUp(it.id) }
+        // Der Speicher ist schon leer. Wer danach an der Reihe ist, findet nichts mehr zu melden.
+        synchronized(notifying) { notifier.clearAll() }
     }
 
     /** Verbindet, sobald ein Konto da ist. Mehrfache Aufrufe schaden nicht. */
@@ -397,6 +472,10 @@ class AppContainer(
     @Synchronized
     fun setVisible(visible: Boolean, lingerMillis: Long = 30_000) {
         appVisible = visible
+        // „Nicht stören“ kann im Tiefschlaf abgelaufen sein.
+        if (visible) settings.isQuiet()
+        // Beim Verlassen steht die Verbindung noch, so geht „zuletzt online“ noch hinaus.
+        presence.setVisible(visible)
         leaving?.cancel()
         leaving = scope.launch {
             if (visible) {
@@ -416,15 +495,23 @@ class AppContainer(
         }
     }
 
+    /**
+     * Zweiter Anstoß nach dem Entsperren des Handys, falls der Rundruf dazu ausbleibt. Prüft nur nach: Was [setVisible]
+     * nicht gemeldet hat, wird dadurch nicht sichtbar.
+     */
+    fun checkPresence() = presence.update()
+
     /** Google hat geweckt. false, wenn gerade nichts abgeholt werden konnte. */
     suspend fun onWake(): Boolean {
-        if (store.username() == null) return true
-        val fetched = client.fetchOnce(WAKE_TIMEOUT)
-        if (!fetched) {
+        val account = store.accountId() ?: return true
+        if (client.fetchOnce(WAKE_TIMEOUT)) return true
+        synchronized(notifying) {
+            // Beim Abholen gelöscht: Dann wartet nichts mehr.
+            if (store.accountId() != account) return true
             notifier.showGeneric()
-            FetchWorker.schedule(appContext)
         }
-        return fetched
+        FetchWorker.schedule(appContext)
+        return false
     }
 
     private val pushBlockedState = MutableStateFlow(false)

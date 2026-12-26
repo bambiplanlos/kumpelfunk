@@ -1,5 +1,14 @@
 package de.kumpelfunk.app.ui
 
+import de.kumpelfunk.core.client.AttachmentUnavailableException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlin.test.assertEquals
 import kotlinx.coroutines.runBlocking
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
@@ -85,6 +94,50 @@ class ImageMessageTest {
         assertTrue(runCatching { runBlocking { container.client.loadAttachment(gone) } }.isFailure)
         assertFalse(container.client.hasAttachment(gone))
         assertTrue(api.blobs.isEmpty())
+    }
+
+    private fun incoming(): StoredMessage {
+        val (key, data) = BlobCipher.encrypt(jpeg())
+        val id = "b".repeat(43)
+        api.blobs[id] = data
+        val sha = MessageDigest.getInstance("SHA-256").digest(data)
+        container.store.saveContact(Contact("bob"))
+        return StoredMessage("1", "bob", false, Content.Image(id, key, sha, 1, 40, 30), MessageState.RECEIVED, 1, false)
+            .also(container.store::saveMessage)
+    }
+
+    /** Wer die App verlässt, bricht das Laden nicht ab, und bei der Rückkehr beginnt es nicht von vorn. */
+    @Test
+    fun ladenLaeuftOhneZuschauerWeiter() = runBlocking {
+        val message = incoming()
+        val begun = CompletableDeferred<Unit>()
+        val network = CompletableDeferred<Unit>()
+        api.onDownload = { begun.complete(Unit); network.await() }
+        val waiting = launch(Dispatchers.IO) { container.loadAttachment(message) }
+        withTimeout(WAIT) { begun.await() }
+        waiting.cancelAndJoin()
+        val again = async(Dispatchers.IO) { container.loadAttachment(message) }
+        network.complete(Unit)
+        withTimeout(WAIT) { again.await() }
+        assertEquals(1, api.downloads.get())
+        assertTrue(container.client.hasAttachment(message))
+        assertTrue(api.blobs.isEmpty())
+    }
+
+    @Test
+    fun ladenEndetMitNachrichtUndKonto() = runBlocking {
+        for (end in listOf<suspend (StoredMessage) -> Unit>({ container.store.deleteMessage(it) }, { container.deleteAccount() })) {
+            val message = incoming()
+            val begun = CompletableDeferred<Unit>()
+            val stopped = CompletableDeferred<Unit>()
+            api.onDownload = { begun.complete(Unit); try { awaitCancellation() } finally { stopped.complete(Unit) } }
+            val waiting = async(Dispatchers.IO) { runCatching { container.loadAttachment(message) } }
+            withTimeout(WAIT) { begun.await() }
+            end(message)
+            withTimeout(WAIT) { stopped.await() }
+            assertTrue(withTimeout(WAIT) { waiting.await() }.exceptionOrNull() is AttachmentUnavailableException)
+            assertFalse(container.client.hasAttachment(message))
+        }
     }
 
     /** Selbstlöschende Bilder verschwinden auch, während sie groß zu sehen sind. */

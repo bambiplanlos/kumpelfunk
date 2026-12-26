@@ -19,6 +19,7 @@ import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -92,9 +93,10 @@ class CallsTest {
         val voices = CopyOnWriteArrayList<FakeVoice>()
         var gate: CompletableDeferred<Unit>? = null
         var busy = false
+        @Volatile var quiet = false
         val calls = Calls(
             client, scope, { _: RelayResponse, events -> FakeVoice(events, gate, answering).also(voices::add) },
-            { System.nanoTime() / 1_000_000 }, { busy },
+            { System.nanoTime() / 1_000_000 }, { busy }, { quiet },
         )
         @Volatile var run: Job? = null
         private val scope = scope
@@ -186,6 +188,33 @@ class CallsTest {
         anna.calls.dial("bob")
         eventually("besetzt") { (anna.state as? CallState.Ended)?.reason == EndReason.BUSY }
         eventually("verpasst") { bob.notices("anna").size == 1 }
+    }
+
+    @Test
+    fun nichtStoerenBleibtBeimAnruferStill() = calling { anna, bob ->
+        bob.quiet = true
+        anna.calls.dial("bob")
+        eventually("verpasst") { bob.notices("anna").size == 1 }
+        assertFalse(bob.notices("anna").single().read)
+        delay(500)
+        assertTrue(bob.state is CallState.Idle)
+        val calling = anna.state as CallState.Calling
+        assertTrue(calling.offered && !calling.ringing, "$calling")
+    }
+
+    /** So kommt ein Anruf an, wenn die App zu war und Google das Handy weckt. */
+    @Test
+    fun nichtStoerenGiltAuchNachDemWecken() = calling { anna, bob ->
+        bob.run!!.cancelAndJoin()
+        bob.quiet = true
+        anna.calls.dial("bob")
+        eventually("Angebot unterwegs") { (anna.state as? CallState.Calling)?.offered == true }
+        delay(500)
+        assertTrue(bob.client.fetchOnce(10.seconds))
+        eventually("verpasst") { bob.notices("anna").size == 1 }
+        delay(500)
+        assertTrue(bob.state is CallState.Idle)
+        assertEquals(false, (anna.state as CallState.Calling).ringing)
     }
 
     @Test

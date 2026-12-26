@@ -61,7 +61,16 @@ data class StoredMessage(
     val expiresAt: Long? = null,
     /** Wer sie geschrieben hat. Nur bei empfangenen Gruppennachrichten gesetzt. */
     val sender: String? = null,
-)
+) {
+    /** Ihre Zeit ist um, auch wenn sie noch nicht gelöscht ist, etwa weil das Handy schlief. */
+    fun isOver(now: Long) = expiresAt != null && expiresAt <= now
+
+    /** Eine eigene Nachricht. Reaktionen, das Einstellen des Selbstlöschens und Hinweise sind kein Schreiben. */
+    val isWritten: Boolean get() = outgoing && (content is Content.Text || content is Content.Attachment)
+
+    /** Eine eigene Nachricht oder ein eigener Anruf. [Content.CONTACT_STARTS] sagt dasselbe für den Speicher. */
+    val isContact: Boolean get() = isWritten || outgoing && content is Content.CallNotice
+}
 
 enum class GroupStatus { INVITED, ACTIVE, LEFT, REMOVED }
 

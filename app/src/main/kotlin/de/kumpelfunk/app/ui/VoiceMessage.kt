@@ -14,6 +14,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.draw.clip
@@ -52,6 +53,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -132,8 +134,18 @@ fun RecordingBar(recorder: RecorderViewModel, state: RecorderViewModel.State, on
 /** Woran der Abspieler die Nachricht erkennt. */
 fun voiceKey(message: StoredMessage) = "${message.chat}|${message.outgoing}|${message.id}"
 
+/** Ob unter dieser Sprachnachricht gerade ein Fehler steht. Ändert sich nicht mit jedem Schritt der Wiedergabe. */
 @Composable
-fun VoiceMessage(container: AppContainer, player: VoicePlayer, message: StoredMessage, content: Content.Voice) {
+fun voiceFailed(player: VoicePlayer, message: StoredMessage): Boolean {
+    val state = player.state.collectAsStateWithLifecycle()
+    val key = voiceKey(message)
+    val failed by remember(key) { derivedStateOf { state.value.key == key && state.value.error != null } }
+    return failed
+}
+
+/** [bubble] ist die deckende Farbe der Sprechblase. */
+@Composable
+fun VoiceMessage(container: AppContainer, player: VoicePlayer, message: StoredMessage, content: Content.Voice, bubble: Color) {
     val state by player.state.collectAsStateWithLifecycle()
     val key = voiceKey(message)
     val current = state.takeIf { it.key == key }
@@ -145,7 +157,7 @@ fun VoiceMessage(container: AppContainer, player: VoicePlayer, message: StoredMe
     val position = dragged?.let { (it * duration).toInt() } ?: (current?.positionMillis ?: 0).coerceIn(0, duration)
     val speed by container.settings.voiceSpeed.collectAsStateWithLifecycle()
     SideEffect { player.speed = speed.factor }
-    val load: suspend () -> ByteArray = { container.client.loadAttachment(message) }
+    val load: suspend () -> ByteArray = { container.loadAttachment(message) }
     val seek = {
         dragged?.let { player.seek(key, it, claimed, load) }
         dragged = null
@@ -160,8 +172,8 @@ fun VoiceMessage(container: AppContainer, player: VoicePlayer, message: StoredMe
         verticalAlignment = Alignment.CenterVertically,
     ) {
         IconButton({ player.toggle(key, load) }) {
-            if (playing) Icon(painterResource(R.drawable.ic_pause), stringResource(R.string.voice_pause))
-            else Icon(Icons.Default.PlayArrow, stringResource(R.string.voice_play))
+            if (playing) Icon(painterResource(R.drawable.ic_pause), stringResource(R.string.voice_pause), Modifier.haloBacking(4.dp))
+            else Icon(Icons.Default.PlayArrow, stringResource(R.string.voice_play), Modifier.haloBacking(4.dp))
         }
         SeekBar(
             position.toFloat() / duration, "${durationText(position)} / ${durationText(duration)}", Modifier.weight(1f).onSizeChanged { barWidth = it.width.coerceAtLeast(1) },
@@ -169,10 +181,10 @@ fun VoiceMessage(container: AppContainer, player: VoicePlayer, message: StoredMe
             onDone = seek,
         )
         Text(
-            durationText(if (position > 0) position else duration), Modifier.padding(start = 8.dp),
+            durationText(if (position > 0) position else duration), Modifier.padding(start = 8.dp).halo(),
             style = MaterialTheme.typography.labelMedium,
         )
-        SpeedButton(speed) { container.settings.setVoiceSpeed(speed.next()) }
+        SpeedButton(speed, bubble) { container.settings.setVoiceSpeed(speed.next()) }
     }
     current?.error?.let {
         Text(
@@ -195,9 +207,9 @@ private fun SeekBar(value: Float, time: String, modifier: Modifier, onMove: (Flo
             stateDescription = time
         },
         onValueChangeFinished = onDone,
-        thumb = { Box(Modifier.size(14.dp).background(ink, CircleShape)) },
+        thumb = { Box(Modifier.haloBacking(3.dp).size(14.dp).background(ink, CircleShape)) },
         track = { state ->
-            Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+            Canvas(Modifier.haloBacking(4.dp).fillMaxWidth().height(4.dp)) {
                 val y = size.height / 2
                 val mirrored = layoutDirection == LayoutDirection.Rtl
                 fun x(part: Float) = size.width * if (mirrored) 1 - part else part
@@ -209,7 +221,7 @@ private fun SeekBar(value: Float, time: String, modifier: Modifier, onMove: (Flo
 }
 
 @Composable
-private fun SpeedButton(speed: VoiceSpeed, onClick: () -> Unit) {
+private fun SpeedButton(speed: VoiceSpeed, bubble: Color, onClick: () -> Unit) {
     val name = stringResource(
         when (speed) {
             VoiceSpeed.NORMAL -> R.string.voice_speed_1
@@ -220,7 +232,7 @@ private fun SpeedButton(speed: VoiceSpeed, onClick: () -> Unit) {
     val label = stringResource(R.string.voice_speed, name)
     Box(
         Modifier.padding(start = 4.dp).testTag("voice/speed").minimumInteractiveComponentSize()
-            .clip(CircleShape).background(LocalContentColor.current.copy(alpha = .15f))
+            .clip(CircleShape).background(buttonInBubble(LocalContentColor.current, bubble))
             .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp, vertical = 4.dp)
             .clearAndSetSemantics { contentDescription = label },
     ) { Text(name, style = MaterialTheme.typography.labelMedium, maxLines = 1) }

@@ -10,7 +10,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
@@ -18,11 +20,14 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Button
@@ -41,13 +46,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -101,8 +110,6 @@ fun wallpaperName(background: ChatBackground): Int = NAMES.first { it.first == b
 @Composable
 fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) {
     val app = chat == Wallpapers.APP
-    // Hinter Listen steht mehr Text als in einem Chat, deshalb wirkt ein Foto dort schwächer.
-    val newPhoto = Wallpaper(ChatBackground.PHOTO, dim = if (app) 65 else 20)
     val draft = viewModel<WallpaperDraft>(key = "wallpaper/$chat")
     val saved by container.wallpapers.chosen.collectAsStateWithLifecycle()
     val textSize by container.settings.textSize.collectAsStateWithLifecycle()
@@ -118,6 +125,8 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
 
     val common = draft.common || draft.choice == null && chat != null && !app && saved[chat] == null
     val wallpaper = if (draft.common) container.wallpapers.of(null, saved) else draft.choice ?: container.wallpapers.of(chat, saved)
+    // Hinter Listen steht mehr Text als in einem Chat, deshalb wirkt ein Foto dort schwächer.
+    val newPhoto = Wallpaper(ChatBackground.PHOTO, dim = if (app) 65 else 20, clear = wallpaper.clear)
     val stored = wallpaperPhoto(container, wallpaper)
     val photo = if (draft.photo != null && !draft.common && wallpaper.photo == null) draft.photo else stored
     val resolver = LocalContext.current.applicationContext.contentResolver
@@ -138,58 +147,62 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
     }
     fun choose(choice: Wallpaper) { draft.choice = choice; draft.common = false }
 
+    val limits = bubbleLimits(wallpaper.background)
     Scaffold(topBar = {
         PageBar(stringResource(if (app) R.string.app_background else R.string.chat_background), leave)
     }) { padding ->
         Column(Modifier.padding(padding).fillMaxSize().padding(bottom = 16.dp), Arrangement.spacedBy(12.dp)) {
-            Box(Modifier.weight(1f).fillMaxWidth().testTag("wallpaper/" + wallpaper.background)) {
-                if (app) {
-                    if (wallpaper.background != ChatBackground.PLAIN) AppBackdrop(wallpaper, photo, Modifier.matchParentSize())
-                    ExampleList()
-                } else {
-                    ChatBackdrop(wallpaper, photo, Modifier.matchParentSize())
-                    Example(textSize, Modifier.align(Alignment.BottomCenter))
-                }
-            }
-            if (wallpaper.background == ChatBackground.PHOTO && !common) {
-                Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
-                    val label = stringResource(if (app) R.string.background_fade else R.string.background_dim)
-                    Text(label)
-                    Slider(
-                        wallpaper.dim.toFloat(), { choose(wallpaper.copy(dim = it.roundToInt())) },
-                        Modifier.weight(1f).testTag("dim").semantics { contentDescription = label }, valueRange = (if (app) 40f else 0f)..Wallpapers.MAX_DIM.toFloat(),
-                    )
-                }
-                TextButton(
-                    { pick() },
-                    Modifier.align(Alignment.CenterHorizontally), enabled = !state.busy,
-                ) { Text(stringResource(R.string.background_other_photo)) }
-            }
-            LazyRow(Modifier.selectableGroup().testTag("choices"), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (chat != null && !app) item {
-                    val all = container.wallpapers.of(null, saved)
-                    Tile(stringResource(R.string.background_common), common, { draft.common = true }) {
-                        ChatBackdrop(all, wallpaperPhoto(container, all), Modifier.matchParentSize())
+            PreviewAbove(Modifier.weight(1f).fillMaxWidth(), preview = {
+                Box(Modifier.fillMaxWidth().testTag("wallpaper/" + wallpaper.background)) {
+                    if (app) {
+                        if (wallpaper.background != ChatBackground.PLAIN) AppBackdrop(wallpaper, photo, Modifier.matchParentSize())
+                        ExampleList()
+                    } else {
+                        ChatBackdrop(wallpaper, photo, Modifier.matchParentSize())
+                        Example(textSize, limits.at(wallpaper.clear), Modifier.align(Alignment.BottomCenter))
                     }
                 }
-                items(listOf(ChatBackground.PHOTO) + ChatBackground.entries.minus(ChatBackground.PHOTO)) { background ->
-                    val isPhoto = background == ChatBackground.PHOTO
-                    val own = saved[chat ?: Wallpapers.ALL]?.takeIf { it.background == ChatBackground.PHOTO }
-                    Tile(stringResource(wallpaperName(background)), !common && wallpaper.background == background, {
-                        when {
-                            !isPhoto -> choose(Wallpaper(background))
-                            wallpaper.background == ChatBackground.PHOTO && !common -> Unit
-                            draft.photo != null -> choose(newPhoto)
-                            own != null -> choose(own)
-                            else -> pick()
+            }) {
+                if (hasPicture(wallpaper.background) && !common && !app) Percent(
+                    stringResource(R.string.background_clear), "clear", limits.of(wallpaper.clear), 0..limits.most,
+                ) { choose(wallpaper.copy(clear = it)) }
+                if (wallpaper.background == ChatBackground.PHOTO && !common) {
+                    Percent(
+                        stringResource(if (app) R.string.background_fade else R.string.background_dim), "dim", wallpaper.dim,
+                        (if (app) 40 else 0)..Wallpapers.MAX_DIM,
+                    ) { choose(wallpaper.copy(dim = it)) }
+                    TextButton(
+                        { pick() },
+                        Modifier.align(Alignment.CenterHorizontally), enabled = !state.busy,
+                    ) { Text(stringResource(R.string.background_other_photo)) }
+                }
+                LazyRow(Modifier.selectableGroup().testTag("choices"), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (chat != null && !app) item {
+                        val all = container.wallpapers.of(null, saved)
+                        Tile(stringResource(R.string.background_common), common, { draft.common = true }) {
+                            ChatBackdrop(all, wallpaperPhoto(container, all), Modifier.matchParentSize())
                         }
-                    }) {
-                        val picture = if (!isPhoto) null else draft.photo ?: own?.let { wallpaperPhoto(container, it) }
-                        ChatBackdrop(Wallpaper(background), picture, Modifier.matchParentSize())
-                        if (isPhoto && picture == null) Icon(Icons.Default.Add, null, Modifier.align(Alignment.Center))
+                    }
+                    items(listOf(ChatBackground.PHOTO) + ChatBackground.entries.minus(ChatBackground.PHOTO)) { background ->
+                        val isPhoto = background == ChatBackground.PHOTO
+                        val own = saved[chat ?: Wallpapers.ALL]?.takeIf { it.background == ChatBackground.PHOTO }
+                        Tile(stringResource(wallpaperName(background)), !common && wallpaper.background == background, {
+                            when {
+                                !isPhoto -> choose(Wallpaper(background, clear = wallpaper.clear))
+                                wallpaper.background == ChatBackground.PHOTO && !common -> Unit
+                                draft.photo != null -> choose(newPhoto)
+                                own != null -> choose(own)
+                                else -> pick()
+                            }
+                        }) {
+                            val picture = if (!isPhoto) null else draft.photo ?: own?.let { wallpaperPhoto(container, it) }
+                            ChatBackdrop(Wallpaper(background), picture, Modifier.matchParentSize())
+                            if (isPhoto && picture == null) Icon(Icons.Default.Add, null, Modifier.align(Alignment.Center))
+                        }
                     }
                 }
             }
+            // Außerhalb, damit Fehler und Knopf immer zu sehen sind.
             state.error?.let { Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error) }
             Button(
                 {
@@ -200,6 +213,50 @@ fun WallpaperScreen(container: AppContainer, chat: String?, onDone: () -> Unit) 
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp), enabled = !state.busy && (draft.choice != null || draft.common),
             ) { Text(stringResource(R.string.background_apply)) }
         }
+    }
+}
+
+/**
+ * Die Vorschau bekommt allen Platz, den die Bedienung darunter übrig lässt, aber nie weniger, als ihr Beispiel braucht.
+ * Reicht es nicht für beides, lässt es sich zusammen schieben.
+ */
+@Composable
+private fun PreviewAbove(modifier: Modifier, preview: @Composable () -> Unit, controls: @Composable ColumnScope.() -> Unit) = BoxWithConstraints(modifier) {
+    val room = constraints.maxHeight
+    Layout(
+        listOf(preview, { Column(verticalArrangement = Arrangement.spacedBy(12.dp), content = controls) }),
+        Modifier.verticalScroll(rememberScrollState()),
+    ) { (above, below), outer ->
+        val width = outer.maxWidth
+        val gap = 12.dp.roundToPx()
+        val lower = below.single().measure(Constraints(minWidth = width, maxWidth = width))
+        val height = maxOf(room - gap - lower.height, above.single().minIntrinsicHeight(width))
+        val upper = above.single().measure(Constraints.fixed(width, height))
+        layout(width, height + gap + lower.height) {
+            upper.place(0, 0)
+            lower.place(0, height + gap)
+        }
+    }
+}
+
+@Composable
+private fun largeFont() = LocalDensity.current.fontScale > 1.3f
+
+/** Lange Beschriftungen brechen um, damit der Regler breit bleibt. Bei sehr großer Schrift steht er darunter. */
+@Composable
+private fun Percent(label: String, tag: String, value: Int, range: IntRange, onChange: (Int) -> Unit) {
+    val slider = @Composable { modifier: Modifier ->
+        Slider(
+            value.toFloat(), { onChange(it.roundToInt()) }, modifier.testTag(tag).semantics { contentDescription = label; stateDescription = "$value %" },
+            valueRange = range.first.toFloat()..range.last.toFloat(),
+        )
+    }
+    if (largeFont()) Column(Modifier.padding(horizontal = 16.dp)) {
+        Text(label)
+        slider(Modifier.fillMaxWidth())
+    } else Row(Modifier.padding(horizontal = 16.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+        Text(label, Modifier.widthIn(max = 130.dp))
+        slider(Modifier.weight(1f))
     }
 }
 
@@ -220,19 +277,26 @@ private fun ExampleList() = MaterialTheme(onBackdrop(MaterialTheme.colorScheme))
 }
 
 @Composable
-private fun Example(size: TextSize, modifier: Modifier) = Column(modifier.fillMaxWidth().padding(12.dp), Arrangement.spacedBy(6.dp)) {
+private fun Example(size: TextSize, clear: Clear, modifier: Modifier) = Column(modifier.fillMaxWidth().padding(12.dp), Arrangement.spacedBy(6.dp)) {
     val colors = MaterialTheme.colorScheme
-    Text(
-        stringResource(R.string.background_example),
-        Modifier.clip(RoundedCornerShape(16.dp, 16.dp, 16.dp, 5.dp)).background(incomingBubble(colors)).padding(horizontal = 12.dp, vertical = 8.dp),
-        color = colors.onSurface, style = messageStyle(size),
-    )
-    Text(
-        stringResource(R.string.appearance_preview),
-        Modifier.align(Alignment.End).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp)).background(styleColors().outgoing)
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        color = styleColors().onOutgoing, style = messageStyle(size),
-    )
+    val own = styleColors()
+    val incoming = bubbleLook(own, colors, outgoing = false, clear)
+    Haloed(incoming.solid, incoming.halo) {
+        Text(
+            stringResource(R.string.background_example),
+            Modifier.clip(RoundedCornerShape(16.dp, 16.dp, 16.dp, 5.dp)).background(incoming.area).padding(horizontal = 12.dp, vertical = 8.dp).halo(),
+            color = colors.onSurface, style = messageStyle(size),
+        )
+    }
+    val outgoing = bubbleLook(own, colors, outgoing = true, clear)
+    Haloed(outgoing.solid, outgoing.halo) {
+        Text(
+            stringResource(R.string.appearance_preview),
+            Modifier.align(Alignment.End).clip(RoundedCornerShape(16.dp, 16.dp, 5.dp, 16.dp)).background(outgoing.area)
+                .padding(horizontal = 12.dp, vertical = 8.dp).halo(),
+            color = own.onOutgoing, style = messageStyle(size),
+        )
+    }
 }
 
 @Composable

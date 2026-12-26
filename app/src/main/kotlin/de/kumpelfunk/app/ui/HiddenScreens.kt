@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -38,6 +39,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.core.store.Group
 import de.kumpelfunk.core.store.HiddenCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -46,7 +48,8 @@ import kotlinx.coroutines.withContext
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HiddenScreen(container: AppContainer, onBack: () -> Unit, onOpen: (String) -> Unit) {
-    val chats by remember { container.store.observeChats(hidden = true) }.collectAsStateWithLifecycle(null)
+    val chats by remember { container.store.observeChats(hidden = true) }.collectWhileVisible()
+    val scroll = rememberLazyListState()
     val task = viewModel<TaskViewModel>(key = "hiddenCode")
     val state by task.state.collectAsStateWithLifecycle()
     var changing by rememberSaveable { mutableStateOf(false) }
@@ -60,7 +63,7 @@ fun HiddenScreen(container: AppContainer, onBack: () -> Unit, onOpen: (String) -
             state.error?.let { Text(stringResource(it), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.error) }
             val list = chats ?: return@Column
             if (list.isEmpty()) Hint(stringResource(R.string.hidden_empty))
-            LazyColumn { items(list, key = { it.username }) { ChatRow(it) { onOpen(it.username) } } }
+            LazyColumn(state = scroll) { items(list, key = { it.username }) { ChatRow(it) { onOpen(it.username) } } }
         }
     }
     if (changing) CodeDialog(R.string.hidden_change_code, R.string.save, { changing = false }) { code ->
@@ -83,9 +86,14 @@ fun HideRow(container: AppContainer, chat: String, hidden: Boolean) {
         if (hidden) task.start { container.unhide(chat); "" } else asking = true
     }
     if (!asking) return
-    if (hasCode == false) CodeDialog(R.string.hidden_new_code, R.string.hide_confirm, { asking = false }) { code ->
+    // Gruppen haben keinen Status.
+    val note = if (Group.idOf(chat) == null) stringResource(R.string.hide_status) else null
+    if (hasCode == false) CodeDialog(R.string.hidden_new_code, R.string.hide_confirm, { asking = false }, note) { code ->
         task.start { container.hide(chat, code); "" }
-    } else ConfirmDialog(stringResource(R.string.hide_question), stringResource(R.string.hide_explain), R.string.hide_confirm, { asking = false }) {
+    } else ConfirmDialog(
+        stringResource(R.string.hide_question), listOfNotNull(stringResource(R.string.hide_explain), note).joinToString("\n\n"),
+        R.string.hide_confirm, { asking = false },
+    ) {
         task.start { container.hide(chat, null); "" }
     }
 }
@@ -117,7 +125,7 @@ fun HiddenSettings(container: AppContainer) {
 
 /** Zweimal eintippen, denn ein vertippter Code wäre wie ein vergessener. */
 @Composable
-private fun CodeDialog(title: Int, action: Int, onDismiss: () -> Unit, onCode: (String) -> Unit) {
+private fun CodeDialog(title: Int, action: Int, onDismiss: () -> Unit, note: String? = null, onCode: (String) -> Unit) {
     // Bewusst nicht gesichert.
     var first by remember { mutableStateOf("") }
     var second by remember { mutableStateOf("") }
@@ -128,6 +136,7 @@ private fun CodeDialog(title: Int, action: Int, onDismiss: () -> Unit, onCode: (
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp)) {
                 Text(stringResource(R.string.hidden_code_explain))
+                note?.let { Text(it) }
                 // Als Passwort, damit die Tastatur ihn sich nicht merkt.
                 val keyboard = KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Password)
                 OutlinedTextField(

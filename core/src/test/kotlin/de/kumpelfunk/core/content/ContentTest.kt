@@ -2,6 +2,8 @@ package de.kumpelfunk.core.content
 
 import de.kumpelfunk.core.call.CallSignal
 import de.kumpelfunk.core.call.EndReason
+import de.kumpelfunk.core.store.MessageState
+import de.kumpelfunk.core.store.StoredMessage
 import org.junit.jupiter.api.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -112,5 +114,22 @@ class ContentTest {
         assertEquals(state, old.encode().decodeToString())
         val new = Content.InGroup("g", "i", Content.GroupState("G", listOf("anna"), "anna", 1, keys = mapOf("anna" to "k")), keys = mapOf("anna" to "k"))
         assertEquals(new, Content.decode(new.encode()))
+    }
+
+    /** Der Speicher der App fragt nur nach diesem Anfang. */
+    @Test
+    fun anfangVerraetObEsEineNachrichtOderEinAnrufIst() {
+        val blob = ByteArray(32)
+        val contents = listOf(
+            Content.Text("hallo"), Content.Image("b", blob, blob, 1, 1, 1), Content.Voice("b", blob, blob, 1, 1),
+            Content.Video("b", blob, blob, 1, 1, 1, 1, blob), Content.CallNotice(EndReason.HANGUP),
+            Content.Reaction("1", "👍"), Content.Timer(60), Content.Unknown, Content.GroupLeave,
+            Content.GroupNotice(Content.GroupChange.TIMER_UNSURE), Content.GroupState("Runde", listOf("anna"), "anna", 1),
+            Content.InGroup("g", "i", Content.Text("hallo")),
+        )
+        for (content in contents) {
+            val message = StoredMessage("1", "bob", true, content, MessageState.SENT, 1, true)
+            assertEquals(message.isContact, Content.CONTACT_STARTS.any(content.encode().decodeToString()::startsWith), "$content")
+        }
     }
 }

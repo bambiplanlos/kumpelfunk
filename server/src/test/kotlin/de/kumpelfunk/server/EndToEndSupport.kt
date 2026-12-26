@@ -10,11 +10,14 @@ import de.kumpelfunk.core.crypto.Decrypted
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.net.ServerApi
+import de.kumpelfunk.core.store.ImageFiles
+import de.kumpelfunk.core.status.StatusKeys
 import de.kumpelfunk.core.store.InMemoryImageFiles
 import de.kumpelfunk.core.store.InMemoryKumpelfunkStore
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.OutboxItem
 import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.KeyBundle
 import de.kumpelfunk.core.wire.KeyUpload
 import de.kumpelfunk.core.wire.RegisterRequest
@@ -23,6 +26,7 @@ import de.kumpelfunk.core.wire.SignedKeysUpload
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +42,17 @@ import kotlinx.coroutines.withTimeout
 internal class FaultyApi(private val real: ServerApi) : ServerApi by real {
     var onIncoming: suspend (ServerFrame) -> ServerFrame? = { it }
 
+    /** Alles, was dieses Handy auf die Leitung gegeben hat. */
+    val sent = CopyOnWriteArrayList<ClientFrame>()
+
+    /** Läuft, wenn alle Prüfungen vorbei sind, der Frame aber noch nicht hinaus ist. */
+    var beforeSend: (ClientFrame) -> Unit = {}
+
+    /** Diese Frames gehen in eine tote Leitung, ohne dass es jemand merkt. */
+    var lost: (ClientFrame) -> Boolean = { false }
+
+    override suspend fun send(frame: ClientFrame) { beforeSend(frame); sent += frame; if (!lost(frame)) real.send(frame) }
+
     var downloadDelay = 0L
 
     /** Das Netz ist weg, ohne dass es jemand merkt: Nichts kommt mehr an. */
@@ -48,8 +63,12 @@ internal class FaultyApi(private val real: ServerApi) : ServerApi by real {
 
     override suspend fun uploadBlob(data: ByteArray): String { uploads++; duringUpload(); return real.uploadBlob(data) }
 
+    var onDeleteBlob: () -> Unit = {}
+    override suspend fun deleteBlob(id: String) { onDeleteBlob(); real.deleteBlob(id) }
+
+    var logins = 0
     override suspend fun login(username: String, sign: (ByteArray) -> ByteArray) =
-        if (offline) throw IOException("offline") else real.login(username, sign)
+        if (offline) throw IOException("offline") else real.login(username, sign).also { logins++ }
 
 
     override suspend fun uploadSignedKeys(keys: SignedKeysUpload) { onSignedKeys(); real.uploadSignedKeys(keys) }
@@ -79,22 +98,89 @@ internal class FaultyApi(private val real: ServerApi) : ServerApi by real {
         real.connect(onOpen) { frame -> if (!deaf) onIncoming(frame)?.let { onFrame(it) } }
 }
 
+/** Bilder auf dem Handy, mit Eingriff genau beim Schreiben und beim Auflisten. */
+internal class WatchedImages(private val real: ImageFiles = InMemoryImageFiles()) : ImageFiles by real {
+    var afterWrite: () -> Unit = {}
+    var beforeNames: () -> Unit = {}
+    override fun write(name: String, jpeg: ByteArray) { real.write(name, jpeg); afterWrite() }
+    override fun names(): Set<String> { beforeNames(); return real.names() }
+}
+
 internal class Device(test: ServerTest, val name: String) {
     var beforeSave: () -> Unit = {}
+
+    /** Der Eintrag zum Status dieses Kontakts lässt sich nicht lesen, bis er überschrieben oder gelöscht wird. */
+    @Volatile var unreadableStatus: String? = null
+
+    /** Läuft einmal gleich nach der nächsten Transaktion, auch nach einer gescheiterten. */
+    @Volatile var afterTransaction: (() -> Unit)? = null
+    var unreadableMessages = false
+    val contactedAsked = AtomicInteger()
+
+    /** Der Vermerk über schon gesendete „abwesend“-Zettel ist kein JSON. */
+    @Volatile var unreadableSent = false
+
+    /** Läuft einmal, nachdem das Aufräumen die Nachrichten gelesen hat. */
+    var afterMessagesRead: (() -> Unit)? = null
     val store = object : InMemoryKumpelfunkStore() {
         override fun saveMessage(message: StoredMessage) { beforeSave(); super.saveMessage(message) }
+        override fun forEachMessage(visit: (chat: String, outgoing: Boolean, id: String) -> Unit) {
+            if (unreadableMessages) error("unlesbar") else {
+                super.forEachMessage(visit)
+                afterMessagesRead?.let { afterMessagesRead = null; it() }
+            }
+        }
+        override fun <T> transaction(block: () -> T): T = try {
+            super.transaction(block)
+        } finally {
+            afterTransaction?.let { afterTransaction = null; it() }
+        }
+        /** Fragt nur der Status, einmal je Kontakt ohne Schlüssel. */
+        override fun hasContacted(chat: String) = super.hasContacted(chat).also { contactedAsked.incrementAndGet() }
+        override fun statusKeys(username: String) = if (username == unreadableStatus) error("unlesbar") else super.statusKeys(username)
+
+        override fun get(kind: Kind, key: String) =
+            if (unreadableSent && key == "statusSent") "kein json".toByteArray() else super.get(kind, key)
+
+        /** Wie beim Lesen aus der Datenbank: Eine kaputte Zeile verdirbt auch die ganze Liste. */
+        override fun allStatusKeys() = super.allStatusKeys().also { all -> check(all.none { it.username == unreadableStatus }) { "unlesbar" } }
+        override fun saveStatusKeys(keys: StatusKeys) {
+            super.saveStatusKeys(keys)
+            if (keys.username == unreadableStatus) unreadableStatus = null
+        }
+        override fun deleteStatusKeys(username: String) {
+            super.deleteStatusKeys(username)
+            if (username == unreadableStatus) unreadableStatus = null
+        }
     }
-    val images = InMemoryImageFiles()
+    val images = WatchedImages()
     val api = FaultyApi(HttpServerApi(test.http) { "http://localhost" })
 
     /** Alles, was dieses Handy entschlüsseln konnte, auch was die App nie anzeigt. */
     val opened = CopyOnWriteArrayList<String>()
-    private val crypto = object : CryptoEngine by SignalCryptoEngine(store, test.clock) {
-        private val real = SignalCryptoEngine(store, test.clock)
+    private val clock = test.clock
+    private fun newCrypto(real: CryptoEngine = SignalCryptoEngine(store, clock)) = object : CryptoEngine by real {
         override fun decrypt(username: String, message: Ciphertext) = real.decrypt(username, message).also { opened += it.decodeToString() }
     }
-    val backups = Backups(store, crypto, images, test.clock)
-    val client = KumpelfunkClient(store, crypto, api, images, test.clock, busyRetryMillis = 300)
+    private var crypto: CryptoEngine = newCrypto()
+    var backups = Backups(store, crypto, images, clock)
+        private set
+
+    /** Vergangene Zeit dieses Handys, unabhängig von der Uhr. */
+    @Volatile var elapsed = 0L
+    private fun newClient() = KumpelfunkClient(
+        store, crypto, api, images, clock, busyRetryMillis = 300, elapsedMillis = { elapsed }, statusTickMillis = 50,
+    )
+    var client = newClient()
+        private set
+
+    /** Android hat die App beendet: Nur was gespeichert ist, bleibt. */
+    suspend fun reopen() {
+        stop()
+        crypto = newCrypto()
+        backups = Backups(store, crypto, images, clock)
+        client = newClient()
+    }
     private var job: Job? = null
 
     fun start(scope: CoroutineScope) = apply { job = scope.launch(Dispatchers.Default) { client.run() } }
@@ -121,6 +207,22 @@ internal suspend fun eventually(what: String, seconds: Int = 10, condition: () -
     } catch (_: Exception) {
         error("nicht eingetreten: $what")
     }
+}
+
+/**
+ * Alles Verschickte ist beim Gegenüber verarbeitet und quittiert, nichts wartet mehr. Erst dann darf ein Test hinter
+ * den laufenden Apps in die Speicher greifen: Schon der Name nach dem Hinzufügen bringt sonst eine Sitzung zurück.
+ */
+internal suspend fun settled(vararg devices: Device) = eventually("Ruhe") {
+    fun quiet() = devices.all { device ->
+        val done = device.api.sent.mapNotNull { (it as? ClientFrame.ReceiptAck)?.id }.toSet()
+        // Ohne Empfänger ist es nur eine Nachfrage des Status beim Server, dafür gibt es keine Quittung.
+        device.store.outbox().isEmpty() && device.api.sent.all { it !is ClientFrame.Send || it.to.isEmpty() || it.id in done }
+    }
+    fun count() = devices.map { it.api.sent.size }
+    // Zweimal, denn die letzte Nachricht des einen kann beim anderen noch eine auslösen.
+    val before = count()
+    quiet() && quiet() && count() == before
 }
 
 internal fun states(messages: List<StoredMessage>) = messages.map { it.state }.toSet()

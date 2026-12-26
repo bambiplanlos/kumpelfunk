@@ -3,9 +3,11 @@ package de.kumpelfunk.app.data
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import de.kumpelfunk.core.call.EndReason
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.crypto.Ciphertext
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
+import de.kumpelfunk.core.status.StatusKeys
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Delivery
 import de.kumpelfunk.core.store.Group
@@ -28,6 +30,10 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import net.zetetic.database.sqlcipher.SQLiteDatabase
 import org.junit.After
 import org.junit.Before
@@ -57,6 +63,62 @@ class SqlKumpelfunkStoreTest {
     private fun bundle(name: String, keys: KeyUpload) = KeyBundle(
         "acc-$name", keys.identityKey, keys.registrationId, keys.signedPreKey, keys.kyberPreKey, keys.oneTimeKeys[0],
     )
+
+    /** Die offene Suche rechnet nur bei Nachrichten, Verstecktem und Anfragen neu, auch wenn das in einer Transaktion geschah. */
+    @Test
+    fun offeneSucheFolgtNachrichtenVerstecktemUndAnfragen() = open().use { store ->
+        store.saveContact(Contact("bob"))
+        store.saveMessage(text("1", "Hafen"))
+        runBlocking {
+            val found = Channel<List<String>>(Channel.UNLIMITED)
+            val run = launch { store.observeSearch("Hafen").collect { hits -> found.send(hits.map { it.id }) } }
+            suspend fun next() = withTimeout(5_000) { found.receive() }
+            assertEquals(listOf("1"), next())
+            store.savePicture("bob", byteArrayOf(1))
+            delay(1_000)
+            assertTrue(found.tryReceive().isFailure, "Ein Profilbild ändert an den Treffern nichts")
+            store.transaction { store.saveMessage(text("2", "Hafen", time = 2)) }
+            assertEquals(listOf("2", "1"), next())
+            store.setHidden("bob", true)
+            assertEquals(emptyList(), next())
+            store.setHidden("bob", false)
+            assertEquals(listOf("2", "1"), next())
+            store.saveContact(Contact("bob", request = true))
+            assertEquals(emptyList(), next())
+            store.saveContact(Contact("bob"))
+            assertEquals(listOf("2", "1"), next())
+            store.deleteMessages("bob")
+            assertEquals(emptyList(), next())
+            run.cancel()
+        }
+    }
+
+    /** Schlief das Handy über die Frist, steht Abgelaufenes noch in der Datenbank, aber nirgends mehr auf dem Bildschirm. */
+    @Test
+    fun abgelaufenesIstNirgendsMehrZuSehen() = runBlocking {
+        var now = 99L
+        SqlKumpelfunkStore(File(dir, "a.db"), key) { now }.use { store ->
+            store.saveContact(Contact("bob"))
+            store.saveContact(Contact("uwe"))
+            store.saveMessage(text("1", "Hafen alt"))
+            val over = text("2", "Hafen geheim", time = 2).copy(expiresAt = 100)
+            store.saveMessage(over)
+            store.saveMessage(text("3", "Hafen", chat = "uwe").copy(expiresAt = 100))
+            store.saveMessage(StoredMessage("r", "bob", false, Content.Reaction("2", "👍"), MessageState.RECEIVED, 3, false))
+            suspend fun chats() = store.observeChats().first().associate { it.username to (it.last?.id to it.unread) }
+            assertEquals(mapOf("bob" to ("2" to 2), "uwe" to ("3" to 1)), chats())
+            assertEquals(listOf("3", "2", "1"), store.search("Hafen").map { it.id })
+            assertEquals(listOf("r"), store.observeReactions("bob").first().map { it.id })
+            assertTrue(store.observePresent(over).first())
+            now = 100
+            assertEquals(mapOf("bob" to ("1" to 1), "uwe" to (null to 0)), chats(), "die letzte noch gültige zählt")
+            assertEquals(listOf("1"), store.search("Hafen").map { it.id })
+            assertEquals(listOf("1"), store.observeMessages("bob").first().map { it.id })
+            assertTrue(store.observeReactions("bob").first().isEmpty())
+            assertFalse(store.observePresent(over).first())
+            assertEquals(listOf("2", "3"), store.expired(now).map { it.id }, "zum Löschen bleibt es auffindbar")
+        }
+    }
 
     @Test
     fun sucheNimmtZeichenWoertlich() = open().use { store ->
@@ -91,6 +153,8 @@ class SqlKumpelfunkStoreTest {
             for (name in listOf("bob", "carla")) store.saveContact(Contact(name))
             store.saveGroup(group)
             for (chat in listOf("bob", "carla", group.chat)) store.saveMessage(text("1", "Hafen", chat = chat))
+            // Gegenprobe: Bis zum Verstecken dürfte sein Status zu sehen sein.
+            assertEquals(setOf("bob", "carla"), runBlocking { store.observeChats().first() }.filter { it.showsStatus }.map { it.username }.toSet())
             store.setHidden("bob", true)
             store.setHidden(group.chat, true)
         }
@@ -99,7 +163,9 @@ class SqlKumpelfunkStoreTest {
             runBlocking {
                 assertEquals(setOf("bob", group.chat), store.observeHidden().first())
                 assertEquals(listOf("carla"), store.observeChats().first().map { it.username })
-                assertEquals(setOf("bob", group.chat), store.observeChats(hidden = true).first().map { it.username }.toSet())
+                val hidden = store.observeChats(hidden = true).first()
+                assertEquals(setOf("bob", group.chat), hidden.map { it.username }.toSet())
+                assertTrue(hidden.none { it.showsStatus })
                 assertEquals(listOf("carla"), store.observeContacts().first().map { it.username })
             }
             assertEquals(listOf("carla"), store.search("hafen").map { it.chat })
@@ -182,7 +248,7 @@ class SqlKumpelfunkStoreTest {
         val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
         SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
             for (sql in listOf(
-                "ALTER TABLE chat_groups DROP COLUMN key_marks", "DROP TABLE group_peers", "PRAGMA user_version = 8",
+                "ALTER TABLE chat_groups DROP COLUMN key_marks", "DROP TABLE group_peers", "DROP TABLE status_keys", "PRAGMA user_version = 8",
             )) db.execSQL(sql)
         }
         repeat(2) { open().use { assertEquals(group, it.group("g")) } }
@@ -211,6 +277,66 @@ class SqlKumpelfunkStoreTest {
         }
     }
 
+    @Test
+    fun statusSchluesselUeberlebenNeustartUndVerschwindenBeimZuruecksetzen() {
+        val own = ByteArray(32) { 1 }
+        val theirs = ByteArray(32) { 2 }
+        open().use { store ->
+            store.saveAccount("anna", "acc")
+            store.saveContact(Contact("bob", "b", byteArrayOf(1), verified = true))
+            store.saveMessage(text("1", "bleibt"))
+        }
+        // Der Stand von Version 9, noch ohne Statusschlüssel.
+        System.loadLibrary("sqlcipher")
+        val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
+        SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
+            for (sql in listOf("DROP TABLE status_keys", "PRAGMA user_version = 9")) db.execSQL(sql)
+        }
+        open().use { store ->
+            assertEquals("anna", store.username())
+            assertTrue(store.contact("bob")!!.verified)
+            assertEquals(Content.Text("bleibt"), store.messages("bob").single().content)
+            assertFalse(store.statusSharing())
+            assertTrue(store.allStatusKeys().isEmpty())
+            store.saveStatusSharing(true)
+            store.saveStatusKeys(StatusKeys("bob", own, 7, null, 0, null))
+            store.saveStatusKeys(StatusKeys("bob", own, Long.MAX_VALUE, theirs, 9, "b"))
+            store.saveStatusKeys(StatusKeys("uwe", null, 0, null, 0, null))
+            store.saveContact(store.contact("bob")!!.copy(blocked = true))
+        }
+        open().use { store ->
+            assertTrue(store.statusSharing())
+            val bob = store.statusKeys("bob")!!
+            assertContentEquals(own, bob.own)
+            assertContentEquals(theirs, bob.theirs)
+            assertEquals(Long.MAX_VALUE, bob.ownNumber)
+            assertEquals(9, bob.theirNumber)
+            assertEquals("b", bob.dropAccount)
+            val uwe = store.statusKeys("uwe")!!
+            assertNull(uwe.own)
+            assertNull(uwe.theirs)
+            assertNull(uwe.dropAccount)
+            assertEquals(listOf("bob", "uwe"), store.allStatusKeys().map { it.username })
+            assertEquals(listOf("bob", "uwe"), store.statusNames())
+            store.deleteStatusKeys("uwe")
+            assertNull(store.statusKeys("uwe"))
+            store.saveStatusSharing(false)
+            assertFalse(store.statusSharing())
+            store.saveStatusSharing(true)
+            // Ein neues Konto über alten Chats fängt ohne Status an.
+            SignalCryptoEngine(store).createAccountKeys()
+            assertFalse(store.statusSharing())
+            assertTrue(store.allStatusKeys().isEmpty())
+            store.saveStatusSharing(true)
+            store.saveStatusKeys(StatusKeys("bob", own, 1, theirs, 1, null))
+            store.wipe()
+        }
+        open().use { store ->
+            assertFalse(store.statusSharing())
+            assertTrue(store.allStatusKeys().isEmpty())
+        }
+    }
+
     private fun reaction(id: String, emoji: String?, outgoing: Boolean) =
         text(id, "", outgoing).copy(content = Content.Reaction("1", emoji))
 
@@ -235,6 +361,44 @@ class SqlKumpelfunkStoreTest {
             assertTrue(store.reactions("bob").isEmpty())
             assertTrue(store.outbox().isEmpty())
         }
+    }
+
+    /** Dieselbe Prüfung wie im InMemoryKumpelfunkStoreTest. */
+    @Test
+    fun eigeneNachrichtWirdAuchOhneLesbarenInhaltGefunden() = open().use { store ->
+        store.saveMessage(text("1", "von bob"))
+        store.saveMessage(reaction("2", "👍", outgoing = false))
+        assertFalse(store.hasOutgoing("bob"))
+        store.saveMessage(reaction("3", "👍", outgoing = true))
+        assertTrue(store.hasOutgoing("bob"))
+        store.saveMessage(text("4", "", outgoing = true, chat = "uwe").copy(content = null))
+        assertTrue(store.hasOutgoing("uwe"))
+        store.deleteMessages("bob")
+        assertFalse(store.hasOutgoing("bob"))
+    }
+
+    /** Dieselbe Prüfung wie im InMemoryKumpelfunkStoreTest: Reaktion, Selbstlöschen und Hinweise sind kein Schreiben. */
+    @Test
+    fun geschriebenOderAngerufenZaehltNurEchtes() = open().use { store ->
+        val blob = ByteArray(32)
+        val contact = mapOf(
+            "text" to Content.Text("hallo"), "image" to Content.Image("b", blob, blob, 1, 1, 1),
+            "voice" to Content.Voice("b", blob, blob, 1, 1), "video" to Content.Video("b", blob, blob, 1, 1, 1, 1, ByteArray(20_000)),
+            "call" to Content.CallNotice(EndReason.HANGUP),
+        )
+        val service = mapOf(
+            "reaction" to Content.Reaction("1", "👍"), "timer" to Content.Timer(60), "none" to null, "unknown" to Content.Unknown,
+            "notice" to Content.GroupNotice(Content.GroupChange.TIMER_UNSURE),
+            "invitation" to Content.GroupState("Runde", listOf("anna"), "anna", 1),
+        )
+        for ((chat, content) in contact + service) {
+            store.saveMessage(text("in", "", chat = chat).copy(content = content))
+            assertFalse(store.hasContacted(chat), "fremdes: $chat")
+            store.saveMessage(text("out", "", outgoing = true, chat = chat).copy(content = content))
+            assertEquals(chat in contact, store.hasContacted(chat), chat)
+        }
+        store.deleteMessages("text")
+        assertFalse(store.hasContacted("text"))
     }
 
     @Test
@@ -483,11 +647,32 @@ class SqlKumpelfunkStoreTest {
         assertFalse(String(first, Charsets.ISO_8859_1) in stored)
     }
 
+    /** Danach richtet sich, welche Dateien bleiben. Fehlte hier etwas, ginge ein Bild verloren. */
+    @Test
+    fun jedeNachrichtWirdGenannt() {
+        val store = SqlKumpelfunkStore(File(dir, "alle.db"), key)
+        val rows = listOf(
+            StoredMessage("1", "bob", true, Content.Text("a"), MessageState.SENT, 1, true),
+            StoredMessage("1", "bob", false, null, MessageState.UNDECRYPTABLE, 1, true),
+            StoredMessage("2", "bob", false, Content.Reaction("1", "👍"), MessageState.RECEIVED, 1, true),
+            StoredMessage("3", "#gruppe", false, Content.Text("b"), MessageState.RECEIVED, 1, true, sender = "uwe"),
+            StoredMessage("4", "?key:eve", false, Content.Timer(5), MessageState.RECEIVED, 1, true),
+        )
+        rows.forEach(store::saveMessage)
+        val found = mutableListOf<Triple<String, Boolean, String>>()
+        store.forEachMessage { chat, outgoing, id -> found += Triple(chat, outgoing, id) }
+        assertEquals(rows.map { Triple(it.chat, it.outgoing, it.id) }.toSet(), found.toSet())
+        assertEquals(rows.size, found.size)
+        store.close()
+    }
+
     @Test
     fun bilderLiegenVerschluesselt() {
         val files = EncryptedImageFiles(File(dir, "images"), key)
         val jpeg = "JPEG-INHALT-7431".toByteArray()
+        assertEquals(emptySet(), files.names())
         files.write("abc", jpeg)
+        assertEquals(setOf("abc"), files.names())
         assertContentEquals(jpeg, files.read("abc"))
         assertNull(files.read("fehlt"))
         val stored = File(dir, "images").listFiles()!!.single()

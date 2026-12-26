@@ -24,6 +24,14 @@ data class Limits(
     val uploadTime: Duration = 3.hours,
     /** So viel Platz bleibt auf der Festplatte immer frei, für Datenbank, Sicherung und andere Dienste. */
     val freeDiskBytes: Long = 2L * 1024 * 1024 * 1024,
+    val slipsPerMinute: Int = 600,
+    /** Beim Ausschalten geht je Kontakt eine Rücknahme hinaus, nach jeder neuen Verbindung alle unbestätigten noch einmal. */
+    val slipDropsPerMinute: Int = 10_000,
+    /** Die App fragt einmal je Verbindung. Jede Frage liest die Datenbank. */
+    val slipRequestsPerMinute: Int = 300,
+    /** Zettel liegen im Arbeitsspeicher, deshalb je Empfänger und insgesamt begrenzt. */
+    val waitingSlipsPerRecipient: Int = 500,
+    val waitingSlips: Int = 100_000,
 )
 
 private val LOOPBACK = setOf("127.0.0.1", "0:0:0:0:0:0:0:1", "::1", "localhost")

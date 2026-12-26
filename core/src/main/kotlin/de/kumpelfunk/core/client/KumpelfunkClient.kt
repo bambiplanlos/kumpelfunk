@@ -15,6 +15,9 @@ import de.kumpelfunk.core.crypto.SessionExpiredException
 import de.kumpelfunk.core.crypto.UndecryptableException
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.ServerApi
+import de.kumpelfunk.core.status.OwnStatus
+import de.kumpelfunk.core.status.SeenStatus
+import de.kumpelfunk.core.status.StatusSharing
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Delivery
 import de.kumpelfunk.core.store.Group
@@ -47,6 +50,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -63,6 +67,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import de.kumpelfunk.core.media.Mp4Cleaner
 import kotlinx.serialization.builtins.ListSerializer
@@ -110,6 +115,9 @@ class KumpelfunkClient(
     private val images: ImageFiles,
     private val clock: Clock,
     private val busyRetryMillis: Long = 60_000,
+    /** Läuft gleichmäßig weiter, auch wenn jemand die Uhr verstellt. Auf dem Handy muss sie im Tiefschlaf mitzählen. */
+    elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000 },
+    statusTickMillis: Long = 30_000,
 ) {
     private val connectionState = MutableStateFlow(ConnectionState.OFFLINE)
     val connection: StateFlow<ConnectionState> = connectionState.asStateFlow()
@@ -144,6 +152,12 @@ class KumpelfunkClient(
     private val greeting = Mutex()
     private val outboxWake = Channel<Unit>(Channel.CONFLATED)
     private val imageLoading = Mutex()
+
+    /** Für sich, denn ein großes Video lädt auch weiter, wenn man den Chat verlässt, und hielte sonst jedes Foto auf. */
+    private val videoLoading = Mutex()
+
+    /** Anhänge, die gerade geschrieben werden. Zu eigenen gibt es dabei noch keine Nachricht. */
+    private val writing: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
     /** Es gibt immer höchstens eine Verbindung. */
     private val connecting = Mutex()
@@ -276,6 +290,9 @@ class KumpelfunkClient(
         val reachable = store.contacts().filter { it.identityKey != null && it.pendingIdentityKey == null && !it.blocked }
         val direct = reachable.map { it.username }.filter { store.messages(it).isNotEmpty() || store.reactions(it).isNotEmpty() }
         if (direct.isNotEmpty()) enqueueGroup(HELLO, direct, hello)
+        // Seit der Sicherung kann jemand ein Bild bekommen haben, von dem hier nichts steht. Es ließe sich nie mehr entfernen.
+        val unsure = direct.filter { store.contact(it)?.hasPicture == false }
+        if (unsure.isNotEmpty()) sendPicture(null, unsure)
         val greeted = direct.toMutableSet()
         for (group in store.groups()) {
             if (group.status != GroupStatus.ACTIVE) continue
@@ -374,9 +391,10 @@ class KumpelfunkClient(
             val before = store.contact(name)!!
             store.saveContact(before.copy(listed = true, request = false, name = before.name ?: displayName?.let(::cleanNickname)))
             tellName(name, secret)
+            if (!before.listed || before.request) renewPicture(name)
             store.contact(name)!!
         }
-        outboxWake.trySend(Unit)
+        offerStatus()
         return contact
     }
 
@@ -387,8 +405,9 @@ class KumpelfunkClient(
             val contact = store.contact(username)?.takeIf { it.request } ?: return@transaction
             store.saveContact(contact.copy(request = false))
             tellName(username)
+            renewPicture(username)
         }
-        outboxWake.trySend(Unit)
+        offerStatus()
     }
 
     /** Blockiert und vergisst alles. Wer die Person später doch will, scannt ihren Code. */
@@ -426,7 +445,10 @@ class KumpelfunkClient(
             store.transaction {
                 val contact = store.contact(username) ?: Contact(username)
                 store.saveContact(contact.copy(pendingIdentityKey = scannedKey, verified = false))
+                // Schon jetzt, denn das Bestätigen kann noch scheitern.
+                status.check(username)
             }
+            status.wake()
         }
         return confirmNewKey(username) && verify(username, scannedKey)
     }
@@ -443,9 +465,10 @@ class KumpelfunkClient(
             when {
                 bundle.identityKey.contentEquals(pending) -> {
                     dropOrphans(username)
+                    status.revoke(username)
                     crypto.acceptIdentity(username, pending)
-                    // Ein neues Handy hat das Profilbild nicht mehr. Es geht mit der nächsten Nachricht mit.
-                    store.saveContact(store.contact(username)!!.copy(hasPicture = false, knowsName = false))
+                    // Ein neues Handy hat das Profilbild nicht mehr. Es geht mit der nächsten Nachricht mit, wenn nicht schon eins wartet.
+                    store.saveContact(store.contact(username)!!.copy(hasPicture = pictureWaiting(username), knowsName = false))
                     if (!crypto.hasSession(username)) crypto.startSession(username, bundle)
                     store.saveContact(store.contact(username)!!.copy(accountId = bundle.accountId))
                     releaseConfirmed(username, pending)
@@ -463,7 +486,7 @@ class KumpelfunkClient(
             announceGroupsTo(username)
             true
         }
-        outboxWake.trySend(Unit)
+        offerStatus()
         return accepted
     }
 
@@ -474,6 +497,7 @@ class KumpelfunkClient(
         if (!crypto.sessionKey(username).contentEquals(contact.identityKey)) crypto.endSession(username)
         // Was inzwischen unter dem richtigen Schlüssel kam, gilt jetzt auch.
         releaseConfirmed(username, contact.identityKey!!)
+        offerStatus()
     }
 
     /** Braucht Netz, denn erst der Server hält Nachrichten wirklich auf. */
@@ -484,8 +508,14 @@ class KumpelfunkClient(
             if (e.status != 404) throw e // Das Konto gibt es nicht mehr, es genügt, sich den Namen zu merken.
         }
         store.transaction {
-            store.saveContact((store.contact(username) ?: Contact(username)).copy(blocked = blocked, listed = true))
+            // Wer vorher nicht in der Liste stand, kommt auch durch das Aufheben nicht hinein.
+            val before = store.contact(username) ?: Contact(username, listed = false)
+            store.saveContact(before.copy(blocked = blocked))
+            if (before.blocked && !blocked) renewPicture(username)
+            status.check(username)
         }
+        status.wake()
+        if (blocked) outboxWake.trySend(Unit) else offerStatus()
     }
 
     /** Löscht Nachrichten und Bilder eines Chats auf diesem Handy. Der Kontakt bleibt. */
@@ -498,8 +528,10 @@ class KumpelfunkClient(
                 if (store.group(id)?.status == GroupStatus.ACTIVE) return@let
                 store.group(id)?.let(::forgetGroup)
             }
+            status.chatDeleted(username)
             messages
         }
+        status.wake()
         for (message in messages) images.delete(imageName(message.chat, message.outgoing, message.id))
     }
 
@@ -514,7 +546,9 @@ class KumpelfunkClient(
             store.transaction {
                 store.deleteMessages(UNCONFIRMED + contact.username)
                 store.contact(contact.username)?.let { store.saveContact(it.copy(hidden = false, listed = false, nickname = null)) }
+                status.check(contact.username)
             }
+            status.wake()
         }
         store.removeHiddenCode()
     }
@@ -555,6 +589,43 @@ class KumpelfunkClient(
 
     private fun timer(chat: String) = Group.idOf(chat)?.let { store.group(it)?.timer } ?: store.contact(chat)?.timer
 
+    // --- Status ---
+
+    private val status = StatusSharing(store, clock, elapsedMillis, statusTickMillis, ::mayCall) { to, key ->
+        enqueueGroup(StatusSharing.CHAT + to, listOf(to), Content.Reaction("", null, status = key))
+    }
+
+    /** Status der Kontakte, die ihren teilen. Leer, solange man selbst nicht teilt. Steht nur im Arbeitsspeicher. */
+    val statuses: StateFlow<Map<String, SeenStatus>> = status.statuses
+
+    /** Nur wer teilt, sieht den Status anderer. Beim Ausschalten bekommen alle, die den Schlüssel haben, eine Absage. */
+    fun setStatusSharing(on: Boolean) = status.setSharing(on)
+
+    /**
+     * Gilt bis zum nächsten Aufruf, [validMinutes] ist die Restdauer. Die Auswahl merkt sich die App und nennt sie nach
+     * jedem Start. Vorher geht nichts hinaus, sonst verriete ein Start „online“, obwohl „abwesend“ gewählt ist.
+     */
+    fun setOwnStatus(status: OwnStatus, validMinutes: Int? = null) = this.status.setOwn(status, validMinutes)
+
+    /** Ob man die App gerade offen und entsperrt vor sich hat. */
+    fun setPresent(present: Boolean) = status.setPresent(present)
+
+    /** Wer versteckt ist, bekommt keinen Status mehr, erfährt davon aber nichts. */
+    fun setHidden(chat: String, hidden: Boolean) {
+        store.transaction {
+            store.setHidden(chat, hidden)
+            status.check(chat)
+        }
+        status.wake()
+        if (hidden) outboxWake.trySend(Unit) else offerStatus()
+    }
+
+    /** Jemand darf den Status jetzt vielleicht bekommen. Das Angebot macht der nächste Durchgang des Postausgangs. */
+    private fun offerStatus() {
+        status.unsettled()
+        outboxWake.trySend(Unit)
+    }
+
     // --- Konto ---
 
     /** Erst der Server, dann das Handy: Scheitert der Server, bleibt alles, wie es war. */
@@ -572,6 +643,7 @@ class KumpelfunkClient(
     fun resetLocal() {
         store.wipe()
         images.clear()
+        status.reset()
         connectionState.value = ConnectionState.OFFLINE
     }
 
@@ -615,8 +687,11 @@ class KumpelfunkClient(
     private fun sendAttachment(to: String, data: ByteArray, content: Content.Attachment): String {
         requireNotBlocked(to)
         val id = UUID.randomUUID().toString()
-        images.write(imageName(to, true, id), data)
-        return enqueue(to, content, id)
+        val name = imageName(to, true, id)
+        return whileWriting(name) {
+            images.write(name, data)
+            enqueue(to, content, id)
+        }
     }
 
     /** Setzt oder ersetzt die eigene Reaktion. Dieselbe noch einmal nimmt sie zurück. */
@@ -661,13 +736,27 @@ class KumpelfunkClient(
     private fun withoutUpload(content: Content): Content =
         if (content is Content.Attachment) content.withBlob(NOT_UPLOADED, ByteArray(0), ByteArray(0)) else content
 
-    /** Lädt Bild oder Sprachnachricht einmalig vom Server und danach nur noch vom Gerät. */
-    suspend fun loadAttachment(message: StoredMessage): ByteArray {
+    /**
+     * Lädt Bild oder Sprachnachricht einmalig vom Server und danach nur noch vom Gerät. [beforeStart] kommt erst, wenn
+     * kein anderes Laden mehr vorher dran ist, und kann es mit einer Ausnahme noch verhindern.
+     */
+    suspend fun loadAttachment(message: StoredMessage, beforeStart: () -> Unit = {}): ByteArray {
+        if (isOver(message)) throw AttachmentUnavailableException()
         val name = imageName(message.chat, message.outgoing, message.id)
         images.read(name)?.let { return it }
         // Nur ein Abruf zur Zeit: Der erste löscht die Datei vom Server, der zweite fände nichts mehr.
-        return imageLoading.withLock { images.read(name) ?: download(message, name) }
+        val loading = if (message.content is Content.Video) videoLoading else imageLoading
+        return loading.withLock {
+            images.read(name) ?: run {
+                beforeStart()
+                download(message, name)
+            }
+        }
     }
+
+    /** Ob die Zeit um, aber noch nichts gelöscht ist. Fragt den Speicher, denn [message] kann von vor dem Lesen sein. */
+    private fun isOver(message: StoredMessage) = store.expired(clock.millis())
+        .any { it.chat == message.chat && it.outgoing == message.outgoing && it.id == message.id }
 
     private suspend fun download(message: StoredMessage, name: String): ByteArray {
         val content = message.content as? Content.Attachment
@@ -683,13 +772,14 @@ class KumpelfunkClient(
         } catch (_: UndecryptableException) {
             throw AttachmentUnavailableException()
         }
-        images.write(name, plain)
+        whileWriting(name) { images.write(name, plain) }
         // Beim Laden gelöscht oder abgelaufen: Dann darf auch die Datei nicht bleiben, weder hier noch auf dem Server.
-        val gone = !store.hasIncoming(message.chat, message.id)
+        val gone = !store.hasIncoming(message.chat, message.id) || isOver(message)
         if (gone) images.delete(name)
         // In einer Gruppe brauchen die anderen die Datei noch. Der Server löscht sie nach 30 Tagen.
+        // Hier liegt sie schon, also auch dann, wenn das Laden gerade abgebrochen wird.
         if (Group.idOf(message.chat) == null) try {
-            api.deleteBlob(content.blobId)
+            withContext(NonCancellable) { api.deleteBlob(content.blobId) }
         } catch (_: ApiRejected) {
         } catch (_: IOException) {
             // Der Server löscht es spätestens nach 30 Tagen selbst.
@@ -698,13 +788,58 @@ class KumpelfunkClient(
         return plain
     }
 
-    private suspend fun upload(message: StoredMessage, content: Content.Attachment) {
+    /** Gibt die Kennung auf dem Server zurück. */
+    private suspend fun upload(message: StoredMessage, content: Content.Attachment): String {
         val plain = images.read(imageName(message.chat, true, message.id)) ?: throw AttachmentUnavailableException()
         val (key, data) = BlobCipher.encrypt(plain)
         val blobId = authorized { api.uploadBlob(data) }
         store.transaction {
             // Beim Hochladen gelöscht: Speichern brächte die Nachricht zurück.
             if (store.outgoing(message.id) != null) store.saveMessage(message.copy(content = content.withBlob(blobId, key, sha256(data))))
+        }
+        return blobId
+    }
+
+    private suspend fun discardUpload(blobId: String) {
+        try {
+            authorized { api.deleteBlob(blobId) }
+        } catch (_: Exception) {
+            // Der Server löscht es spätestens nach 30 Tagen selbst.
+            currentCoroutineContext().ensureActive()
+        }
+    }
+
+    /**
+     * Räumt verschlüsselte Dateien weg, zu denen es keine Nachricht mehr gibt, etwa nach einem Absturz beim Löschen.
+     * Gelöschtes kommt nicht wieder, deshalb bleibt im Zweifel alles liegen. Wirft, wenn sich die Nachrichten nicht lesen lassen.
+     */
+    fun deleteOrphanedFiles() {
+        // Erst die Dateien, dann was gerade entsteht, zuletzt die Nachrichten: Was dazwischen dazukommt, steht nicht auf der Liste.
+        val files = images.names().filter(ATTACHMENT_FILE::matches)
+        if (files.isEmpty()) return
+        // In der Transaktion kann niemand zugleich eine Sicherung einlesen oder das Konto löschen.
+        store.transaction {
+            if (store.username() == null) return@transaction
+            val busy = writing.toSet()
+            val used = mutableSetOf<String>()
+            store.forEachMessage { chat, outgoing, id -> used += imageName(chat, outgoing, id) }
+            // Dateien, aber keine einzige Nachricht: Das sieht eher nach einem Fehler aus.
+            if (used.isEmpty()) return@transaction
+            for (file in files) {
+                val name = file.removeSuffix(PART)
+                // Eine halb geschriebene liest niemand mehr, auch wenn es die Nachricht noch gibt. Vor jedem Löschen
+                // noch einmal fragen: Ein gerade begonnenes Laden nutzt vielleicht den Namen eines Rests.
+                if (name !in busy && name !in writing && (file != name || name !in used)) images.delete(file)
+            }
+        }
+    }
+
+    private fun <T> whileWriting(name: String, block: () -> T): T {
+        writing += name
+        try {
+            return block()
+        } finally {
+            writing -= name
         }
     }
 
@@ -721,10 +856,21 @@ class KumpelfunkClient(
         if (content is Content.Reaction && content.call != null) {
             return content.copy(call = content.call.copy(waited = (clock.millis() - message.timestamp).coerceAtLeast(0)))
         }
-        if (delivery.chat == PICTURE || delivery.chat == HELLO || delivery.chat == NAME || delivery.chat == CALL) return content
+        if (delivery.chat == PICTURE || delivery.chat == HELLO || delivery.chat == NAME || delivery.chat == CALL || agreement(delivery)) return content
         val group = delivery.chat.substring(1)
         val keys = Group.idOf(delivery.chat)?.let { tell(it, delivery.member) }
         return Content.InGroup(group, delivery.messageId, content, store.displayName(), keys, if (keys != null) store.group(group)?.revision else null)
+    }
+
+    private fun agreement(delivery: Delivery?) = delivery?.chat?.startsWith(StatusSharing.CHAT) == true
+
+    /** true, wenn das eine Absprache über den Status ist, die der Empfänger nicht mehr bekommen darf. Dann ist sie weg. */
+    private fun withdrawn(item: OutboxItem): Boolean {
+        val delivery = store.delivery(item.messageId)?.takeIf(::agreement) ?: return false
+        val key = (store.outgoing(delivery.messageId)?.content as? Content.Reaction)?.status
+        if (key != null && status.stillValid(item.chat, key)) return false
+        store.transaction { store.deleteMessages(delivery.chat) }
+        return true
     }
 
     private fun mark(item: OutboxItem, state: MessageState) {
@@ -749,12 +895,16 @@ class KumpelfunkClient(
         Group.idOf(to)?.let { return enqueueGroup(to, checkNotNull(store.group(it)).let(::others), content, id) }
         store.transaction {
             // Wer jemandem aus einer Gruppe direkt schreibt, hat ihn ab dann als Kontakt.
-            store.contact(to)?.takeIf { !it.listed || it.request }?.let { store.saveContact(it.copy(listed = true, request = false)) }
+            val joins = store.contact(to)?.takeIf { !it.listed || it.request }
+            if (joins != null) store.saveContact(joins.copy(listed = true, request = false))
             // Vor der Nachricht, damit das Gegenüber gleich sieht, von wem sie ist.
             tellName(to)
-            store.saveMessage(StoredMessage(id, to, true, content, MessageState.WAITING, clock.millis(), read = true))
+            val message = StoredMessage(id, to, true, content, MessageState.WAITING, clock.millis(), read = true)
+            store.saveMessage(message)
             store.putOutbox(OutboxItem(id, to, null))
-            if (store.contact(to)?.hasPicture == false) store.picture(store.username()!!)?.let { sendPicture(it, listOf(to)) }
+            if (joins != null) renewPicture(to)
+            if (message.isWritten && store.contact(to)?.hasPicture == false) ownPicture()?.let { sendPicture(it, listOf(to)) }
+            if (message.isContact) status.wrote(to)
         }
         outboxWake.trySend(Unit)
         return id
@@ -798,22 +948,54 @@ class KumpelfunkClient(
     // --- Profilbild ---
 
     /**
-     * null entfernt es. Es bekommen nur Kontakte, denen man schon einmal geschrieben hat. Wer einem nur
-     * selbst schreibt oder in derselben Gruppe ist, bekommt es nicht.
+     * null entfernt es, und zwar bei jedem, der es hat, auch bei Blockierten und Vergessenen. Ein neues bekommen nur
+     * Kontakte, die schon eins haben oder denen man geschrieben hat. Eine Reaktion oder ein Anruf genügt nicht, ebenso
+     * wenig, dass jemand selbst schreibt oder in derselben Gruppe ist.
      */
     fun setPicture(jpeg: ByteArray?) {
         require(jpeg == null || jpeg.size in 1..MAX_PICTURE) { "invalid picture" }
         store.transaction {
             store.savePicture(store.username()!!, jpeg)
+            // Wer noch auf das Entfernen wartet, hat vielleicht noch ein altes, obwohl hier keins mehr vermerkt ist.
+            val removing = waitingPictures().filter { (_, picture) -> picture.jpeg == null }.map { (name, _) -> name }.toSet()
             // Was noch vom alten Bild unterwegs ist, braucht niemand mehr.
             store.deleteMessages(PICTURE)
-            val to = store.contacts().filter { contact ->
-                contact.listed && !contact.blocked && if (jpeg == null) contact.hasPicture else
-                    contact.hasPicture || (store.messages(contact.username) + store.reactions(contact.username)).any { it.outgoing }
-            }
-            if (to.isNotEmpty()) sendPicture(jpeg, to.map { it.username })
+            val contacts = store.contacts()
+            val to = if (jpeg == null) emptyList() else contacts.filter { contact ->
+                mayGetPicture(contact) && (contact.hasPicture || store.messages(contact.username).any { it.isWritten })
+            }.map { it.username }
+            val without = contacts.filter { it.username in removing || jpeg == null && it.hasPicture }.map { it.username } - to.toSet()
+            if (to.isNotEmpty()) sendPicture(jpeg, to)
+            if (without.isNotEmpty()) sendPicture(null, without)
         }
         outboxWake.trySend(Unit)
+    }
+
+    private fun ownPicture() = store.username()?.let(store::picture)
+
+    private fun mayGetPicture(contact: Contact) = contact.listed && !contact.request && !contact.blocked
+
+    /** Wer eins hat und jetzt wieder Kontakt ist, hat vielleicht ein neues verpasst. Nur in einer Transaktion. */
+    private fun renewPicture(name: String) {
+        if (store.contact(name)?.let { it.hasPicture && mayGetPicture(it) } == true) ownPicture()?.let { sendPicture(it, listOf(name)) }
+    }
+
+    /**
+     * Das Gegenüber ist mit einer Sicherung umgezogen. Darin kann ein altes Bild stehen, auch eins, das längst entfernt
+     * ist. Wer keins haben soll, bekommt deshalb das Entfernen noch einmal. Nur in einer Transaktion.
+     */
+    private fun pictureForNewDevice(name: String) {
+        val contact = store.contact(name)?.takeIf(::mayGetPicture) ?: return
+        sendPicture(if (contact.hasPicture) ownPicture() else null, listOf(name))
+    }
+
+    /** Ob an ihn noch ein Bild wartet. Es geht auch nach einem Schlüsselwechsel hinaus. */
+    private fun pictureWaiting(name: String) = waitingPictures().any { (to, picture) -> to == name && picture.jpeg != null }
+
+    /** Wer noch auf ein Bild oder das Entfernen wartet. */
+    private fun waitingPictures(): List<Pair<String, Content.Picture>> = store.outbox().mapNotNull { item ->
+        val delivery = store.delivery(item.messageId)?.takeIf { it.chat == PICTURE } ?: return@mapNotNull null
+        (store.outgoing(delivery.messageId)?.content as? Content.Reaction)?.picture?.let { item.chat to it }
     }
 
     private fun sendPicture(jpeg: ByteArray?, to: List<String>) {
@@ -854,14 +1036,17 @@ class KumpelfunkClient(
                 UUID.randomUUID().toString(), peer, outgoing, Content.CallNotice(reason, seconds, timer(peer), video),
                 if (outgoing) MessageState.DELIVERED else MessageState.RECEIVED, clock.millis(), read = !missed,
             )
-            (if (missed) message else startExpiry(message)).also(store::saveMessage)
+            (if (missed) message else startExpiry(message)).also(store::saveMessage).also { if (it.isContact) status.wrote(peer) }
         }
+        if (outgoing) outboxWake.trySend(Unit)
         if (missed && note != null) incomingMessages.tryEmit(note)
     }
 
     /** Nur angenommene Kontakte, deren Schlüssel feststeht. Gilt in beide Richtungen. */
-    fun canCall(name: String) =
-        store.contact(name)?.let { it.listed && !it.request && !it.blocked && it.pendingIdentityKey == null } == true
+    fun canCall(name: String) = store.contact(name)?.let(::mayCall) == true
+
+    private fun mayCall(contact: Contact) =
+        contact.listed && !contact.request && !contact.blocked && contact.pendingIdentityKey == null
 
     private fun passOnCalls() {
         if (!caughtUp || waitingSignals.isEmpty()) return
@@ -890,6 +1075,7 @@ class KumpelfunkClient(
     private suspend fun flushOutbox(): Boolean {
         slowDown = false
         refreshVouching()
+        quietly { status.settleIfDue() }
         val skipped = mutableSetOf<String>()
         for (waiting in store.outbox()) {
             // Je Chat nur eine Nachricht zur Zeit, sonst könnte eine spätere eine abgewiesene überholen.
@@ -922,6 +1108,7 @@ class KumpelfunkClient(
     /** null, wenn die Nachricht gerade nicht gesendet werden kann. */
     private suspend fun prepare(item: OutboxItem): ClientFrame.Send? {
         try {
+            if (withdrawn(item)) return null
             if (store.contact(item.chat)?.pendingIdentityKey != null) throw IdentityChangedException(item.chat)
             ensureSession(item.chat)
             // Beim ersten Kontakt kennt man den Schlüssel erst jetzt.
@@ -930,21 +1117,17 @@ class KumpelfunkClient(
                 return null
             }
             val message = outgoing(item)
-            if (message.content is Content.Attachment && message.content.blobId == NOT_UPLOADED) upload(message, message.content)
-            return store.transaction {
-                // Hochladen dauert, und inzwischen kann sich alles geändert haben.
-                val current = store.outbox(item.messageId) ?: return@transaction null
-                if (mismatched(item)) {
-                    holdBack(item)
-                    return@transaction null
-                }
-                val ciphertext = current.ciphertext ?: run {
-                    crypto.encrypt(item.chat, payload(item).encode())
-                        .also { store.putOutbox(OutboxItem(item.messageId, item.chat, it)) }
-                }
-                val account = store.contact(item.chat)!!.accountId!!
-                ClientFrame.Send(item.messageId, item.chat, account, ciphertext.type, ciphertext.body)
+            val uploaded = if (message.content is Content.Attachment && message.content.blobId == NOT_UPLOADED) {
+                upload(message, message.content)
+            } else null
+            var frame: ClientFrame.Send? = null
+            try {
+                frame = seal(item)
+            } finally {
+                // Diese Kennung kennt noch niemand. Ist die Nachricht inzwischen gelöscht, braucht die Datei auch niemand mehr.
+                if (uploaded != null && frame == null && store.outgoing(message.id) == null) discardUpload(uploaded)
             }
+            return frame
         } catch (_: IdentityChangedException) {
             block(item.chat)
         } catch (_: AttachmentUnavailableException) {
@@ -953,7 +1136,8 @@ class KumpelfunkClient(
             // Das Konto des Empfängers ist defekt. Das darf andere Chats nicht aufhalten.
             fail(item.messageId)
         } catch (_: SessionExpiredException) {
-            crypto.endSession(item.chat)
+            // Gilt gerade keine, bleiben die abgelegten: Es kann noch etwas unterwegs sein.
+            if (crypto.hasSession(item.chat)) crypto.endSession(item.chat)
             return prepare(item)
         } catch (e: ApiRejected) {
             when (e.status) {
@@ -967,6 +1151,24 @@ class KumpelfunkClient(
             if (e is CancellationException) throw e
         }
         return null
+    }
+
+    /** Hochladen dauert, und inzwischen kann sich alles geändert haben. null, wenn die Nachricht nicht mehr hinausdarf. */
+    private fun seal(item: OutboxItem): ClientFrame.Send? = store.transaction {
+        val current = store.outbox(item.messageId) ?: return@transaction null
+        if (withdrawn(item)) return@transaction null
+        if (mismatched(item)) {
+            holdBack(item)
+            return@transaction null
+        }
+        val ciphertext = current.ciphertext ?: run {
+            crypto.encrypt(item.chat, payload(item).encode())
+                .also { store.putOutbox(OutboxItem(item.messageId, item.chat, it)) }
+        }
+        val account = store.contact(item.chat)!!.accountId!!
+        ClientFrame.Send(
+            item.messageId, item.chat, account, ciphertext.type, ciphertext.body, quiet = agreement(store.delivery(item.messageId)),
+        )
     }
 
     /**
@@ -1047,16 +1249,21 @@ class KumpelfunkClient(
             } catch (_: InvalidBundleException) {
             }
         }
+        quietly { status.check(username) }
     }
 
     private suspend fun ensureSession(username: String) {
         if (store.contact(username)?.accountId != null && crypto.hasSession(username)) return
         val bundle = authorized { api.keyBundle(username) }
         keyAsked[username] = clock.millis()
+        var newDevice = false
+        var accountBefore: String? = null
         val changed = store.transaction {
-            val known = store.contact(username)?.identityKey
+            val before = store.contact(username)
+            val known = before?.identityKey
             val sameKey = known != null && known.contentEquals(bundle.identityKey)
-            if (!sameKey || crypto.sessionDevice(username) != bundle.registrationId) {
+            val device = crypto.sessionDevice(username)
+            if (!sameKey || device != bundle.registrationId) {
                 // Der Schlüsselwechsel muss gespeichert bleiben, also nicht aus der Transaktion werfen.
                 try {
                     crypto.startSession(username, bundle)
@@ -1064,15 +1271,22 @@ class KumpelfunkClient(
                     return@transaction true
                 }
             }
+            // Nach einem Umzug ist die Kontonummer eine andere oder schon vergessen, auch wenn keine Sitzung mehr gilt.
+            val moved = before?.accountId != bundle.accountId || device != null && device != bundle.registrationId
+            newDevice = sameKey && moved
+            accountBefore = before?.accountId
             store.saveContact(store.contact(username)!!.copy(accountId = bundle.accountId))
+            if (newDevice) pictureForNewDevice(username)
             // Vielleicht verwaltet man eine Gruppe mit diesem Kontakt und kann jetzt bürgen.
             if (known == null) outboxWake.trySend(Unit)
             false
         }
         if (changed) throw IdentityChangedException(username)
+        if (newDevice) quietly { status.newDevice(username, accountBefore) }
     }
 
     private fun block(chat: String) = store.transaction {
+        status.check(chat)
         for (item in store.outbox()) {
             if (item.chat != chat) continue
             if (mismatched(item)) {
@@ -1127,7 +1341,11 @@ class KumpelfunkClient(
             appWaiting = false
         }
         try {
-            stayConnected()
+            coroutineScope {
+                val aging = launch { status.keepCurrent() }
+                stayConnected()
+                aging.cancel()
+            }
         } finally {
             connecting.unlock()
         }
@@ -1204,7 +1422,7 @@ class KumpelfunkClient(
                 while (!appWaiting && !everythingDone(before, idleMillis)) delay(50)
                 throw if (appWaiting) Yielded() else FetchedEverything()
             }
-            session { }
+            session(background = true) { }
             watcher.cancel()
         }
         false
@@ -1225,12 +1443,15 @@ class KumpelfunkClient(
     private fun idleSince() = (System.nanoTime() - lastActivity) / 1_000_000
 
     /** Eine Verbindung von der Anmeldung bis zum Abriss. */
-    private suspend fun session(onOnline: CoroutineScope.() -> Unit) {
+    private suspend fun session(background: Boolean = false, onOnline: CoroutineScope.() -> Unit) {
         login()
         coroutineScope {
+            var knowsSlips = false
             inFlight.clear()
             occupied.clear()
             caughtUp = false
+            // Sicherheitsnetz, falls ein Anlass fehlte.
+            status.unsettled()
             reconnect.tryReceive() // Ein alter Wunsch gilt nicht für die neue Verbindung.
             api.connect(
                 onOpen = {
@@ -1251,6 +1472,11 @@ class KumpelfunkClient(
                 onFrame = {
                     lastActivity = System.nanoTime()
                     work { handle(it) }
+                    // Ein älterer Server trennt bei einem Frame, den er nicht kennt.
+                    if (it is ServerFrame.Drained && it.slips && !knowsSlips) {
+                        knowsSlips = true
+                        launch { status.serve(background, api::send) }
+                    }
                 },
             )
             coroutineContext.job.cancelChildren()
@@ -1312,6 +1538,8 @@ class KumpelfunkClient(
             } else {
                 val requested = isRequest(frame.from)
                 val message = receive(frame)
+                // Erst nach dem Speichern. Ein neuer Schlüssel beendet den Status, noch bevor man ihn bestätigt.
+                quietly { status.check(frame.from) }
                 api.send(ClientFrame.Ack(frame.from, frame.id))
                 passOnCalls()
                 // Videos sind groß. Die lädt erst der Chat, unterwegs nur auf Antippen. Von Unbekannten kommt gar nichts ungefragt.
@@ -1337,23 +1565,27 @@ class KumpelfunkClient(
                     outboxWake.trySend(Unit)
                 }
             }
-            is ServerFrame.Accepted -> {
+            is ServerFrame.Accepted -> if (!status.answered(frame.id)) {
                 release(frame.id)
+                val agreed = agreement(store.delivery(frame.id))
                 // Die Quittung kann die Annahme überholen. Dann ist der Postausgang schon leer.
                 store.transaction {
                     if (store.outbox(frame.id) != null) finish(frame.id, MessageState.SENT)
                 }
+                if (agreed) status.wake()
                 outboxWake.trySend(Unit)
             }
             is ServerFrame.Receipt -> {
                 release(frame.id)
+                val agreed = agreement(store.delivery(frame.id))
                 finish(
                     frame.id,
                     if (frame.kind == ReceiptKind.DELIVERED) MessageState.DELIVERED else MessageState.NOT_DELIVERED,
                 )
+                if (agreed) status.wake()
                 api.send(ClientFrame.ReceiptAck(frame.id))
             }
-            is ServerFrame.Rejected -> {
+            is ServerFrame.Rejected -> if (!status.answered(frame.id)) {
                 if (frame.code == ErrorCodes.BUSY) {
                     val chat = inFlight.remove(frame.id)?.chat ?: return
                     launch {
@@ -1374,11 +1606,20 @@ class KumpelfunkClient(
                 drains.value++
                 drainedEvents.tryEmit(frame.pushRegistered)
             }
+            is ServerFrame.Slip -> quietly { status.receiveSlip(frame.from, frame.body, frame.age) }
             ServerFrame.Unknown -> Unit
             is ServerFrame.KeysLow -> launch {
                 val keys = crypto.createOneTimeKeys((ONE_TIME_KEYS - frame.remaining).coerceIn(1, ONE_TIME_KEYS))
                 authorized { api.uploadOneTimeKeys(keys) }
             }
+        }
+    }
+
+    /** Ein Fehler beim Status darf Nachrichten nie aufhalten. Nicht innerhalb einer Transaktion, die wäre sonst halb fertig. */
+    private fun quietly(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: RuntimeException) {
         }
     }
 
@@ -1398,7 +1639,10 @@ class KumpelfunkClient(
     /** Entschlüsselt und speichert in einer Transaktion. null, wenn die Nachricht schon da ist. */
     private fun receive(frame: ServerFrame.Deliver): StoredMessage? {
         if (store.hasIncoming(frame.from, frame.id) || store.wasSeen(frame.from, frame.id)) return null
-        return try {
+        var newDevice = false
+        var accountBefore: String? = null
+        var agreement: Pair<Content.StatusKey, ByteArray>? = null
+        val message = try {
             store.transaction {
                 // Erst hier fragen: Scannen sich zwei gleichzeitig, darf das eigene Hinzufügen nicht verloren gehen.
                 val listed = store.contact(frame.from)?.listed == true
@@ -1429,8 +1673,12 @@ class KumpelfunkClient(
                     device != null && device != deviceBefore
                 ) {
                     store.saveContact(contact.copy(accountId = frame.fromAccountId))
+                    newDevice = true
+                    accountBefore = contact.accountId
                     // Gleicher Schlüssel, neues Handy: aus einer Sicherung. Deren Gruppen können veraltet sein.
                     if (contact.accountId != null) announceGroupsTo(frame.from)
+                    // Nicht bei Fremden: Vom Speichern des Schlüssels stehen sie hier schon als Kontakt.
+                    if (known) pictureForNewDevice(frame.from)
                     // Auch was man ihm über Schlüssel gesagt hat, kann dort fehlen.
                     for (group in store.groups()) forgetTold(group.id, frame.from)
                 }
@@ -1440,6 +1688,13 @@ class KumpelfunkClient(
                     return@transaction takeInGroup(frame.from, frame.id, content, key, known)
                 }
                 val pending = store.contact(frame.from)!!.pendingIdentityKey
+                if (content is Content.Reaction && content.status != null) {
+                    // Macht niemanden zur Anfrage. Ob sie zählt, entscheidet sich nach dem Speichern.
+                    store.markSeen(frame.from, frame.id, clock.millis())
+                    if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
+                    agreement = content.status to message.identityKey
+                    return@transaction null
+                }
                 if (pending != null && needsTrust(content)) {
                     store.markSeen(frame.from, frame.id, clock.millis())
                     if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
@@ -1466,6 +1721,8 @@ class KumpelfunkClient(
                     if (isRequest(frame.from) && redeem(content.invite)) {
                         store.saveContact(store.contact(frame.from)!!.copy(request = false))
                         tellName(frame.from)
+                        renewPicture(frame.from)
+                        offerStatus()
                         justJoined = frame.from
                     }
                     return@transaction null
@@ -1476,12 +1733,18 @@ class KumpelfunkClient(
                 if (content is Content.Reaction) saveReaction(frame.from, frame.id, null, content) else save(frame, content, MessageState.RECEIVED)
             }
         } catch (_: UndecryptableException) {
+            newDevice = false
             store.transaction {
+                // Inzwischen ist das Konto auf diesem Handy gelöscht. Dann entsteht hier nichts mehr.
+                if (store.username() == null) return@transaction null
                 val contact = store.contact(frame.from) ?: Contact(frame.from)
                 store.saveContact(contact.copy(listed = true, request = contact.request || store.contact(frame.from)?.listed != true))
                 save(frame, null, MessageState.UNDECRYPTABLE)
             }
         }
+        if (newDevice) quietly { status.newDevice(frame.from, accountBefore) }
+        agreement?.let { (key, cameUnder) -> quietly { status.receiveKey(frame.from, key, cameUnder) } }
+        return message
     }
 
     /** Was eine Gruppe oder das Bild eines Kontakts ändert, soll niemand mit einem unbestätigten Schlüssel können. */
@@ -2053,6 +2316,10 @@ class KumpelfunkClient(
         private const val MAX_TEXT = 10_000
         private const val MAX_ATTACHMENT = 10 * 1024 * 1024
         private const val NOT_UPLOADED = ""
+
+        /** So heißen nur Anhänge, siehe [imageName]. Mit [PART] ist die Datei noch nicht fertig geschrieben. */
+        private val ATTACHMENT_FILE = Regex("[0-9a-f]{64}(\\.part)?")
+        private const val PART = ".part"
         private val BLOB_ID = Regex("[A-Za-z0-9_-]{43}")
         private const val ONE_TIME_KEYS = 100
         private const val MAX_WAIT_SECONDS = 60L

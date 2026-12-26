@@ -13,7 +13,7 @@ import de.kumpelfunk.app.video.VideoPreparer
 class KumpelfunkApp : Application() {
     /** Erster Zugriff öffnet die Datenbank und gehört deshalb nicht in den UI-Thread. */
     val container: AppContainer by lazy {
-        AppContainer(this, door = door).apply {
+        AppContainer(this, door = door, lock = lock).apply {
             startPush = { Push.start(this@KumpelfunkApp, ::onPushToken, ::onPushUnavailable) }
             showCall = { CallService.start(this@KumpelfunkApp, it) }
             stopPush = { Push.stop(this@KumpelfunkApp) }

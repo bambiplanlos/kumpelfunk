@@ -16,6 +16,12 @@ class Database(file: Path) : AutoCloseable {
                 statement.execute("PRAGMA $pragma")
             }
             for (sql in SCHEMA) statement.execute(sql)
+            // Ältere Datenbanken bekommen die Spalte nach. Mit Vorgabe, damit auch ein zurückgespielter alter
+            // Server weiter einfügen kann.
+            val columns = statement.executeQuery("PRAGMA table_info(envelopes)").use { rows ->
+                buildList { while (rows.next()) add(rows.getString("name")) }
+            }
+            if ("quiet" !in columns) statement.execute("ALTER TABLE envelopes ADD COLUMN quiet INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -81,6 +87,7 @@ class Database(file: Path) : AutoCloseable {
                 from_account TEXT NOT NULL, from_user TEXT NOT NULL,
                 to_account TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
                 type INTEGER NOT NULL, body BLOB NOT NULL, created_at INTEGER NOT NULL,
+                quiet INTEGER NOT NULL DEFAULT 0,
                 UNIQUE (from_account, id))""",
             """CREATE TABLE IF NOT EXISTS blocks (
                 account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,

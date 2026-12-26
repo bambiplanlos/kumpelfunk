@@ -96,6 +96,7 @@ fun SettingsScreen(
                 // Immer derselbe Text, damit er nicht verrät, ob es versteckte Chats gibt.
                 page(SettingsPage.PRIVACY, rememberVectorPainter(Icons.Default.Lock), R.string.settings_privacy_hint, 1),
                 page(SettingsPage.NOTIFICATIONS, rememberVectorPainter(Icons.Default.Notifications), R.string.settings_notifications_row_hint, 4),
+                page(SettingsPage.STATUS, painterResource(R.drawable.ic_status), R.string.settings_status_hint, 7),
                 SettingsEntry("settings/BACKUP", painterResource(R.drawable.ic_backup), stringResource(R.string.backup), lastBackupText(last), AVATAR_COLORS[2], onBackup),
                 page(SettingsPage.HELP, rememberVectorPainter(Icons.Default.Info), R.string.settings_help_hint, 5),
                 page(SettingsPage.ACCOUNT, rememberVectorPainter(Icons.Default.Person), R.string.settings_account_hint, 6),

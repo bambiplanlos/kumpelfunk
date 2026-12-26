@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -32,10 +33,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -94,6 +98,7 @@ fun MessageMenu(
 @Composable
 fun SwipeToReply(onReply: (() -> Unit)?, content: @Composable () -> Unit) {
     val limit = with(LocalDensity.current) { 56.dp.toPx() }
+    val start = 8.dp
     var offset by remember { mutableFloatStateOf(0f) }
     Box(
         Modifier.fillMaxWidth().draggable(
@@ -108,7 +113,9 @@ fun SwipeToReply(onReply: (() -> Unit)?, content: @Composable () -> Unit) {
     ) {
         if (offset > 0f) Icon(
             painterResource(R.drawable.ic_reply), null,
-            Modifier.padding(start = 8.dp).graphicsLayer { alpha = (offset / limit).coerceIn(0f, 1f) },
+            // Nur im Streifen, den die Nachricht frei gemacht hat, sonst schiene der Pfeil durch die Sprechblase.
+            Modifier.align(AbsoluteAlignment.CenterLeft).absolutePadding(left = start).graphicsLayer { alpha = (offset / limit).coerceIn(0f, 1f) }
+                .drawWithContent { clipRect(right = (offset - start.toPx()).coerceAtLeast(0f)) { this@drawWithContent.drawContent() } },
             tint = MaterialTheme.colorScheme.primary,
         )
         Box(Modifier.fillMaxWidth().graphicsLayer { translationX = offset }) { content() }
@@ -119,8 +126,8 @@ fun SwipeToReply(onReply: (() -> Unit)?, content: @Composable () -> Unit) {
 @Composable
 fun Quote(message: StoredMessage?, ink: Color, modifier: Modifier = Modifier) {
     Row(modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Box(Modifier.width(3.dp).fillMaxHeight().clip(CircleShape).background(ink))
-        Column {
+        Box(Modifier.haloBacking(2.dp).width(3.dp).fillMaxHeight().clip(CircleShape).background(ink))
+        Column(Modifier.halo()) {
             if (message != null) Text(
                 if (message.outgoing) stringResource(R.string.you) else displayName(message.sender ?: message.chat), color = ink, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium,

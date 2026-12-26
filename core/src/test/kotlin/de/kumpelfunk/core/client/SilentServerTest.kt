@@ -1,8 +1,13 @@
 package de.kumpelfunk.core.client
 
 import de.kumpelfunk.core.net.HttpServerApi
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.okhttp.OkHttp
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.jupiter.api.Test
 import java.io.IOException
 import java.net.InetAddress
@@ -11,6 +16,7 @@ import java.security.MessageDigest
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.concurrent.thread
+import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 import kotlin.time.Duration.Companion.milliseconds
@@ -81,5 +87,34 @@ class SilentServerTest {
             val api = HttpServerApi.create { "http://127.0.0.1:${server.localPort}" }
             repeat(20) { assertFailsWith<IOException> { withTimeout(20.seconds) { api.downloadBlob("x") } } }
         }
+    }
+
+    /** Unter Last endet der Inhalt nach einem Abriss manchmal ohne jeden Fehler, hier immer. Dann verrät ihn nur die Länge. */
+    @Test
+    fun zuKurzerDownloadIstEinNetzfehler() = runBlocking {
+        var length: String? = null
+        var size = 0
+        val http = HttpClient(OkHttp) {
+            engine {
+                addInterceptor { chain ->
+                    Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
+                        .apply { length?.let { header("Content-Length", it) } }
+                        .body(ByteArray(size).toResponseBody()).build()
+                }
+            }
+        }
+        val api = HttpServerApi(http) { "http://127.0.0.1" }
+        suspend fun load() = withTimeout(20.seconds) { api.downloadBlob("x") }
+        for ((said, came) in listOf("200000" to 100_000, "200000" to 0, "200000" to 199_999)) {
+            length = said
+            size = came
+            assertFailsWith<IOException>("$came von $said") { load() }
+        }
+        size = 200_000
+        assertEquals(200_000, load().size)
+        // Ohne Angabe gilt, was kam.
+        length = null
+        size = 100
+        assertEquals(100, load().size)
     }
 }

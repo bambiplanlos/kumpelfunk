@@ -48,6 +48,27 @@ class WallpapersTest {
         assertEquals(2, dir.listFiles()!!.size, "Verzeichnis und ein Foto")
     }
 
+    /** So liegt es nach dem Update von 1.17.1 da, und so steht es in alten Sicherungen. */
+    @Test
+    fun alteZeilenGehenNichtVerloren() {
+        val name = "photo-01234567-89ab-cdef-0123-456789abcdef"
+        val old = mapOf("index" to "\tMINE\t\t0\nbob\tPHOTO\t$name\t20\n*\tFOREST\t\t0".encodeToByteArray(), name to plainJpeg(Color.BLUE))
+        val files = EncryptedImageFiles(dir, ByteArray(32) { 7 })
+        for ((file, data) in old) files.write(file, data)
+        fun check(walls: Wallpapers) {
+            assertEquals(Wallpaper(ChatBackground.MINE, clear = null), walls.of("eve"))
+            assertEquals(Wallpaper(ChatBackground.PHOTO, name, 20, null), walls.of("bob"))
+            assertEquals(ChatBackground.FOREST, walls.of(Wallpapers.APP).background)
+            assertNotNull(walls.load(name))
+        }
+        check(open())
+        open().set("uwe", Wallpaper(ChatBackground.LAKE, clear = 50))
+        check(open())
+        assertEquals(50, open().of("uwe").clear)
+        open().import(old)
+        check(open())
+    }
+
     @Test
     fun beschaedigteAblageStoertNicht() {
         open().set(null, Wallpaper(ChatBackground.LAKE))

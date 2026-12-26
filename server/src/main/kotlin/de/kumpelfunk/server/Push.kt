@@ -45,7 +45,7 @@ class PushTimings(
     val retryMillis: Long = 30_000,
 )
 
-/** Weckt Handys, auf die Nachrichten warten. Gesendet wird immer dasselbe leere Signal. */
+/** Weckt Handys, auf die Nachrichten warten, außer es sind nur leise. Gesendet wird immer dasselbe leere Signal. */
 class Push(
     private val db: Database,
     private val sender: PushSender?,
@@ -70,7 +70,8 @@ class Push(
     fun remind() {
         val waiting = db.tx {
             query(
-                "SELECT DISTINCT e.to_account FROM envelopes e JOIN push_tokens p ON p.account_id = e.to_account",
+                "SELECT DISTINCT e.to_account FROM envelopes e JOIN push_tokens p ON p.account_id = e.to_account " +
+                    "WHERE e.quiet = 0",
             ) { it.getString(1) }
         }
         for (accountId in waiting) notify(accountId, connected = false)
@@ -104,7 +105,7 @@ class Push(
             val token = db.tx {
                 query(
                     "SELECT token FROM push_tokens WHERE account_id = ? " +
-                        "AND EXISTS (SELECT 1 FROM envelopes WHERE to_account = ?)", accountId, accountId,
+                        "AND EXISTS (SELECT 1 FROM envelopes WHERE to_account = ? AND quiet = 0)", accountId, accountId,
                 ) { it.getString(1) }.singleOrNull()
             } ?: return
             when (sender!!.wake(token)) {

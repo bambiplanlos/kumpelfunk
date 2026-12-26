@@ -31,7 +31,6 @@ import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Assume.assumeTrue
 import org.junit.Before
@@ -46,7 +45,7 @@ import de.kumpelfunk.app.video.writeTestVideo
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class StoreScreenshots {
     @get:Rule
-    val compose = createComposeRule(StandardTestDispatcher())
+    val compose = createComposeRule(testContext())
     private val screen = TestScreen(compose)
     private val container by lazy { testContainer(FakeServerApi(), registeredAs = "steiger_tom") }
 

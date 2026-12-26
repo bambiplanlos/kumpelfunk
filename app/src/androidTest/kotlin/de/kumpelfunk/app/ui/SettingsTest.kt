@@ -49,10 +49,10 @@ class SettingsTest {
     private val api = FakeServerApi()
     private val container = testContainer(api).also { it.store.saveContact(Contact("bob")) }
     private val lock = AppLock { 0 }
-    private var onSuccess: (() -> Unit)? = null
+    private val asked = mutableListOf<Boolean>()
 
-    private fun show(deviceSecure: Boolean) = screen.show {
-        KumpelfunkTheme { AppGate(container, lock, deviceSecure, authenticate = { onSuccess = it }) }
+    private fun show(deviceSecure: Boolean, tooLate: Boolean = false) = screen.show {
+        KumpelfunkTheme { AppGate(container, lock, deviceSecure, tooLate = tooLate, authenticate = { asked += it }) }
     }
 
     private fun secureFlag() =
@@ -63,10 +63,28 @@ class SettingsTest {
         show(deviceSecure = true)
         compose.await("Entsperren")
         assertEquals(0, compose.count("bob"))
-        compose.waitUntil(WAIT) { onSuccess != null }
-        compose.runOnIdle { onSuccess!!() }
+        compose.waitUntil(WAIT) { asked.isNotEmpty() }
+        compose.runOnIdle { lock.onUnlocked() }
         compose.await("bob")
         assertEquals(0, compose.count("Entsperren"))
+    }
+
+    @Test
+    fun sperreFragtVonSelbstUndAufTastendruck() {
+        show(deviceSecure = true)
+        compose.await("Entsperren")
+        compose.waitUntil(WAIT) { asked.isNotEmpty() }
+        compose.onNodeWithText("Entsperren").performClick()
+        compose.runOnIdle { assertEquals(listOf(true, false), asked) }
+    }
+
+    @Test
+    fun zuSpaetWirdErklaertUndDieTasteBleibt() {
+        show(deviceSecure = true, tooLate = true)
+        compose.await("Das hat zu lange gedauert. Bitte noch einmal entsperren.")
+        compose.waitUntil(WAIT) { asked.isNotEmpty() }
+        compose.onNodeWithText("Entsperren").performClick()
+        compose.runOnIdle { assertEquals(false, asked.last()) }
     }
 
     @Test
@@ -89,6 +107,16 @@ class SettingsTest {
         compose.onNodeWithText("Adresse übernehmen").press()
         compose.waitUntil(WAIT) { api.logins == 2 }
         assertEquals("https://192.168.1.5:8443", container.settings.serverUrl)
+    }
+
+    @Test
+    fun nichtStoerenUeberlebtDenNeustart() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        assertEquals(0L, container.settings.quietUntil.value)
+        container.settings.setQuietUntil(Long.MAX_VALUE)
+        val restarted = Settings(context, testName)
+        assertEquals(Long.MAX_VALUE, restarted.quietUntil.value)
+        assertEquals(true, restarted.isQuiet())
     }
 
     @Test
@@ -139,8 +167,8 @@ class SettingsTest {
     @Test
     fun jedeEinstellungIstErreichbar() {
         show(deviceSecure = true)
-        compose.waitUntil(WAIT) { onSuccess != null }
-        compose.runOnIdle { onSuccess!!() }
+        compose.waitUntil(WAIT) { asked.isNotEmpty() }
+        compose.runOnIdle { lock.onUnlocked() }
         compose.await("bob")
         fun page(page: SettingsPage, tags: List<String>, texts: List<String>) {
             compose.openSettings(page)
@@ -151,6 +179,7 @@ class SettingsTest {
         page(SettingsPage.APPEARANCE, emptyList(), listOf("Stil", "Farbe", "Schriftgröße der Nachrichten", "Chat-Hintergrund", "App-Hintergrund"))
         page(SettingsPage.PRIVACY, listOf("lock", "screenshots"), listOf("Versteckte Chats"))
         page(SettingsPage.NOTIFICATIONS, listOf("callName"), emptyList())
+        page(SettingsPage.STATUS, listOf("statusShare", "status/AUTO", "status/AWAY", "status/QUIET"), listOf("Status teilen"))
         page(SettingsPage.HELP, emptyList(), listOf("Lizenzen", "Datenschutzerklärung"))
         page(SettingsPage.ACCOUNT, emptyList(), listOf("Name ändern", "Bild wählen", "Kennung deines Kontos: anna", "Konto löschen"))
         compose.onNodeWithTag("settings/BACKUP").press()

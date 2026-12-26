@@ -7,11 +7,11 @@ import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.MediaPlayer
-import android.net.ConnectivityManager
 import android.os.Build
 import android.provider.MediaStore
 import android.view.Surface
 import android.view.TextureView
+import androidx.activity.compose.LocalActivity
 import androidx.annotation.RequiresApi
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -45,6 +45,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableIntState
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -78,6 +79,7 @@ import de.kumpelfunk.app.images.decodeForDisplay
 import de.kumpelfunk.app.video.VideoPreparer
 import de.kumpelfunk.app.video.VideoSender
 import de.kumpelfunk.core.client.AttachmentUnavailableException
+import de.kumpelfunk.core.client.LoadReason
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.store.StoredMessage
@@ -96,7 +98,6 @@ private fun ratio(content: Content.Video, limit: ClosedFloatingPointRange<Float>
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
 fun ChatVideo(container: AppContainer, message: StoredMessage, content: Content.Video, onLongPress: () -> Unit) {
-    val context = LocalContext.current
     var open by rememberSaveable { mutableStateOf(false) }
     val preview by produceState<android.graphics.Bitmap?>(null, message.id) {
         value = withContext(Dispatchers.IO) { decodeForDisplay(content.preview, 600) }
@@ -104,10 +105,9 @@ fun ChatVideo(container: AppContainer, message: StoredMessage, content: Content.
     // Unterwegs erst beim Antippen, das schont das Datenvolumen. Fehler zeigt erst das Abspielen.
     LaunchedEffect(message.id) {
         if (!message.outgoing) withContext(Dispatchers.IO) {
-            val network = context.getSystemService(ConnectivityManager::class.java)
-            if (container.client.hasAttachment(message) || network.isActiveNetworkMetered) return@withContext
+            if (container.client.hasAttachment(message)) return@withContext
             try {
-                container.client.loadAttachment(message)
+                container.loadAttachment(message, LoadReason.UNASKED)
             } catch (_: AttachmentUnavailableException) {
             } catch (_: IOException) {
             } catch (_: ApiRejected) {
@@ -153,6 +153,8 @@ private fun VideoViewer(container: AppContainer, message: StoredMessage, content
     var saved by remember { mutableStateOf<Int?>(null) }
     // Auch wenn Android die Seite neu aufbaut, läuft Angehaltenes nicht von selbst los.
     val playing = rememberSaveable { mutableStateOf(true) }
+    // Hier oben, damit die Stelle auch das Neuladen nach dem Drehen übersteht.
+    val position = rememberSaveable { mutableIntStateOf(0) }
     // Schon beim Laden, sonst finge es danach laut an.
     val headphonesGone = LocalHeadphonesGone.current
     DisposableEffect(Unit) {
@@ -163,7 +165,7 @@ private fun VideoViewer(container: AppContainer, message: StoredMessage, content
         value = null
         value = withContext(Dispatchers.IO) {
             try {
-                Film.Ready(container.client.loadAttachment(message))
+                Film.Ready(container.loadAttachment(message))
             } catch (_: AttachmentUnavailableException) {
                 Film.Failed(R.string.video_unavailable)
             } catch (_: IOException) {
@@ -182,7 +184,7 @@ private fun VideoViewer(container: AppContainer, message: StoredMessage, content
                     if (state.retry) Button({ attempt++ }) { Text(stringResource(R.string.video_again)) }
                 }
                 is Film.Ready -> if (broken) Text(stringResource(R.string.video_broken), Modifier.padding(24.dp), color = Color.White)
-                else VideoPlayer(state.mp4, content, playing) { broken = true }
+                else VideoPlayer(state.mp4, content, playing, position) { broken = true }
             }
             Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding(), verticalAlignment = Alignment.CenterVertically) {
                 val ready = film as? Film.Ready
@@ -219,11 +221,14 @@ private fun saveToGallery(context: Context, mp4: ByteArray): Boolean {
 }
 
 @Composable
-private fun VideoPlayer(mp4: ByteArray, content: Content.Video, state: MutableState<Boolean>, onBroken: () -> Unit) {
+private fun VideoPlayer(
+    mp4: ByteArray, content: Content.Video, state: MutableState<Boolean>, at: MutableIntState, onBroken: () -> Unit,
+) {
     val manager = LocalContext.current.getSystemService(AudioManager::class.java)
+    val activity = LocalActivity.current
     var ready by remember { mutableStateOf(false) }
     var playing by state
-    var position by remember { mutableIntStateOf(0) }
+    var position by at
     val player = remember(mp4) { MediaPlayer() }
     val focus = remember(mp4) {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT).setAudioAttributes(MOVIE)
@@ -231,7 +236,10 @@ private fun VideoPlayer(mp4: ByteArray, content: Content.Video, state: MutableSt
     }
     DisposableEffect(player) {
         player.setAudioAttributes(MOVIE)
-        player.setOnPreparedListener { ready = true }
+        player.setOnPreparedListener {
+            if (position > 0) player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
+            ready = true
+        }
         player.setOnCompletionListener { playing = false; position = 0; player.seekTo(0) }
         player.setOnErrorListener { _, _, _ -> onBroken(); true }
         try {
@@ -245,7 +253,8 @@ private fun VideoPlayer(mp4: ByteArray, content: Content.Video, state: MutableSt
             manager.abandonAudioFocusRequest(focus)
         }
     }
-    LifecycleResumeEffect(player) { onPauseOrDispose { playing = false } }
+    // Beim Drehen läuft es danach weiter, nach einem App-Wechsel bleibt es angehalten.
+    LifecycleResumeEffect(player) { onPauseOrDispose { if (activity?.isChangingConfigurations != true) playing = false } }
     LaunchedEffect(ready, playing) {
         if (!ready) return@LaunchedEffect
         if (!playing) {
@@ -270,6 +279,8 @@ private fun VideoPlayer(mp4: ByteArray, content: Content.Video, state: MutableSt
                     private var surface: Surface? = null
                     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
                         surface = Surface(texture).also { try { player.setSurface(it) } catch (_: IllegalStateException) { } }
+                        // Angehalten kommt sonst kein Bild, wenn die Fläche erst nach dem Spulen da ist.
+                        if (ready && !playing) try { player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST) } catch (_: IllegalStateException) { }
                     }
                     override fun onSurfaceTextureDestroyed(texture: SurfaceTexture): Boolean {
                         // Beim Schließen kann der Spieler schon freigegeben sein.
@@ -294,7 +305,7 @@ private fun VideoPlayer(mp4: ByteArray, content: Content.Video, state: MutableSt
                 position.toFloat().coerceIn(0f, length.toFloat()), { position = it.toInt(); player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST) },
                 Modifier.weight(1f), enabled = ready, valueRange = 0f..length.toFloat(),
             )
-            Text(videoTime(position), color = Color.White)
+            Text(videoTime(position), Modifier.testTag("videoPosition"), color = Color.White)
         }
     }
 }

@@ -3,6 +3,7 @@ package de.kumpelfunk.app.data
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import java.io.File
+import java.io.IOException
 import java.security.KeyStore
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -57,5 +58,6 @@ class KeyVault(private val dir: File) {
 internal fun File.writeAtomically(data: ByteArray) {
     val part = File(parentFile, "$name.part")
     part.outputStream().use { it.write(data); it.fd.sync() }
-    check(part.renameTo(this)) { "rename failed" }
+    // Ein Dateifehler wie jeder andere, den fangen die Aufrufer schon ab.
+    if (!part.renameTo(this)) throw IOException("rename failed")
 }
