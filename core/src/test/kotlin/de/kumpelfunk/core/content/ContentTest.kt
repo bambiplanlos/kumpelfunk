@@ -17,6 +17,13 @@ class ContentTest {
     }
 
     @Test
+    fun loeschauftragUeberstehtHinUndZurueck() {
+        val order = Content.Reaction("m1", null, delete = true)
+        assertEquals(order, Content.decode(order.encode()))
+        assertEquals(Content.Deleted, Content.decode(Content.Deleted.encode()))
+    }
+
+    @Test
     fun bildUeberstehtHinUndZurueck() {
         val image = Content.Image("blob", ByteArray(32) { 1 }, ByteArray(32) { 2 }, 1000, 2048, 1536)
         val back = Content.decode(image.encode()) as Content.Image

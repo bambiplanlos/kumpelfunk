@@ -15,6 +15,7 @@ import de.kumpelfunk.core.store.StoredMessage
 import de.kumpelfunk.core.wire.ClientFrame
 import de.kumpelfunk.core.wire.KeyBundle
 import de.kumpelfunk.core.wire.ServerFrame
+import java.io.ByteArrayInputStream
 import java.security.MessageDigest
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.test.assertContentEquals
@@ -125,6 +126,30 @@ class ForeignKeyEndToEndTest {
     private fun Device.sentTo(name: String): Int {
         val group = store.groups().single().id
         return store.messages("!$group").count { message -> store.deliveries("!$group", message.id).any { it.member == name } }
+    }
+
+    @Test
+    fun textBeiOffenerWarnungBleibtGekennzeichnet() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        val key = bob.store.identityKeyPair.publicKey.serialize()
+        fun mark(text: String) = anna.received("bob").single { (it.content as? Content.Text)?.text == text }.unsettled
+        bob.client.sendText("anna", "vorher")
+        eventually("vorher") { "vorher" in anna.texts("bob") }
+        settled(anna, bob)
+        val other = SecondHand(bob, bob.api.keyBundle("anna"))
+        other.send("f1", Content.Text("ungeklärt"))
+        eventually("Warnung") { anna.store.contact("bob")!!.pendingIdentityKey != null }
+        assertFalse(mark("vorher"))
+        assertTrue(mark("ungeklärt"))
+        assertTrue(anna.client.verifyScan("bob", key))
+        assertTrue(mark("ungeklärt"), "bleibt auch nach dem Scan")
+        bob.store.transaction { bob.store.deleteAllSessions("anna") }
+        bob.client.sendText("anna", "nachher")
+        eventually("nachher") { "nachher" in anna.texts("bob") }
+        assertFalse(mark("nachher"))
+        val phone = empty("anna")
+        phone.backups.restore(ByteArrayInputStream(anna.backup()), testCode)
+        assertTrue(phone.store.messages("bob").single { (it.content as? Content.Text)?.text == "ungeklärt" }.unsettled)
     }
 
     @Test

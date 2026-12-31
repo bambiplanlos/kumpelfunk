@@ -18,7 +18,7 @@ class LimitsTest {
 
     @Test
     fun vorgabenEntsprechenDemEntwurf() =
-        assertEquals(Limits(1_000, 500L * 1024 * 1024, 1_500), Limits())
+        assertEquals(Limits(1_000, 500L * 1024 * 1024, 100L * 1024 * 1024, 1_500), Limits())
 
     @Test
     fun vollesPostfachWirdGemeldetUndWiederFrei() = serverTest(Limits(waitingPerRecipient = 2)) {

@@ -2,6 +2,8 @@ package de.kumpelfunk.app.data
 
 import android.database.Cursor
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.moments.MomentState
+import de.kumpelfunk.core.moments.StoredMoment
 import de.kumpelfunk.core.crypto.Ciphertext
 import de.kumpelfunk.core.status.StatusKeys
 import de.kumpelfunk.core.store.Contact
@@ -19,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -80,7 +83,9 @@ class SqlKumpelfunkStore(
         if (version < 8) for (sql in VERSION_8) db.execSQL(sql)
         if (version < 9) for (sql in VERSION_9) db.execSQL(sql)
         if (version < 10) for (sql in VERSION_10) db.execSQL(sql)
-        if (version < 10) db.execSQL("PRAGMA user_version = 10")
+        if (version < 11) for (sql in VERSION_11) db.execSQL(sql)
+        if (version < 12) for (sql in VERSION_12) db.execSQL(sql)
+        if (version < 12) db.execSQL("PRAGMA user_version = 12")
     }
 
     override fun <T> transaction(block: () -> T): T {
@@ -191,16 +196,16 @@ class SqlKumpelfunkStore(
     override fun saveMessage(message: StoredMessage) = transaction {
         val content = message.content?.encode()
         val changed = execute(
-            """UPDATE messages SET content = ?, state = ?, time = ?, read = ?, expires_at = ?
+            """UPDATE messages SET content = ?, state = ?, time = ?, read = ?, expires_at = ?, unsettled = ?
                 WHERE chat = ? AND outgoing = ? AND id = ?""",
             content, message.state.name, message.timestamp, message.read, message.expiresAt,
-            message.chat, message.outgoing, message.id,
+            message.unsettled, message.chat, message.outgoing, message.id,
         )
         if (changed == 0) {
             execute(
-                "INSERT INTO messages ($MESSAGE, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO messages ($MESSAGE, target) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 message.id, message.chat, message.outgoing, content, message.state.name, message.timestamp, message.read,
-                message.expiresAt, message.sender, (message.content as? Content.Reaction)?.target,
+                message.expiresAt, message.sender, message.unsettled, (message.content as? Content.Reaction)?.target,
             )
         }
     }
@@ -230,7 +235,7 @@ class SqlKumpelfunkStore(
     private fun readMessage(row: Cursor) = StoredMessage(
         row.getString(0), row.getString(1), row.getInt(2) == 1, row.getBlob(3)?.let(Content::decode),
         MessageState.valueOf(row.getString(4)), row.getLong(5), row.getInt(6) == 1,
-        if (row.isNull(7)) null else row.getLong(7), row.getString(8),
+        if (row.isNull(7)) null else row.getLong(7), row.getString(8), row.getInt(9) == 1,
     )
 
     override fun deleteMessages(chat: String) = transaction {
@@ -242,6 +247,14 @@ class SqlKumpelfunkStore(
     }
 
     override fun deleteMessage(message: StoredMessage) = transaction {
+        strip(message)
+        execute(
+            "DELETE FROM messages WHERE chat = ? AND outgoing = ? AND id = ?", message.chat, message.outgoing, message.id,
+        )
+        Unit
+    }
+
+    override fun strip(message: StoredMessage) = transaction {
         // Was in einer Gruppe noch an einzelne Mitglieder unterwegs ist, auch von den Reaktionen darauf.
         val own = """SELECT envelope_id FROM deliveries WHERE chat = ? AND message_id IN
             (SELECT id FROM messages WHERE chat = ? AND outgoing = 1 AND (target = ? OR id = ? AND outgoing = ?))"""
@@ -253,9 +266,8 @@ class SqlKumpelfunkStore(
             message.chat, message.id,
         )
         execute("DELETE FROM messages WHERE chat = ? AND target = ?", message.chat, message.id)
-        execute(
-            "DELETE FROM messages WHERE chat = ? AND outgoing = ? AND id = ?", message.chat, message.outgoing, message.id,
-        )
+        // Im Einzelchat trägt der Eintrag im Postausgang die Kennung der Nachricht selbst.
+        if (message.outgoing) execute("DELETE FROM outbox WHERE message_id = ?", message.id)
         Unit
     }
 
@@ -267,8 +279,36 @@ class SqlKumpelfunkStore(
         query("SELECT $MESSAGE FROM messages WHERE expires_at <= CAST(? AS INTEGER)", now.toString(), read = ::readMessage)
 
     override fun wipe() = transaction {
-        for (table in listOf("outbox", "messages", "contacts", "key_values", "chat_groups", "deliveries", "seen", "pictures", "group_peers", "status_keys")) execute("DELETE FROM $table")
+        for (table in listOf("outbox", "messages", "contacts", "key_values", "chat_groups", "deliveries", "seen", "pictures", "group_peers", "status_keys", "moments")) execute("DELETE FROM $table")
     }
+
+    // --- Momente ---
+
+    override fun moment(owner: String, id: String): StoredMoment? =
+        query("SELECT $MOMENT FROM moments WHERE owner = ? AND id = ?", owner, id, read = ::readMoment).singleOrNull()
+
+    override fun moments(): List<StoredMoment> = query("SELECT $MOMENT FROM moments ORDER BY expires_at, rowid", read = ::readMoment)
+
+    override fun saveMoment(moment: StoredMoment) {
+        execute(
+            """INSERT INTO moments ($MOMENT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (owner, id) DO UPDATE SET
+                content = excluded.content, received_at = excluded.received_at, expires_at = excluded.expires_at, seen = excluded.seen,
+                state = excluded.state, recipients = excluded.recipients, seen_by = excluded.seen_by""",
+            moment.owner, moment.id, Content.Reaction("", null, moment = moment.content).encode(), moment.receivedAt, moment.expiresAt,
+            moment.seen, moment.state.name, moment.recipients.joinToString(" "), moment.seenBy.joinToString(" "),
+        )
+    }
+
+    override fun deleteMoment(owner: String, id: String) {
+        execute("DELETE FROM moments WHERE owner = ? AND id = ?", owner, id)
+    }
+
+    private fun readMoment(row: Cursor) = StoredMoment(
+        row.getString(0), row.getString(1), checkNotNull((Content.decode(row.getBlob(2)) as Content.Reaction).moment), row.getLong(3), row.getLong(4),
+        row.getInt(5) == 1, MomentState.valueOf(row.getString(6)), names(row.getString(7)), names(row.getString(8)).toSet(),
+    )
+
+    private fun names(text: String) = text.split(' ').filter { it.isNotEmpty() }
 
     // --- Profilbilder ---
 
@@ -414,6 +454,18 @@ class SqlKumpelfunkStore(
 
     fun observeStatusSharing(): Flow<Boolean> = changes.map { statusSharing() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
+    /** Nur was gerade zu sehen sein darf, ohne Ausgeblendete. */
+    fun observeMoments(): Flow<MomentsNow> = changes.map {
+        val me = username()
+        val muted = mutedMoments()
+        val (own, others) = visibleMoments(now()).partition { it.owner == me }
+        MomentsNow(own, others.filter { it.owner !in muted })
+    }.distinctUntilChangedBy { it.key }.flowOn(Dispatchers.IO)
+
+    fun observeMutedMoments(): Flow<Set<String>> = changes.map { mutedMoments() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    fun observeMomentReceipts(): Flow<Boolean> = changes.map { momentReceipts() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
     fun observeBackupCode(): Flow<String?> = changes.map { backupCode() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     fun observeGroup(id: String?): Flow<Group?> = changes.map { id?.let(::group) }.flowOn(Dispatchers.IO)
@@ -457,11 +509,11 @@ class SqlKumpelfunkStore(
 
     fun observeAccount(): Flow<String?> = changes.map { username() }.flowOn(Dispatchers.IO)
 
-    /** Wann als Nächstes eine Nachricht zu löschen ist. */
+    /** Wann als Nächstes eine Nachricht oder ein Moment zu löschen ist. */
     fun observeNextExpiry(): Flow<Long?> = changes.map { nextExpiry() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     private fun nextExpiry(): Long? =
-        query("SELECT min(expires_at) FROM messages") { if (it.isNull(0)) null else it.getLong(0) }.single()
+        query("SELECT min(next) FROM (SELECT min(expires_at) AS next FROM messages UNION ALL SELECT min(expires_at) FROM moments)") { if (it.isNull(0)) null else it.getLong(0) }.single()
 
     private fun chats(hidden: Boolean): List<ChatPreview> {
         // Das Handy kann über eine Frist geschlafen haben, dann ist noch nichts gelöscht.
@@ -489,7 +541,7 @@ class SqlKumpelfunkStore(
         const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname, hidden, name, request, knows_name"
         /** Liest nur den Anfang, denn ein Video bringt sein Vorschaubild mit. */
         val IS_CONTACT = Content.CONTACT_STARTS.joinToString(" OR ") { "substr(content, 1, ${it.length}) = CAST('$it' AS BLOB)" }
-        const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at, sender"
+        const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at, sender, unsettled"
         const val GROUP = "id, name, members, admin, revision, timer, status, muted, hidden, key_marks"
         const val PEER = "group_id, member, report, told, told_at, dismissed"
         val MARKS = MapSerializer(String.serializer(), String.serializer())
@@ -543,6 +595,13 @@ class SqlKumpelfunkStore(
                 told_at INTEGER NOT NULL, dismissed TEXT, PRIMARY KEY (group_id, member))""",
         )
 
+        const val MOMENT = "owner, id, content, received_at, expires_at, seen, state, recipients, seen_by"
+        val VERSION_12 = listOf(
+            """CREATE TABLE moments (owner TEXT NOT NULL, id TEXT NOT NULL, content BLOB NOT NULL, received_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL, seen INTEGER NOT NULL, state TEXT NOT NULL, recipients TEXT NOT NULL, seen_by TEXT NOT NULL,
+                PRIMARY KEY (owner, id))""",
+        )
+        val VERSION_11 = listOf("ALTER TABLE messages ADD COLUMN unsettled INTEGER NOT NULL DEFAULT 0")
         val VERSION_10 = listOf(
             """CREATE TABLE status_keys (username TEXT PRIMARY KEY, own BLOB, own_number INTEGER NOT NULL, theirs BLOB,
                 their_number INTEGER NOT NULL, drop_account TEXT)""",

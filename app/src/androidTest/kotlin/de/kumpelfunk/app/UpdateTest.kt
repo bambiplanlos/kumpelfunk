@@ -41,7 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 
 /**
- * Update von 1.17 oder 1.17.1 auf 1.18 mit echten Daten. Braucht den Testserver auf dem PC (adb reverse tcp:8080 tcp:8080),
+ * Update von 1.17 bis 1.18.1 auf die nächste Version mit echten Daten. Braucht den Testserver auf dem PC (adb reverse tcp:8080 tcp:8080),
  * und zwar beide Male denselben mit denselben Daten. Er muss schon 1.18 sein, sonst gibt es am Ende keinen Status.
  *
  * 1. In der alten App: -e update prepare -e invite <Code für 4 Personen>
@@ -123,7 +123,7 @@ class UpdateTest {
     fun vorDemUpdate(): Unit = runBlocking {
         assumeTrue(arguments.getString("update") == "prepare")
         val invite = assertNotNull(arguments.getString("invite"), "-e invite fehlt")
-        assertTrue(version() in VERSION_1_17..VERSION_1_17_1, "Vorbereitet wird in der alten App, 1.17 oder 1.17.1")
+        assertTrue(version() in VERSION_1_17..VERSION_1_18_1, "Vorbereitet wird in der alten App, 1.17 bis 1.18.1")
         val keeps = version() >= VERSION_1_17_1
         removeEverything()
         val names = listOf("anna", "bob", "uwe", "eve").map { it + "_" + Random.nextInt(100_000, 999_999) }
@@ -461,6 +461,7 @@ class UpdateTest {
     private companion object {
         const val VERSION_1_17 = 26
         const val VERSION_1_17_1 = 27
+        const val VERSION_1_18_1 = 29
 
         /** Nicht „ui-test“, das räumen die Oberflächentests weg. */
         const val PREFIX = "update-test-"

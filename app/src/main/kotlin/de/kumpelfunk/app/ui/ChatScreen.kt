@@ -58,6 +58,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -128,7 +129,7 @@ import de.kumpelfunk.app.video.VideoPreparer
 import de.kumpelfunk.app.video.VideoSender
 import de.kumpelfunk.core.store.ownTitle
 
-private const val MAX_TEXT = 10_000
+internal const val MAX_TEXT = 10_000
 private const val FOLLOW_MILLIS = 5 * 60_000L
 
 private fun listKey(message: StoredMessage) = "${message.outgoing}${message.id}"
@@ -194,7 +195,7 @@ private fun ChatContent(
     var replyTo by rememberSaveable { mutableStateOf<String?>(null) }
     /** Erst nach dem Senden, damit die Antwort nach einem Fehler nicht verloren ist. */
     fun replied(id: String?) { if (replyTo == id) replyTo = null }
-    LaunchedEffect(loaded) { if (loaded != null && replyTo !in byId) replyTo = null }
+    LaunchedEffect(loaded) { if (loaded != null && (replyTo !in byId || byId[replyTo]?.content == Content.Deleted)) replyTo = null }
     val contact by remember(username) { container.store.observeContact(username) }.collectAsStateWithLifecycle(null)
     val scope = rememberCoroutineScope()
 
@@ -276,7 +277,7 @@ private fun ChatContent(
     // Gelöscht oder abgelaufen: Dann darf auch der Ton nicht weiterlaufen.
     LaunchedEffect(loaded) {
         val key = player.state.value.key
-        if (key != null && loaded?.none { voiceKey(it) == key } == true) player.stop()
+        if (key != null && loaded?.none { voiceKey(it) == key && it.content != Content.Deleted } == true) player.stop()
     }
     LaunchedEffect(visible, messages, reactionRows) {
         if (visible && (messages.any { !it.read } || reactionRows.any { !it.read })) withContext(Dispatchers.IO) { container.markRead(username) }
@@ -547,9 +548,24 @@ private fun MessageBubble(
     val copyable = (message.content as? Content.Text)?.takeIf { it.expiresAfter == null }?.text
     var showDelivery by remember { mutableStateOf(false) }
     if (showDelivery) DeliveryDialog(container, message) { showDelivery = false }
-    val openMenu = { if (onReply != null || copyable != null) menu = true }
+    val openMenu = { menu = true }
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
+    var deleting by remember { mutableStateOf(false) }
+    if (deleting) {
+        val forEveryone by produceState<Boolean?>(null, message) {
+            value = withContext(Dispatchers.IO) { container.client.mayDeleteForEveryone(message) }
+        }
+        forEveryone?.let {
+            DeleteDialog(
+                it,
+                onMine = { scope.launch(Dispatchers.IO + NonCancellable) { container.client.delete(message) } },
+                onAll = { scope.launch(Dispatchers.IO + NonCancellable) { container.client.deleteForEveryone(message) } },
+                onDismiss = { deleting = false },
+            )
+        }
+    }
+    val deleted = message.content == Content.Deleted
     val own = styleColors()
     val ink = if (message.outgoing) own.onOutgoing else colors.onSurface
     val sender = avatarColor(message.sender ?: message.chat).takeIf { LocalStyle.current == AppStyle.COLORFUL }
@@ -590,10 +606,21 @@ private fun MessageBubble(
                                 ) { onQuote(id) }.padding(bottom = 6.dp),
                             )
                         }
+                        if (message.sender == null && (message.content as? Content.Text)?.toMoment == true) Text(
+                            stringResource(if (message.outgoing) R.string.moment_reply_out else R.string.moment_reply_in), Modifier.halo(),
+                            color = ink, style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic,
+                        )
                         CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {
                             MessageContent(container, player, message, look.solid, { imageFailed = it }, openMenu)
                         }
-                        val details = message.outgoing && Group.idOf(message.chat) != null && message.state != MessageState.NOT_DELIVERED
+                        if (deleted && message.outgoing) deletionState(message.state)?.let {
+                            Text(stringResource(it), Modifier.halo(), color = ink, style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (message.unsettled && !deleted) Text(
+                            stringResource(R.string.message_unsettled), Modifier.halo(),
+                            color = if (message.outgoing) ink else colors.error, style = MaterialTheme.typography.labelSmall,
+                        )
+                        val details = !deleted && message.outgoing && Group.idOf(message.chat) != null && message.state != MessageState.NOT_DELIVERED
                         Row(
                             Modifier.align(Alignment.End).then(
                                 if (details) Modifier.clickable(onClickLabel = stringResource(R.string.delivery_show)) { showDelivery = true }
@@ -605,7 +632,7 @@ private fun MessageBubble(
                                 clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
                                 color = if (message.outgoing) ink else colors.onSurfaceVariant,
                             )
-                            StateSign(message.state, ink, if (message.outgoing) own.errorOnOutgoing else colors.error, onResend = {
+                            if (!deleted) StateSign(message.state, ink, if (message.outgoing) own.errorOnOutgoing else colors.error, onResend = {
                                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
                             })
                         }
@@ -624,11 +651,19 @@ private fun MessageBubble(
                             if (Build.VERSION.SDK_INT < 33) Toast.makeText(context, R.string.copied, Toast.LENGTH_SHORT).show()
                         }
                     },
+                    onDelete = { deleting = true },
                 )
             }
             if (reactions != null) ReactionChip(reactions, openMenu)
         }
     }
+}
+
+/** Was unter „Nachricht gelöscht“ steht, solange der Auftrag nicht bei allen ist. */
+private fun deletionState(state: MessageState) = when (state) {
+    MessageState.WAITING, MessageState.BLOCKED_KEY_CHANGE, MessageState.BLOCKED_GROUP_KEY -> R.string.delete_waiting
+    MessageState.NOT_DELIVERED -> R.string.delete_failed
+    else -> null
 }
 
 /** Schreibt dieselbe Person kurz danach weiter, rücken die Blasen zusammen. */
@@ -670,6 +705,7 @@ private fun MessageContent(
         // Steht als Hinweis ohne Sprechblase im Chat.
         is Content.Timer, is Content.Reaction, is Content.GroupNotice, is Content.CallNotice, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> Unit
         Content.Unknown -> Text(stringResource(R.string.message_unknown), Modifier.halo(), fontStyle = FontStyle.Italic)
+        Content.Deleted -> Text(stringResource(R.string.message_deleted), Modifier.halo(), fontStyle = FontStyle.Italic)
         null -> Text(stringResource(R.string.message_undecryptable), fontStyle = FontStyle.Italic)
     }
 }

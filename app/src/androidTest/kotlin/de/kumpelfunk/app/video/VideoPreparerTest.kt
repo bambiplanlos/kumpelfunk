@@ -92,6 +92,21 @@ class VideoPreparerTest {
         assertEquals(50_000 to 50_001, part())
     }
 
+    /** Jemand kommt nach langer Zeit zur offenen Vorschau zurück. */
+    @Test
+    fun offeneAufnahmeBleibtAuchNachStunden() {
+        val film = File(VideoPreparer.folder(context), "offen.mp4").apply { writeText("x"); setLastModified(System.currentTimeMillis() - 2 * 3_600_000) }
+        VideoPreparer.inUse += film
+        try {
+            VideoPreparer.removeLeftovers(context)
+            assertTrue(film.exists())
+        } finally {
+            VideoPreparer.inUse -= film
+        }
+        VideoPreparer.removeLeftovers(context)
+        assertFalse(film.exists())
+    }
+
     @Test
     fun alteResteVerschwindenFrischeAufnahmenBleiben() {
         val old = File(VideoPreparer.folder(context), "alt.mp4").apply { writeText("x"); setLastModified(System.currentTimeMillis() - 2 * 3_600_000) }

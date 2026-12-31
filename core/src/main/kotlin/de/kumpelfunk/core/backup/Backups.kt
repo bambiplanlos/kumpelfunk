@@ -53,7 +53,7 @@ private class GroupRow(
 @Serializable
 private class MessageRow(
     val id: String, val chat: String, val outgoing: Boolean, val content: Bytes?, val state: MessageState, val time: Long,
-    val read: Boolean, val sender: String?,
+    val read: Boolean, val sender: String?, val unsettled: Boolean = false,
 )
 
 @Serializable
@@ -120,7 +120,7 @@ class Backups(
                 // Der Postausgang fehlt in der Sicherung, also bleibt Wartendes liegen, bis man es erneut sendet.
                 val state = if (deliveries.isEmpty()) settled(message.state) else combinedState(deliveries.map { settled(it.state) })
                 val row = MessageRow(
-                    message.id, chat, message.outgoing, message.content?.encode(), state, message.timestamp, message.read, message.sender,
+                    message.id, chat, message.outgoing, message.content?.encode(), state, message.timestamp, message.read, message.sender, message.unsettled,
                 )
                 add { it.json(MESSAGE, MessageRow.serializer(), row) }
                 for (d in deliveries) {
@@ -181,7 +181,7 @@ class Backups(
                         is MessageRow -> store.saveMessage(
                             StoredMessage(
                                 record.id, record.chat, record.outgoing, record.content?.let(Content::decode), record.state, record.time,
-                                record.read, sender = record.sender,
+                                record.read, sender = record.sender, unsettled = record.unsettled,
                             ),
                         )
                         is DeliveryRow -> store.saveDelivery(

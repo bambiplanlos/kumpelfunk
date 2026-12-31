@@ -94,7 +94,7 @@ enum class ChatFilter { ALL, UNREAD, GROUPS, VERIFIED }
 @Composable
 fun ChatListScreen(
     container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onBackup: () -> Unit, onHidden: () -> Unit,
-    onShowCode: () -> Unit, onScan: () -> Unit, onInvite: () -> Unit,
+    onShowCode: () -> Unit, onScan: () -> Unit, onInvite: () -> Unit, onShareMoment: () -> Unit,
     onOpen: (String) -> Unit,
 ) {
     val chats by remember { container.store.observeChats() }.collectWhileVisible()
@@ -183,6 +183,7 @@ fun ChatListScreen(
                             BackupReminderCard(container, onBackup)
                             // Im selben Eintrag wie die Hinweise. Als eigener bliebe er stehen und schöbe neue Hinweise oben aus dem Bild.
                             if (list.isEmpty() && requests.isEmpty()) StartPicture(onShowCode, onScan, onInvite)
+                            MomentsRow(container, contacts = list.isNotEmpty(), onShareMoment)
                             if (list.isNotEmpty()) FilterRow(filter, list.count { it.unread > 0 }, groups) { filter = it }
                             if (list.isNotEmpty() && visible.isEmpty()) {
                                 Hint(stringResource(if (filter == ChatFilter.UNREAD) R.string.filter_unread_empty else R.string.filter_verified_empty))
@@ -398,6 +399,7 @@ private fun previewText(message: StoredMessage?): String = when (val content = m
     is Content.GroupNotice -> groupNotice(LocalContext.current, message, content, nameLookup())
     is Content.CallNotice -> callNotice(LocalContext.current, message.outgoing, content)
     Content.Unknown, is Content.Reaction, is Content.InGroup, is Content.GroupState, Content.GroupLeave -> stringResource(R.string.message_unknown)
+    Content.Deleted -> own(message, stringResource(R.string.message_deleted))
     null -> stringResource(if (message == null) R.string.chats_no_messages else R.string.message_undecryptable)
 }
 

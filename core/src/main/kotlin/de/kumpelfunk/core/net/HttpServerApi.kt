@@ -88,6 +88,9 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
     override suspend fun uploadBlob(data: ByteArray): String =
         json<BlobIdResponse>(HttpMethod.Post, "/v1/blobs") { setBody(data) }.blobId
 
+    override suspend fun uploadMoment(data: ByteArray): String =
+        json<BlobIdResponse>(HttpMethod.Post, "/v1/blobs?moment=1") { setBody(data) }.blobId
+
     override suspend fun downloadBlob(id: String): ByteArray =
         call(HttpMethod.Get, "/v1/blobs/$id") { limited(it, MAX_BLOB) }
 

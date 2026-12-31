@@ -18,6 +18,8 @@ import kotlinx.coroutines.launch
 class VideoSender : ViewModel() {
     data class Draft(
         val uri: Uri, val durationMillis: Int = 0, val from: Int = 0, val to: Int = 0, val frame: Bitmap? = null,
+        /** Längster erlaubter Ausschnitt. */
+        val max: Int = VideoPreparer.MAX_MILLIS,
         /** 0 bis 100, null solange nicht gesendet wird. */
         val progress: Int? = null, @param:StringRes val error: Int? = null,
     )
@@ -30,15 +32,16 @@ class VideoSender : ViewModel() {
     private var frameJob: Job? = null
 
     /** [file] ist eine eigene Aufnahme, die danach gelöscht wird. */
-    fun open(preparer: VideoPreparer, uri: Uri, file: File? = null) {
+    fun open(preparer: VideoPreparer, uri: Uri, file: File? = null, max: Int = VideoPreparer.MAX_MILLIS) {
         close()
         failed.value = null
         recording = file
-        draft.value = Draft(uri)
+        file?.let(VideoPreparer.inUse::add)
+        draft.value = Draft(uri, max = max)
         job = viewModelScope.launch {
             try {
                 val length = preparer.info(uri).durationMillis
-                draft.update { it?.copy(durationMillis = length, to = minOf(length, VideoPreparer.MAX_MILLIS)) }
+                draft.update { it?.copy(durationMillis = length, to = minOf(length, max)) }
                 show(preparer, 0)
             } catch (e: CancellationException) {
                 throw e
@@ -55,8 +58,8 @@ class VideoSender : ViewModel() {
             val moved = from != it.from
             val start = from.coerceIn(0, (it.durationMillis - 1).coerceAtLeast(0))
             val end = to.coerceIn(start + 1, maxOf(it.durationMillis, start + 1))
-            if (moved) it.copy(from = start, to = minOf(end, start + VideoPreparer.MAX_MILLIS))
-            else it.copy(from = maxOf(start, end - VideoPreparer.MAX_MILLIS), to = end)
+            if (moved) it.copy(from = start, to = minOf(end, start + it.max))
+            else it.copy(from = maxOf(start, end - it.max), to = end)
         }
     }
 
@@ -94,7 +97,7 @@ class VideoSender : ViewModel() {
     private fun forget() {
         frameJob?.cancel()
         draft.value = null
-        recording?.delete()
+        recording?.let { it.delete(); VideoPreparer.inUse -= it }
         recording = null
     }
 

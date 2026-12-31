@@ -9,6 +9,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 
+enum class MomentKind { PHOTO, VIDEO }
+
+/** SEEN meldet der Empfänger, die anderen beiden der Besitzer. */
+enum class MomentAction { SHARE, DELETE, SEEN }
+
 /** Der Teil einer Nachricht, den nur Absender und Empfänger lesen können. */
 @Serializable
 sealed interface Content {
@@ -25,6 +30,8 @@ sealed interface Content {
     @SerialName("text")
     data class Text(
         val text: String, override val expiresAfter: Int? = null, override val replyTo: String? = null,
+        /** Antwort auf einen Moment. Welcher es war, steht nicht dabei, denn der ist bald weg. */
+        val toMoment: Boolean = false,
     ) : Content
 
     /**
@@ -32,13 +39,16 @@ sealed interface Content {
      * [picture] macht daraus das Profilbild des Absenders. Versionen ohne Profilbild übergehen so eine
      * Reaktion ohne Ziel still, einen eigenen Inhaltstyp würden sie als unlesbare Nachricht anzeigen.
      * Ebenso nennt [name] den Namen des Absenders, und [invite] beweist, dass er eine Einladung des Empfängers hatte.
-     * [call] gehört zu einem Anruf, [status] zur Absprache über den Status.
+     * [call] gehört zu einem Anruf, [status] zur Absprache über den Status, [moment] zu einem Moment.
      */
     @Serializable
     @SerialName("reaction")
     data class Reaction(
         val target: String, val emoji: String?, val picture: Picture? = null, val name: String? = null, val invite: String? = null,
         val call: CallSignal? = null, val status: StatusKey? = null,
+        /** Der Absender nimmt seine Nachricht [target] zurück. Ältere Versionen nehmen so höchstens seine Reaktion zurück. */
+        val delete: Boolean = false,
+        val moment: Moment? = null,
     ) : Content {
         override val expiresAfter: Int? get() = null
     }
@@ -54,6 +64,33 @@ sealed interface Content {
      */
     @Serializable
     class StatusKey(val key: Bytes? = null, val ask: Boolean = false)
+
+    /**
+     * Ein Moment oder etwas, das ihn betrifft. Die Datei liegt verschlüsselt auf dem Server und ist für alle Empfänger
+     * dieselbe. [age] ist sein Alter beim Absenden, denn auf die Uhr des anderen ist kein Verlass. Mit [asks] möchte der
+     * Absender wissen, wer ihn gesehen hat. Unbekanntes aus neueren Versionen wird zu null. Keine data class, damit der
+     * Schlüssel nie in einer Textausgabe landet.
+     */
+    @Serializable
+    class Moment(
+        val id: String,
+        val action: MomentAction? = null,
+        val kind: MomentKind? = null,
+        val blobId: String = "",
+        val key: Bytes = ByteArray(0),
+        val sha256: Bytes = ByteArray(0),
+        val size: Int = 0,
+        val width: Int = 0,
+        val height: Int = 0,
+        val durationMillis: Int = 0,
+        val preview: Bytes = ByteArray(0),
+        val text: String = "",
+        val age: Long = 0,
+        val asks: Boolean = false,
+    ) {
+        internal fun copy(blobId: String = this.blobId, key: ByteArray = this.key, sha256: ByteArray = this.sha256, age: Long = this.age) =
+            Moment(id, action, kind, blobId, key, sha256, size, width, height, durationMillis, preview, text, age, asks)
+    }
 
     /** Stellt selbstlöschende Nachrichten für beide Seiten ein. null schaltet sie aus. */
     @Serializable
@@ -175,6 +212,13 @@ sealed interface Content {
     data class CallNotice(
         val reason: EndReason, val seconds: Int? = null, override val expiresAfter: Int? = null, val video: Boolean = false,
     ) : Content
+
+    /** Stand hier eine Nachricht, die für alle gelöscht wurde. Schreibt nur das eigene Handy. */
+    @Serializable
+    @SerialName("deleted")
+    data object Deleted : Content {
+        override val expiresAfter: Int? get() = null
+    }
 
     /** Inhaltstyp aus einer neueren App-Version. */
     @Serializable

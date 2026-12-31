@@ -1,5 +1,9 @@
 package de.kumpelfunk.app.data
 
+import de.kumpelfunk.core.content.MomentAction
+import de.kumpelfunk.core.content.MomentKind
+import de.kumpelfunk.core.moments.MomentState
+import de.kumpelfunk.core.moments.StoredMoment
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -248,7 +252,8 @@ class SqlKumpelfunkStoreTest {
         val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
         SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
             for (sql in listOf(
-                "ALTER TABLE chat_groups DROP COLUMN key_marks", "DROP TABLE group_peers", "DROP TABLE status_keys", "PRAGMA user_version = 8",
+                "ALTER TABLE chat_groups DROP COLUMN key_marks", "DROP TABLE group_peers", "DROP TABLE moments", "DROP TABLE status_keys", "ALTER TABLE messages DROP COLUMN unsettled",
+                "PRAGMA user_version = 8",
             )) db.execSQL(sql)
         }
         repeat(2) { open().use { assertEquals(group, it.group("g")) } }
@@ -290,7 +295,7 @@ class SqlKumpelfunkStoreTest {
         System.loadLibrary("sqlcipher")
         val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
         SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
-            for (sql in listOf("DROP TABLE status_keys", "PRAGMA user_version = 9")) db.execSQL(sql)
+            for (sql in listOf("DROP TABLE moments", "DROP TABLE status_keys", "ALTER TABLE messages DROP COLUMN unsettled", "PRAGMA user_version = 9")) db.execSQL(sql)
         }
         open().use { store ->
             assertEquals("anna", store.username())
@@ -535,6 +540,74 @@ class SqlKumpelfunkStoreTest {
         store.deleteMessage(first)
         assertEquals(listOf("2"), store.messages(chat).map { it.id })
         assertTrue(store.reactions(chat).isEmpty())
+    }
+
+    @Test
+    fun stripEntferntReaktionenUndPostausgang() = open().use { store ->
+        val own = text("1", "weg", outgoing = true)
+        store.saveMessage(own)
+        store.saveMessage(StoredMessage("r", "bob", false, Content.Reaction("1", "👍"), MessageState.RECEIVED, 2, true))
+        store.putOutbox(OutboxItem("1", "bob", null))
+        store.strip(own)
+        assertEquals(listOf("1"), store.messages("bob").map { it.id })
+        assertTrue(store.reactions("bob").isEmpty())
+        assertTrue(store.outbox().isEmpty())
+    }
+
+    @Test
+    fun umstiegVon10Auf11BehaeltNachrichten() {
+        open().use { it.saveMessage(text("1", "bleibt")) }
+        System.loadLibrary("sqlcipher")
+        val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
+        SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
+            for (sql in listOf("DROP TABLE moments", "ALTER TABLE messages DROP COLUMN unsettled", "PRAGMA user_version = 10")) db.execSQL(sql)
+        }
+        repeat(2) { open().use { assertFalse(it.messages("bob").single().unsettled) } }
+    }
+
+    @Test
+    fun umstiegVon11Auf12BehaeltAllesUndMomenteUeberlebenNeustart() {
+        val moment = StoredMoment(
+            "anna", "m1", Content.Moment("m1", MomentAction.SHARE, MomentKind.PHOTO, "b".repeat(43), byteArrayOf(1), byteArrayOf(2), 3, 4, 5, 0, byteArrayOf(6), "Moin", asks = true),
+            10, 500, true, MomentState.SHARED, listOf("bob", "eve"), setOf("bob"),
+        )
+        open().use { store ->
+            store.saveAccount("anna", "acc")
+            store.saveMessage(text("1", "bleibt").copy(expiresAt = 700))
+        }
+        System.loadLibrary("sqlcipher")
+        val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
+        SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
+            for (sql in listOf("DROP TABLE moments", "PRAGMA user_version = 11")) db.execSQL(sql)
+        }
+        open().use { store ->
+            assertEquals(Content.Text("bleibt"), store.messages("bob").single().content)
+            assertEquals(700, runBlocking { store.observeNextExpiry().first() })
+            store.saveMoment(moment.copy(seen = false, state = MomentState.SHARING, seenBy = emptySet()))
+            store.saveMoment(moment)
+            store.saveMoment(moment.copy(owner = "bob", expiresAt = 400, recipients = emptyList(), seenBy = emptySet()))
+        }
+        open().use { store ->
+            val read = store.moment("anna", "m1")!!
+            assertEquals(moment.copy(content = read.content), read)
+            assertEquals("Moin", read.content.text)
+            assertTrue(read.content.asks)
+            assertEquals(listOf("bob", "anna"), store.moments().map { it.owner })
+            assertEquals(400, runBlocking { store.observeNextExpiry().first() })
+            store.deleteMoment("bob", "m1")
+            assertEquals(500, runBlocking { store.observeNextExpiry().first() })
+            store.wipe()
+            assertTrue(store.moments().isEmpty())
+            assertNull(runBlocking { store.observeNextExpiry().first() })
+        }
+    }
+
+    @Test
+    fun speicherBehaeltDieKennzeichnung() = open().use { store ->
+        store.saveMessage(text("1", "eins").copy(unsettled = true))
+        store.saveMessage(text("2", "zwei"))
+        store.saveMessage(store.messages("bob")[0].copy(read = true))
+        assertEquals(listOf(true, false), store.messages("bob").map { it.unsettled })
     }
 
     @Test

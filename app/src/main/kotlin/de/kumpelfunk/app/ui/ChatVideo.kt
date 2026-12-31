@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -92,8 +93,8 @@ import kotlinx.coroutines.withContext
 /** Auf die nächste Sekunde gerundet, denn Bild und Ton enden selten genau zusammen. */
 private fun videoTime(millis: Int) = durationText((millis + 500) / 1000 * 1000)
 
-private fun ratio(content: Content.Video, limit: ClosedFloatingPointRange<Float>) =
-    if (content.width > 0 && content.height > 0) (content.width.toFloat() / content.height).coerceIn(limit) else 1f
+private fun ratio(width: Int, height: Int, limit: ClosedFloatingPointRange<Float>) =
+    if (width > 0 && height > 0) (width.toFloat() / height).coerceIn(limit) else 1f
 
 @Composable
 @OptIn(ExperimentalFoundationApi::class)
@@ -115,7 +116,7 @@ fun ChatVideo(container: AppContainer, message: StoredMessage, content: Content.
         }
     }
     Box(
-        Modifier.width(260.dp).aspectRatio(ratio(content, 0.5f..2f)).clip(RoundedCornerShape(10.dp)).background(Color.Black)
+        Modifier.width(260.dp).aspectRatio(ratio(content.width, content.height, 0.5f..2f)).clip(RoundedCornerShape(10.dp)).background(Color.Black)
             .combinedClickable(
                 onClickLabel = stringResource(R.string.voice_play), onLongClickLabel = stringResource(R.string.message_actions),
                 onLongClick = onLongPress,
@@ -184,7 +185,7 @@ private fun VideoViewer(container: AppContainer, message: StoredMessage, content
                     if (state.retry) Button({ attempt++ }) { Text(stringResource(R.string.video_again)) }
                 }
                 is Film.Ready -> if (broken) Text(stringResource(R.string.video_broken), Modifier.padding(24.dp), color = Color.White)
-                else VideoPlayer(state.mp4, content, playing, position) { broken = true }
+                else VideoPlayer(state.mp4, content.width, content.height, playing, position) { broken = true }
             }
             Row(Modifier.align(Alignment.TopEnd).safeDrawingPadding(), verticalAlignment = Alignment.CenterVertically) {
                 val ready = film as? Film.Ready
@@ -220,10 +221,12 @@ private fun saveToGallery(context: Context, mp4: ByteArray): Boolean {
     }
 }
 
+/** Mit [onEnd] ohne Leiste zum Spulen, und am Ende geht es dort weiter. */
 @Composable
-private fun VideoPlayer(
-    mp4: ByteArray, content: Content.Video, state: MutableState<Boolean>, at: MutableIntState, onBroken: () -> Unit,
+internal fun VideoPlayer(
+    mp4: ByteArray, width: Int, height: Int, state: MutableState<Boolean>, at: MutableIntState, onEnd: (() -> Unit)? = null, onBroken: () -> Unit,
 ) {
+    val ended by rememberUpdatedState(onEnd)
     val manager = LocalContext.current.getSystemService(AudioManager::class.java)
     val activity = LocalActivity.current
     var ready by remember { mutableStateOf(false) }
@@ -240,7 +243,12 @@ private fun VideoPlayer(
             if (position > 0) player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
             ready = true
         }
-        player.setOnCompletionListener { playing = false; position = 0; player.seekTo(0) }
+        player.setOnCompletionListener {
+            ended?.let { it(); return@setOnCompletionListener }
+            playing = false
+            position = 0
+            player.seekTo(0)
+        }
         player.setOnErrorListener { _, _, _ -> onBroken(); true }
         try {
             player.setDataSource(MemorySource(mp4))
@@ -292,8 +300,8 @@ private fun VideoPlayer(
                     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
                 }
             }
-        }, Modifier.aspectRatio(ratio(content, 0.2f..5f)))
-        Row(
+        }, Modifier.aspectRatio(ratio(width, height, 0.2f..5f)))
+        if (onEnd == null) Row(
             Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
         ) {
             IconButton({ playing = !playing }, enabled = ready) {
@@ -315,7 +323,7 @@ private val MOVIE: AudioAttributes = AudioAttributes.Builder()
 
 /** Zeigt das gewählte Video, lässt es kürzen und sendet es. */
 @Composable
-fun VideoDraft(sender: VideoSender, preparer: VideoPreparer, onSend: () -> Unit) {
+fun VideoDraft(sender: VideoSender, preparer: VideoPreparer, action: Int = R.string.video_send, onSend: () -> Unit) {
     val state by sender.draft.collectAsStateWithLifecycle()
     val draft = state ?: return
     FullScreenDialog(sender::close, dismissOnClickOutside = false) {
@@ -333,7 +341,7 @@ fun VideoDraft(sender: VideoSender, preparer: VideoPreparer, onSend: () -> Unit)
                     stringResource(R.string.video_part, videoTime(draft.from), videoTime(draft.to), videoTime(draft.to - draft.from)),
                     color = Color.White,
                 )
-                if (draft.durationMillis > VideoPreparer.MAX_MILLIS) Text(stringResource(R.string.video_max), color = Color.White, textAlign = TextAlign.Center)
+                if (draft.durationMillis > draft.max) Text(stringResource(if (draft.max == VideoPreparer.MAX_MILLIS) R.string.video_max else R.string.moment_video_max), color = Color.White, textAlign = TextAlign.Center)
                 RangeSlider(
                     draft.from.toFloat()..draft.to.toFloat(), { sender.select(it.start.toInt(), it.endInclusive.toInt()) },
                     Modifier.testTag("videoRange"), enabled = !busy, valueRange = 0f..draft.durationMillis.toFloat(),
@@ -347,7 +355,7 @@ fun VideoDraft(sender: VideoSender, preparer: VideoPreparer, onSend: () -> Unit)
             }
             Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
                 TextButton(sender::close) { Text(stringResource(R.string.cancel), color = Color.White) }
-                Button(onSend, enabled = draft.progress == null && draft.to > 0) { Text(stringResource(R.string.video_send)) }
+                Button(onSend, enabled = draft.progress == null && draft.to > 0) { Text(stringResource(action)) }
             }
         }
     }

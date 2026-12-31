@@ -102,7 +102,7 @@ fun groupNotice(context: Context, message: StoredMessage, notice: Content.GroupN
 
 /** [sign] ist das Zeichen hinter dem Namen, ohne Angabe der Haken bei Geprüften. */
 @Composable
-private fun PersonRow(
+internal fun PersonRow(
     contact: Contact, note: String?, modifier: Modifier, sign: @Composable () -> Unit = { if (contact.verified) VerifiedIcon() },
     end: @Composable () -> Unit = {},
 ) = Row(

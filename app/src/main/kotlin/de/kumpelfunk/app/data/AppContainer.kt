@@ -19,6 +19,7 @@ import de.kumpelfunk.app.service.ExpiryWorker
 import de.kumpelfunk.app.service.FetchWorker
 import de.kumpelfunk.app.service.NotificationDetail
 import de.kumpelfunk.app.service.Notifier
+import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.call.CallState
 import de.kumpelfunk.core.call.Calls
 import de.kumpelfunk.core.client.AttachmentLoads
@@ -68,6 +69,7 @@ import de.kumpelfunk.app.security.AppLock
 import de.kumpelfunk.app.security.HiddenDoor
 import de.kumpelfunk.app.security.isShut
 import de.kumpelfunk.app.ui.clearSharedCodes
+import de.kumpelfunk.app.video.VideoPreparer
 
 /** Die Datei mit der Sicherung ließ sich nicht schreiben oder lesen. */
 class BackupFileException(cause: Throwable) : Exception("backup file", cause)
@@ -187,6 +189,8 @@ class AppContainer(
             // Schon gelesen ist zum Beispiel eine zurückgenommene Reaktion. Dafür soll es nicht noch einmal klingeln.
             client.incoming.collect {
                 if (store.contact(it.chat)?.request == true) return@collect
+                // Gelöschtes verschwindet aus stehenden Mitteilungen, auch bei stummen Chats. Eine neue entsteht dafür nicht.
+                if (it.content == Content.Deleted) return@collect refreshNotifications()
                 val muted = Group.idOf(it.chat)?.let(store::group)?.muted == true
                 if (it.chat != visibleChat && !muted) synchronized(notifying) { notifier.update(it.chat, unread(it.chat), silent = it.read) }
             }
@@ -280,6 +284,7 @@ class AppContainer(
 
     /** Löscht, was abgelaufen ist, auch die Mitteilungen dazu. */
     fun deleteExpired() {
+        VideoPreparer.removeLeftovers(appContext)
         client.deleteExpired()
         refreshNotifications()
     }
@@ -491,7 +496,7 @@ class AppContainer(
                 watchNetwork(false)
                 disconnect()
             }
-            if (store.outbox().isNotEmpty()) FetchWorker.schedule(appContext)
+            if (store.outbox().isNotEmpty() || client.moments.discardsWaiting()) FetchWorker.schedule(appContext)
         }
     }
 

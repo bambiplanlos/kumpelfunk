@@ -149,6 +149,17 @@ fun Application.kumpelfunkModule(
     }
     launch {
         while (true) {
+            try {
+                cleanupMoments(db, clock.instant())
+                services.blobs.cleanupMoments()
+            } catch (e: Exception) {
+                log.warn("Aufräumen der Momente fehlgeschlagen: {}", e.javaClass.simpleName)
+            }
+            delay(5.minutes)
+        }
+    }
+    launch {
+        while (true) {
             delay(1.minutes)
             services.limiter.purge()
             services.slips.purge()
@@ -293,7 +304,7 @@ fun Application.kumpelfunkModule(
             services.limit("blobs:" + session.accountId, 60)
             val tooLarge = ApiException(HttpStatusCode.PayloadTooLarge, ErrorCodes.TOO_LARGE)
             if ((call.request.contentLength() ?: 0) > Blobs.MAX_SIZE) throw tooLarge
-            when (val saved = services.blobs.save(session.accountId, call.receiveChannel(), call.request.contentLength())) {
+            when (val saved = services.blobs.save(session.accountId, call.receiveChannel(), call.request.contentLength(), call.parameters["moment"] == "1")) {
                 is Blobs.Saved.Ok -> call.respondJson(HttpStatusCode.Created, BlobResponse(saved.id))
                 Blobs.Saved.TooLarge -> throw tooLarge
                 Blobs.Saved.Busy -> throw ApiException(HttpStatusCode.TooManyRequests)
@@ -301,13 +312,13 @@ fun Application.kumpelfunkModule(
         }
         get("/v1/blobs/{id}") {
             services.session(call)
-            val file = services.blobs.file(call.parameters["id"].orEmpty())
+            val file = services.blobs.served(call.parameters["id"].orEmpty())
                 ?: throw ApiException(HttpStatusCode.NotFound)
             call.respond(LocalFileContent(file.toFile(), ContentType.Application.OctetStream))
         }
         delete("/v1/blobs/{id}") {
-            services.session(call)
-            services.blobs.delete(call.parameters["id"].orEmpty())
+            val session = services.session(call)
+            if (!services.blobs.deleteFor(session.accountId, call.parameters["id"].orEmpty())) throw ApiException(HttpStatusCode.Forbidden)
             call.respond(HttpStatusCode.NoContent)
         }
         webSocket("/v1/ws") {

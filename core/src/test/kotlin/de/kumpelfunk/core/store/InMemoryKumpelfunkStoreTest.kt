@@ -35,6 +35,19 @@ class InMemoryKumpelfunkStoreTest {
         assertTrue(store.reactions(chat).isEmpty())
     }
 
+    @Test
+    fun stripEntferntReaktionenUndPostausgang() {
+        val store = InMemoryKumpelfunkStore()
+        val own = StoredMessage("1", "bob", true, Content.Text("weg"), MessageState.WAITING, 1, read = true)
+        store.saveMessage(own)
+        store.saveMessage(StoredMessage("r", "bob", false, Content.Reaction("1", "👍"), MessageState.RECEIVED, 2, true))
+        store.putOutbox(OutboxItem("1", "bob", null))
+        store.strip(own)
+        assertEquals(listOf("1"), store.messages("bob").map { it.id })
+        assertTrue(store.reactions("bob").isEmpty())
+        assertTrue(store.outbox().isEmpty())
+    }
+
     /** Schlief das Handy über die Frist, steht Abgelaufenes noch im Speicher. Zu sehen ist es trotzdem nicht. */
     @Test
     fun abgelaufenesIstNichtMehrZuSehen() {

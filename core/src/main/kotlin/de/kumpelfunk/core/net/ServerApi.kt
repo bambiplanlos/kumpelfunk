@@ -27,6 +27,9 @@ interface ServerApi {
     suspend fun connect(onOpen: suspend () -> Unit, onFrame: suspend (ServerFrame) -> Unit)
     suspend fun send(frame: ClientFrame)
     suspend fun uploadBlob(data: ByteArray): String
+
+    /** Datei eines Moments. Der Server löscht sie nach 24 Stunden, vorher darf es nur das eigene Konto. */
+    suspend fun uploadMoment(data: ByteArray): String
     suspend fun downloadBlob(id: String): ByteArray
     suspend fun deleteBlob(id: String)
 

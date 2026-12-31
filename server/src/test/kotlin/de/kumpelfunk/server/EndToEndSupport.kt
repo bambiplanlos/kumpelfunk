@@ -63,6 +63,8 @@ internal class FaultyApi(private val real: ServerApi) : ServerApi by real {
 
     override suspend fun uploadBlob(data: ByteArray): String { uploads++; duringUpload(); return real.uploadBlob(data) }
 
+    override suspend fun uploadMoment(data: ByteArray): String { uploads++; duringUpload(); return real.uploadMoment(data) }
+
     var onDeleteBlob: () -> Unit = {}
     override suspend fun deleteBlob(id: String) { onDeleteBlob(); real.deleteBlob(id) }
 

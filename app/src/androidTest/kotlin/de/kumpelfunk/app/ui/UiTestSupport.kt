@@ -172,7 +172,7 @@ class FakeServerApi : ServerApi {
 
     override suspend fun connect(onOpen: suspend () -> Unit, onFrame: suspend (ServerFrame) -> Unit) {
         onOpen()
-        onFrame(ServerFrame.Drained(pushRegistered = pushTokens.isNotEmpty() && !forgetsPushToken, slips = knowsSlips))
+        onFrame(ServerFrame.Drained(pushRegistered = pushTokens.isNotEmpty() && !forgetsPushToken, slips = knowsSlips, moments = knowsMoments))
         for (frame in frames) onFrame(frame)
     }
 
@@ -181,9 +181,11 @@ class FakeServerApi : ServerApi {
 
     /** Ob der Server Statuszettel kennt. */
     var knowsSlips = false
+    var knowsMoments = false
     val sent = java.util.concurrent.CopyOnWriteArrayList<ClientFrame>()
     override suspend fun send(frame: ClientFrame) { sent += frame }
     override suspend fun uploadBlob(data: ByteArray) = "a".repeat(43)
+    override suspend fun uploadMoment(data: ByteArray) = "b".repeat(43)
     val downloads = AtomicInteger()
     var onDownload: suspend () -> Unit = {}
     override suspend fun downloadBlob(id: String): ByteArray {
@@ -193,7 +195,9 @@ class FakeServerApi : ServerApi {
         return blobs[id] ?: throw ApiRejected(404, "")
     }
     override suspend fun deleteBlob(id: String) { blobs -= id }
+    var onBlock: suspend () -> Unit = {}
     override suspend fun setBlocked(username: String, blocked: Boolean) {
+        onBlock()
         checkOnline()
         blocks += username to blocked
     }

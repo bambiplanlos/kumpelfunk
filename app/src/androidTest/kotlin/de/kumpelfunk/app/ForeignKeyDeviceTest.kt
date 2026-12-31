@@ -152,6 +152,7 @@ class ForeignKeyDeviceTest {
             override suspend fun uploadOneTimeKeys(keys: List<OneTimeKey>) = unused()
             override suspend fun uploadSignedKeys(keys: SignedKeysUpload) = unused()
             override suspend fun uploadBlob(data: ByteArray): String = unused()
+            override suspend fun uploadMoment(data: ByteArray): String = unused()
             override suspend fun downloadBlob(id: String): ByteArray = unused()
             override suspend fun deleteBlob(id: String) = unused()
             override suspend fun setBlocked(username: String, blocked: Boolean) = unused()

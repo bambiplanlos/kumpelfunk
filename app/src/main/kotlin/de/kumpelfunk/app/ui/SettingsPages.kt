@@ -48,7 +48,10 @@ import de.kumpelfunk.app.BuildConfig
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.AppStyle
+import androidx.compose.runtime.rememberCoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 enum class SettingsPage(val title: Int) {
@@ -151,6 +154,12 @@ fun SettingsPageScreen(
                         R.string.settings_screenshots, R.string.settings_screenshots_hint,
                         "screenshots", screenshots, true, settings::setAllowScreenshots,
                     )
+                    GroupDivider()
+                    val receipts by remember { container.store.observeMomentReceipts() }.collectAsStateWithLifecycle(null)
+                    val scope = rememberCoroutineScope()
+                    SwitchRow(R.string.moment_receipts, R.string.moment_receipts_hint, "momentReceipts", receipts == true, receipts != null) {
+                        scope.launch(Dispatchers.IO + NonCancellable) { container.client.moments.setSeenReceipts(it) }
+                    }
                     GroupDivider()
                     HiddenSettings(container)
                 }

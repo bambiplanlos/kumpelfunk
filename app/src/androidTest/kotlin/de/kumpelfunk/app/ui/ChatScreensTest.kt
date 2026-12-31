@@ -1,6 +1,7 @@
 package de.kumpelfunk.app.ui
 
 import android.view.KeyEvent
+import android.os.SystemClock
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.layout.height
@@ -353,6 +354,41 @@ class ChatScreensTest {
         compose.onNodeWithTag("search").performTextInput(words)
     }
 
+    /** Bild für Bild: Auch nicht eines darf nach der Rückkehr noch Gelöschtes zeigen, weder als Treffer noch in der Liste. */
+    private fun nachRueckkehrKeinBildMit(search: Boolean) {
+        container.store.saveContact(Contact("bob"))
+        val secret = read("1", "unterm Stein")
+        container.store.saveMessage(secret)
+        val move = showMovable()
+        compose.await("unterm Stein")
+        if (search) {
+            searchFor("Stein")
+            compose.await("unterm Stein")
+        }
+        move(Lifecycle.State.CREATED)
+        awaitGone("unterm Stein")
+        compose.settle()
+        container.store.deleteMessage(secret)
+        // Ohne sie wäre der Test auch grün, wenn nach der Rückkehr gar nichts gezeichnet wird.
+        container.store.saveMessage(read("2", "Stein bleibt"))
+        compose.mainClock.autoAdvance = false
+        move(Lifecycle.State.RESUMED)
+        repeat(120) { frame ->
+            compose.mainClock.advanceTimeByFrame()
+            assertEquals(0, compose.count("unterm Stein"), "Bild $frame")
+            // Damit auch das Lesen aus dem Speicher zwischen zwei Bildern fertig werden kann.
+            SystemClock.sleep(5)
+        }
+        compose.mainClock.autoAdvance = true
+        compose.await("Stein bleibt")
+    }
+
+    @Test
+    fun nachRueckkehrKeinBildMitGeloeschtemTreffer() = nachRueckkehrKeinBildMit(search = true)
+
+    @Test
+    fun nachRueckkehrKeinBildMitGeloeschtemTextInDerListe() = nachRueckkehrKeinBildMit(search = false)
+
     @Test
     fun sucheRuhtImHintergrund() {
         container.store.saveContact(Contact("bob"))
@@ -389,6 +425,63 @@ class ChatScreensTest {
         move(Lifecycle.State.RESUMED)
         compose.await("See Nummer 10")
         compose.onNodeWithText("See Nummer 10").assertIsDisplayed()
+    }
+
+    @Test
+    fun langDrueckenBietetLoeschen() {
+        container.store.saveMessage(message("1", "meins", MessageState.SENT))
+        openBob()
+        compose.await("meins")
+        longPress("meins")
+        compose.onNodeWithText("Löschen").performClick()
+        compose.await("Bei mir löschen")
+        compose.onNodeWithText("Bei mir löschen").performClick()
+        awaitGone("meins")
+        assertTrue(container.store.messages("bob").isEmpty())
+    }
+
+    @Test
+    fun fremdeNachrichtNurBeiMir() {
+        container.store.saveMessage(message("1", "seins", MessageState.RECEIVED))
+        openBob()
+        compose.await("seins")
+        longPress("seins")
+        compose.onNodeWithText("Löschen").performClick()
+        compose.await("Bei mir löschen")
+        assertEquals(0, compose.count("Für alle löschen"))
+    }
+
+    @Test
+    fun fuerAlleZeigtHinweisUndLaesstDenPlatzStehen() {
+        container.store.saveMessage(message("1", "falsch", MessageState.SENT))
+        openBob()
+        compose.await("falsch")
+        longPress("falsch")
+        compose.onNodeWithText("Löschen").performClick()
+        compose.await("Für alle löschen")
+        compose.onNodeWithText("Was schon gelesen, kopiert oder gespeichert wurde, bleibt. Ältere Versionen löschen nicht mit.")
+            .assertIsDisplayed()
+        compose.onNodeWithText("Für alle löschen").performClick()
+        compose.await("Nachricht gelöscht")
+        awaitGone("falsch")
+    }
+
+    @Test
+    fun zitatZeigtGeloescht() {
+        container.store.saveMessage(message("1", null, MessageState.RECEIVED).copy(content = Content.Deleted))
+        container.store.saveMessage(
+            message("2", "Antwort", MessageState.RECEIVED).copy(content = Content.Text("Antwort", replyTo = "1")),
+        )
+        openBob()
+        compose.await("Antwort")
+        assertEquals(2, compose.count("Nachricht gelöscht"))
+    }
+
+    @Test
+    fun kennzeichnungSichtbar() {
+        container.store.saveMessage(message("1", "seltsam", MessageState.RECEIVED).copy(unsettled = true))
+        openBob()
+        compose.await("Kam bei ungeklärtem Schlüssel")
     }
 
     /** Die Testuhr steht noch vor der Tipp-Pause, die neue Suche hat also noch nicht begonnen. */

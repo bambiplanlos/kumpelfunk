@@ -1,6 +1,7 @@
 package de.kumpelfunk.core.store
 
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.moments.StoredMoment
 import de.kumpelfunk.core.status.StatusKeys
 
 open class InMemoryKumpelfunkStore : KumpelfunkStore() {
@@ -16,6 +17,7 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         val seen: Map<Pair<String, String>, Long> = emptyMap(),
         val pictures: Map<String, ByteArray> = emptyMap(),
         val status: Map<String, StatusKeys> = emptyMap(),
+        val moments: Map<Pair<String, String>, StoredMoment> = emptyMap(),
     )
 
     private var state = State()
@@ -80,17 +82,20 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
         dropDeliveries { it.chat == chat }
     }
     override fun deleteMessage(message: StoredMessage) {
-        val gone = state.messages.filter {
-            same(it, message) || it.chat == message.chat && target(it) == message.id
-        }
-        val waiting = gone.filter { it.outgoing && target(it) != null }.map { it.id }
+        strip(message)
+        val gone = state.messages.filter { same(it, message) }
+        state = state.copy(messages = state.messages - gone.toSet(), targets = state.targets - gone.map(::place).toSet())
+    }
+    override fun strip(message: StoredMessage) {
+        val gone = state.messages.filter { it.chat == message.chat && target(it) == message.id }
+        // Im Einzelchat trägt der Eintrag im Postausgang die Kennung der Nachricht selbst.
+        val waiting = gone.filter { it.outgoing }.map { it.id } + listOfNotNull(message.id.takeIf { message.outgoing })
         state = state.copy(
             messages = state.messages - gone.toSet(),
             targets = state.targets - gone.map(::place).toSet(),
             outbox = state.outbox.filter { it.messageId !in waiting },
         )
-        val own = gone.filter { it.outgoing }.map { it.id }
-        dropDeliveries { it.chat == message.chat && it.messageId in own }
+        dropDeliveries { it.chat == message.chat && it.messageId in waiting }
     }
     private fun dropDeliveries(which: (Delivery) -> Boolean) {
         val gone = state.deliveries.values.filter(which).map { it.envelopeId }.toSet()
@@ -135,6 +140,11 @@ open class InMemoryKumpelfunkStore : KumpelfunkStore() {
     override fun statusNames() = state.status.keys.sorted()
     override fun saveStatusKeys(keys: StatusKeys) { state = state.copy(status = state.status + (keys.username to keys)) }
     override fun deleteStatusKeys(username: String) { state = state.copy(status = state.status - username) }
+
+    override fun moment(owner: String, id: String) = state.moments[owner to id]
+    override fun moments() = state.moments.values.sortedBy { it.expiresAt }
+    override fun saveMoment(moment: StoredMoment) { state = state.copy(moments = state.moments + ((moment.owner to moment.id) to moment)) }
+    override fun deleteMoment(owner: String, id: String) { state = state.copy(moments = state.moments - (owner to id)) }
 
     override fun outbox() = state.outbox
     override fun outbox(messageId: String) = state.outbox.firstOrNull { it.messageId == messageId }

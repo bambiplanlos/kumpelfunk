@@ -35,6 +35,9 @@ data class Contact(
     val knowsName: Boolean = false,
 )
 
+/** Nur angenommene Kontakte, deren Schlüssel feststeht. Gilt für Anrufe, Status und Momente in beide Richtungen. */
+val Contact.reachable: Boolean get() = listed && !request && !blocked && pendingIdentityKey == null
+
 /** Der Name, den der Kontakt sich selbst gegeben hat. */
 val Contact.ownTitle: String get() = name ?: username
 
@@ -61,6 +64,8 @@ data class StoredMessage(
     val expiresAt: Long? = null,
     /** Wer sie geschrieben hat. Nur bei empfangenen Gruppennachrichten gesetzt. */
     val sender: String? = null,
+    /** Kam im Einzelchat an, während eine Schlüssel-Warnung offen war. Bleibt auch nach dem Vergleichen. */
+    val unsettled: Boolean = false,
 ) {
     /** Ihre Zeit ist um, auch wenn sie noch nicht gelöscht ist, etwa weil das Handy schlief. */
     fun isOver(now: Long) = expiresAt != null && expiresAt <= now

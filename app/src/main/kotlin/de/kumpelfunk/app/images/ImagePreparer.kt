@@ -93,6 +93,28 @@ fun profilePicture(jpeg: ByteArray): ByteArray {
     }
 }
 
+/** Kleines Bild, das im Umschlag mitgeht. */
+fun preview(picture: Bitmap): ByteArray {
+    var side = 480
+    while (true) {
+        val small = shrink(picture, side)
+        for (quality in listOf(75, 60, 45)) {
+            val output = ByteArrayOutputStream()
+            small.compress(Bitmap.CompressFormat.JPEG, quality, output)
+            if (output.size() <= KumpelfunkClient.MAX_PREVIEW) return output.toByteArray()
+        }
+        side = side * 3 / 4
+    }
+}
+
+internal fun shrink(bitmap: Bitmap, side: Int): Bitmap {
+    val scale = side.toFloat() / max(bitmap.width, bitmap.height)
+    if (scale >= 1f) return bitmap
+    return Bitmap.createScaledBitmap(
+        bitmap, (bitmap.width * scale).roundToInt().coerceAtLeast(1), (bitmap.height * scale).roundToInt().coerceAtLeast(1), true,
+    )
+}
+
 /**
  * Dekodiert höchstens doppelt so groß wie nötig. null, wenn die Daten kein JPEG sind. Anderes verschickt die App nie, und
  * die übrigen Bildformate alter Android-Versionen haben bekannte Lücken.

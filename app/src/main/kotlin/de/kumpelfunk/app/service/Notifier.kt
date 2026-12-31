@@ -109,6 +109,7 @@ class Notifier(
         is Content.CallNotice -> callNotice(context, message.outgoing, content)
         is Content.InGroup, is Content.GroupState, Content.GroupLeave,
         Content.Unknown -> context.getString(R.string.message_unknown)
+        Content.Deleted -> context.getString(R.string.message_deleted)
         null -> context.getString(R.string.message_undecryptable)
     }
 

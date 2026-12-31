@@ -10,6 +10,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.FileTime
 import java.time.Clock
+import java.time.Duration
 import kotlin.io.path.deleteIfExists
 import kotlin.io.path.getLastModifiedTime
 import kotlin.io.path.isRegularFile
@@ -48,17 +49,17 @@ class Blobs(
         data object Busy : Saved
     }
 
-    suspend fun save(accountId: String, input: ByteReadChannel, size: Long? = null): Saved {
+    suspend fun save(accountId: String, input: ByteReadChannel, size: Long? = null, moment: Boolean = false): Saved {
         val upload = begin(accountId, size ?: MAX_SIZE.toLong()) ?: return Saved.Busy
         try {
-            return withTimeoutOrNull(limits.uploadTime) { write(accountId, input) } ?: Saved.Busy
+            return withTimeoutOrNull(limits.uploadTime) { write(accountId, input, moment) } ?: Saved.Busy
         } finally {
             synchronized(running) { running.remove(upload) }
         }
     }
 
     /** Zu groß heißt: die Daten selbst oder alle wartenden Bilder des Kontos zusammen. */
-    private suspend fun write(accountId: String, input: ByteReadChannel): Saved = withContext(Dispatchers.IO) {
+    private suspend fun write(accountId: String, input: ByteReadChannel, moment: Boolean): Saved = withContext(Dispatchers.IO) {
         val id = randomId(32)
         val part = dir.resolve("$id.part")
         try {
@@ -73,7 +74,7 @@ class Blobs(
                     output.write(buffer, 0, count)
                 }
             }
-            if (!reserve(id, accountId, Files.size(part))) return@withContext Saved.TooLarge
+            if (!reserve(id, accountId, Files.size(part), moment)) return@withContext Saved.TooLarge
             Files.setLastModifiedTime(part, FileTime.from(clock.instant()))
             Files.move(part, dir.resolve(id))
             Saved.Ok(id)
@@ -82,10 +83,10 @@ class Blobs(
         }
     }
 
-    private fun reserve(id: String, accountId: String, size: Long): Boolean = db.tx {
-        val used = query("SELECT coalesce(sum(size), 0) FROM blobs WHERE account_id = ?", accountId) { it.getLong(1) }.single()
-        if (used + size > limits.blobBytesPerAccount) return@tx false
-        update("INSERT INTO blobs (id, account_id, size) VALUES (?, ?, ?)", id, accountId, size)
+    private fun reserve(id: String, accountId: String, size: Long, moment: Boolean): Boolean = db.tx {
+        val used = query("SELECT coalesce(sum(size), 0) FROM blobs WHERE account_id = ? AND moment = ?", accountId, moment) { it.getLong(1) }.single()
+        if (used + size > if (moment) limits.momentBytesPerAccount else limits.blobBytesPerAccount) return@tx false
+        update("INSERT INTO blobs (id, account_id, size, moment) VALUES (?, ?, ?, ?)", id, accountId, size, moment)
         true
     }
 
@@ -93,19 +94,47 @@ class Blobs(
 
     fun file(id: String): Path? = id.takeIf(VALID_ID::matches)?.let(dir::resolve)?.takeIf { it.isRegularFile() }
 
+    /** Wie [file], aber ohne Momente, deren Zeit um ist. */
+    fun served(id: String): Path? = file(id)?.takeIf { momentOwner(id) == null || !isOver(it, MOMENT_RETENTION) }
+
+    /** Wem diese Datei eines Moments gehört, null bei allen anderen Dateien. */
+    private fun momentOwner(id: String): String? =
+        db.tx { query("SELECT account_id FROM blobs WHERE id = ? AND moment = 1", id) { it.getString(1) } }.singleOrNull()
+
+    /**
+     * Im Einzelchat löscht der Empfänger die Datei nach dem Laden. Einen Moment laden viele, den löscht nur, wer ihn
+     * hochgeladen hat. false, wenn [accountId] das nicht darf.
+     */
+    fun deleteFor(accountId: String, id: String): Boolean {
+        val owner = momentOwner(id)
+        if (owner != null && owner != accountId) return false
+        delete(id)
+        return true
+    }
+
     fun delete(id: String) {
         file(id)?.deleteIfExists()
         forget(id)
     }
 
     fun cleanup() {
-        val limit = FileTime.from(clock.instant().minus(RETENTION))
         for (file in dir.listDirectoryEntries()) {
-            if (file.getLastModifiedTime() > limit) continue
+            if (!isOver(file, RETENTION)) continue
             file.deleteIfExists()
             forget(file.fileName.toString())
         }
     }
+
+    fun cleanupMoments() {
+        for (id in db.tx { query("SELECT id FROM blobs WHERE moment = 1") { it.getString(1) } }) {
+            if (file(id)?.let { isOver(it, MOMENT_RETENTION) } ?: lost(id)) delete(id)
+        }
+    }
+
+    /** Ein gescheiterter Upload zählte sonst für immer gegen die Grenze. In dieser Reihenfolge, denn ein laufender wird gerade umbenannt. */
+    private fun lost(id: String) = !dir.resolve("$id.part").isRegularFile() && file(id) == null
+
+    private fun isOver(file: Path, after: Duration) = file.getLastModifiedTime() <= FileTime.from(clock.instant().minus(after))
 
     companion object {
         /** 29 MB Video plus Reserve für die Verschlüsselung. */

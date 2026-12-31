@@ -84,6 +84,9 @@ class StatusEndToEndTest {
         return knows(a, b) && knows(b, a) && a.settled() && b.settled()
     }
 
+    private fun settledNumbers(from: Device, to: Device) =
+        from.store.statusKeys(to.name)!!.ownNumber == to.store.statusKeys(from.name)!!.theirNumber
+
     private suspend fun bothOnline(a: Device, b: Device) =
         eventually("${a.name} und ${b.name} sehen sich") { a.sees(b.name) == online && b.sees(a.name) == online && agreed(a, b) }
 
@@ -353,6 +356,8 @@ class StatusEndToEndTest {
         val (anna, bob) = friends(scope, "anna", "bob")
         anna.shareStatus(OwnStatus.AWAY); bob.shareStatus()
         eventually("abwesend") { bob.sees("anna") == away && agreed(anna, bob) }
+        // Sonst liegt ein zweiter Zettel von Anna noch beim Server und kommt erst nach dem Neustart an.
+        eventually("Zettel verarbeitet") { anna.store.statusKeys("bob")?.own != null && settledNumbers(anna, bob) }
         bob.reopen()
         assertTrue(bob.client.statuses.value.isEmpty())
         bob.client.setOwnStatus(OwnStatus.AUTO)
@@ -1113,6 +1118,15 @@ class StatusEndToEndTest {
         assertEquals(before to slips, anna.agreements("bob").size to anna.slips("bob").size)
         anna.client.sendText("bob", "doch noch")
         bothOnline(anna, bob)
+    }
+
+    @Test
+    fun einzigeNachrichtGeloeschtNimmtDenStatusZurueck() = e2e { scope ->
+        val (anna, bob) = friends(scope, "anna", "bob")
+        anna.shareStatus(); bob.shareStatus()
+        bothOnline(anna, bob)
+        anna.client.delete(anna.sent("bob").single())
+        assertNull(anna.store.statusKeys("bob")?.own)
     }
 
     @Test

@@ -1,7 +1,10 @@
 package de.kumpelfunk.core.store
 
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.moments.MomentAudience
+import de.kumpelfunk.core.moments.StoredMoment
 import de.kumpelfunk.core.status.StatusKeys
+import de.kumpelfunk.core.wire.WireJson
 import org.signal.libsignal.protocol.IdentityKey
 import org.signal.libsignal.protocol.IdentityKeyPair
 import org.signal.libsignal.protocol.InvalidKeyIdException
@@ -27,7 +30,7 @@ fun signalAddress(username: String) = SignalProtocolAddress(username, 1)
  * die Regeln für Signal-Schlüssel stehen einmalig hier.
  */
 abstract class KumpelfunkStore : SignalProtocolStore {
-    private companion object { const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INVITATIONS = "invitations"; const val INVITER = "inviter"; const val SHARING = "statusSharing"; const val STATUS_SENT = "statusSent" }
+    private companion object { const val DISCARDS = "momentDiscards"; const val UNFINISHED = "unfinishedMoments"; const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INVITATIONS = "invitations"; const val INVITER = "inviter"; const val SHARING = "statusSharing"; const val STATUS_SENT = "statusSent"; const val RECEIPTS = "momentReceipts"; const val AUDIENCE = "momentAudience"; const val MUTED = "momentsMuted" }
 
     protected enum class Kind { LOCAL, SESSION, PRE_KEY, SIGNED_PRE_KEY, KYBER_PRE_KEY, USED_BASE_KEY }
 
@@ -79,6 +82,12 @@ abstract class KumpelfunkStore : SignalProtocolStore {
 
     /** Löscht auch die Reaktionen darauf und alles, was davon noch zu senden wäre. */
     abstract fun deleteMessage(message: StoredMessage)
+
+    /**
+     * Nimmt alles weg, was an [message] hängt: Reaktionen, Zustellungen und was davon noch hinaus soll.
+     * Die Nachricht selbst bleibt an ihrem Platz. [deleteMessage] nimmt auch sie.
+     */
+    abstract fun strip(message: StoredMessage)
 
     /** Wirklich jede Zeile, auch Reaktionen und unsichtbare Chats. Liest keinen Inhalt, ein kaputter stört also nicht. */
     abstract fun forEachMessage(visit: (chat: String, outgoing: Boolean, id: String) -> Unit)
@@ -150,6 +159,47 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     abstract fun saveStatusKeys(keys: StatusKeys)
     abstract fun deleteStatusKeys(username: String)
 
+    // --- Momente ---
+
+    abstract fun moment(owner: String, id: String): StoredMoment?
+
+    /** Auch abgelaufene, ältester zuerst. Für alles Sichtbare [visibleMoments] nehmen. */
+    abstract fun moments(): List<StoredMoment>
+    abstract fun saveMoment(moment: StoredMoment)
+    abstract fun deleteMoment(owner: String, id: String)
+
+    /** Ohne Abgelaufenes und ohne alles, dessen Absender gerade nicht erreichbar oder versteckt ist. */
+    fun visibleMoments(now: Long): List<StoredMoment> {
+        val me = username()
+        return moments().filter { !it.isOver(now) && (it.owner == me || contact(it.owner)?.let { c -> c.reachable && !c.hidden } == true) }
+    }
+
+    /** Ob man sehen will, wer die eigenen Momente gesehen hat, und dafür selbst gesehen meldet. Anfangs nicht. */
+    fun momentReceipts(): Boolean = get(Kind.LOCAL, RECEIPTS) != null
+    internal fun saveMomentReceipts(on: Boolean) = if (on) put(Kind.LOCAL, RECEIPTS, ByteArray(0)) else remove(Kind.LOCAL, RECEIPTS)
+
+    internal fun momentAudience(): MomentAudience =
+        get(Kind.LOCAL, AUDIENCE)?.let { WireJson.decodeFromString(MomentAudience.serializer(), it.decodeToString()) } ?: MomentAudience()
+    internal fun saveMomentAudience(audience: MomentAudience) =
+        put(Kind.LOCAL, AUDIENCE, WireJson.encodeToString(MomentAudience.serializer(), audience).toByteArray())
+
+    /** Wessen Momente ausgeblendet sind. */
+    fun mutedMoments(): Set<String> =
+        get(Kind.LOCAL, MUTED)?.decodeToString()?.split(' ')?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+    internal fun saveMutedMoments(names: Set<String>) = put(Kind.LOCAL, MUTED, names.joinToString(" ").toByteArray())
+
+    /** Dateien gelöschter Momente, die der Server noch hat, mit dem Zeitpunkt des Löschens. */
+    internal fun momentDiscards(): Map<String, Long> =
+        get(Kind.LOCAL, DISCARDS)?.decodeToString()?.lines()?.filter { it.isNotEmpty() }?.mapNotNull { line -> line.substringAfter(' ').toLongOrNull()?.let { line.substringBefore(' ') to it } }?.toMap().orEmpty()
+    internal fun saveMomentDiscards(files: Map<String, Long>) =
+        if (files.isEmpty()) remove(Kind.LOCAL, DISCARDS) else put(Kind.LOCAL, DISCARDS, files.entries.joinToString("\n") { "${it.key} ${it.value}" }.toByteArray())
+
+    /** Dateien auf diesem Handy, zu denen der Eintrag noch fehlt. */
+    internal fun unfinishedMoments(): Set<String> =
+        get(Kind.LOCAL, UNFINISHED)?.decodeToString()?.split(' ')?.filter { it.isNotEmpty() }?.toSet().orEmpty()
+    internal fun saveUnfinishedMoments(names: Set<String>) =
+        if (names.isEmpty()) remove(Kind.LOCAL, UNFINISHED) else put(Kind.LOCAL, UNFINISHED, names.joinToString(" ").toByteArray())
+
     // --- eigenes Konto ---
 
     fun username(): String? = get(Kind.LOCAL, "username")?.decodeToString()
@@ -218,6 +268,7 @@ abstract class KumpelfunkStore : SignalProtocolStore {
         }
         // Die Statusschlüssel gehören zum alten Konto. Der Schalter ist oben schon mit entfernt.
         for (name in statusNames()) deleteStatusKeys(name)
+        for (moment in moments()) deleteMoment(moment.owner, moment.id)
         put(Kind.LOCAL, "identity", identity.serialize())
         put(Kind.LOCAL, "registrationId", registrationId.toString().toByteArray())
         put(Kind.LOCAL, "authPrivate", auth.privateKey.serialize())

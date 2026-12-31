@@ -1,10 +1,24 @@
 package de.kumpelfunk.app.ui
 
 import android.graphics.Bitmap
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.captureToImage
@@ -16,19 +30,30 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.platform.app.InstrumentationRegistry
+import android.os.SystemClock
+import androidx.core.telecom.CallEndpointCompat
+import de.kumpelfunk.app.call.CallPictures
+import de.kumpelfunk.app.call.CallRoute
+import de.kumpelfunk.core.call.VideoView
 import de.kumpelfunk.app.data.Accent
 import de.kumpelfunk.app.data.AppStyle
 import de.kumpelfunk.app.data.ChatBackground
 import de.kumpelfunk.app.data.ThemeMode
 import de.kumpelfunk.app.data.Wallpaper
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.call.CallState
+import de.kumpelfunk.core.status.StatusKeys
+import de.kumpelfunk.core.status.StatusKind
+import de.kumpelfunk.core.status.StatusSlip
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.Group
 import de.kumpelfunk.core.store.GroupStatus
 import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
+import de.kumpelfunk.core.wire.ServerFrame
 import java.io.File
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.After
@@ -467,6 +492,140 @@ class StoreScreenshots {
                 save("r_" + background.name.lowercase() + if (dark) "_dunkel" else "_hell")
             }
         }
+    }
+
+    /** In Prüf-Builds heißt die App anders. Auf den Bildern soll stehen, was im Play Store kommt. */
+    private class StoreName(base: android.content.Context) : android.content.ContextWrapper(base) {
+        @Suppress("DEPRECATION")
+        private val named = object : android.content.res.Resources(base.assets, base.resources.displayMetrics, base.resources.configuration) {
+            override fun getText(id: Int): CharSequence = if (id == de.kumpelfunk.app.R.string.app_name) "Kumpelfunk" else super.getText(id)
+        }
+        override fun getResources(): android.content.res.Resources = named
+    }
+
+    /** Die Bilder für den Play Store ab 1.18.1, ohne den Platz für die Systemleisten. */
+    @Test
+    fun playStore() {
+        val api = FakeServerApi()
+        val container = testContainer(api, registeredAs = "steiger_tom")
+        val store = container.store
+        val own = ByteArray(32) { 1 }
+        val theirs = ByteArray(32) { 2 }
+        val people = listOf("kathrin", "opa_heinz", "lisa_m", "uwe_k")
+        for (name in people) store.saveContact(Contact(name, "acc-$name", ByteArray(33), name in listOf("kathrin", "uwe_k")))
+        var id = 0
+        fun say(chat: String, sender: String?, content: Content, minutesAgo: Int, read: Boolean = true, group: Boolean = false) = "p${id++}".also {
+            store.saveMessage(
+                StoredMessage(
+                    it, chat, sender == null, content, if (sender == null) MessageState.DELIVERED else MessageState.RECEIVED,
+                    System.currentTimeMillis() - minutesAgo * 60_000L, read, sender = sender.takeIf { group },
+                ),
+            )
+        }
+        fun group(id: String, name: String) = Group(id, name, listOf("steiger_tom") + people, "steiger_tom", 1).also(store::saveGroup).chat
+
+        val hikers = group("gruppe-0123456789", "Wanderfreunde")
+        fun hike(sender: String?, content: Content, minutesAgo: Int) = say(hikers, sender, content, minutesAgo, group = true)
+        val question = hike(null, Content.Text("Glück auf! Wer ist am Samstag dabei?"), 48)
+        hike("kathrin", Content.Text("Ich komme mit."), 40)
+        hike("kathrin", Content.Text("Und bringe Kuchen 😄"), 39)
+        hike("opa_heinz", Content.Text("Um neun am Schacht?", replyTo = question), 28)
+        val nine = hike(null, Content.Text("Genau, um neun."), 25)
+        hike("uwe_k", Content.Text("Dann bis Samstag!"), 22)
+        for ((n, name) in people.withIndex()) hike(name, Content.Reaction(nine, if (n < 3) "👍" else "❤️"), 21)
+
+        val choir = group("gruppe-9876543210", "Bergmannschor")
+        say(choir, "uwe_k", Content.Text("Probe ist heute um sieben."), 64, group = true)
+        say("lisa_m", "lisa_m", Content.Text("Danke für die Fotos!"), 95)
+        say("uwe_k", null, Content.Text("Alles klar, bis morgen."), 130)
+        say("opa_heinz", "opa_heinz", Content.Text("Glück auf! Hast du die alten Bilder vom Schacht gefunden?"), 31)
+        say("opa_heinz", null, Content.Text("Ja, eine ganze Kiste voll."), 27)
+        say("opa_heinz", "opa_heinz", Content.Text("Bring sie am Sonntag mit!"), 20)
+        say("opa_heinz", null, Content.Text("Mach ich. Gegen drei?"), 16)
+        say("opa_heinz", "opa_heinz", Content.Text("Das klappt ja prima 👍"), 9, read = false)
+        say("kathrin", "kathrin", Content.Text("Moin! Kommst du am Samstag mit zum Süßen See?"), 14)
+        val cake = say("kathrin", null, Content.Text("Klar, bin dabei. Soll ich Kuchen mitbringen?"), 12)
+        val crumble = say("kathrin", "kathrin", Content.Text("Ja! Den mit Streuseln 😄", replyTo = cake), 9)
+        say("kathrin", null, Content.Reaction(crumble, "❤️"), 8)
+        say("kathrin", "kathrin", Content.Voice("b".repeat(43), ByteArray(32), ByteArray(32), 1, 24_000), 7)
+        say("kathrin", null, Content.Text("Wird gemacht. Um drei an der Halde?"), 6)
+        say("kathrin", "kathrin", Content.Text("Passt. Glück auf!"), 3, read = false)
+        store.saveStatusSharing(true)
+        for (name in people) store.saveStatusKeys(StatusKeys(name, own, 0, theirs, 0, null))
+        container.wallpapers.set(null, Wallpaper(ChatBackground.MINE, clear = 45))
+        container.wallpapers.set(hikers, Wallpaper(ChatBackground.HEAPS))
+        container.settings.setThemeMode(ThemeMode.LIGHT)
+
+        var calling by mutableStateOf(false)
+        val call = CallState.Active("opa_heinz", "a", true, SystemClock.elapsedRealtime() - 754_000)
+        val earpiece = CallRoute.Output(CallEndpointCompat.TYPE_EARPIECE, "")
+        val outputs = listOf(earpiece, CallRoute.Output(CallEndpointCompat.TYPE_SPEAKER, ""))
+        screen.show {
+            val context = LocalContext.current
+            CompositionLocalProvider(LocalContext provides androidx.compose.runtime.remember(context) { StoreName(context) }) {
+                KumpelfunkTheme(container.settings) {
+                    Box(Modifier.fillMaxWidth().height(733.dp).consumeWindowInsets(WindowInsets.systemBars.union(WindowInsets.displayCutout)).testTag("store")) {
+                        Surface(Modifier.fillMaxSize()) {
+                            if (calling) CallContent(
+                                call, call, "opa_heinz", null, false, false, false, outputs, earpiece, CallVideoControls(VideoView(), CallPictures()),
+                                {}, {}, {}, {},
+                            ) else KumpelfunkRoot(container)
+                        }
+                    }
+                }
+            }
+        }
+        fun shot(name: String) = save(name, compose.onNodeWithTag("store"))
+
+        compose.await("Passt. Glück auf!")
+        for ((name, kind) in people.zip(listOf(StatusKind.ONLINE, StatusKind.AWAY, StatusKind.QUIET, StatusKind.ONLINE))) {
+            api.frames.trySend(ServerFrame.Slip(name, "acc-$name", StatusSlip(kind, 1, 0).seal(theirs, name, "steiger_tom"), 0))
+        }
+        compose.waitUntil(WAIT) { container.client.statuses.value.size == people.size }
+        shot("p1_chats")
+
+        compose.onNodeWithText("kathrin").performClick()
+        compose.await("Wird gemacht. Um drei an der Halde?")
+        shot("p2_chat")
+        compose.onNodeWithText("kathrin").performClick()
+        compose.await("Sicherheit prüfen")
+        compose.onNodeWithText("Sicherheit prüfen").performClick()
+        compose.waitUntil(WAIT) { compose.count("kathrin ist geprüft.") == 1 }
+        Thread.sleep(1_000)
+        shot("p7_pruefen")
+        repeat(2) {
+            compose.back()
+            compose.settle()
+        }
+
+        compose.await("Wanderfreunde")
+        compose.onNodeWithText("Wanderfreunde").performClick()
+        compose.await("Genau, um neun.")
+        shot("p4_gruppe")
+        compose.back()
+        compose.await("Bergmannschor")
+
+        container.settings.setQuietUntil(System.currentTimeMillis() + 8 * 3_600_000L)
+        compose.openSettings(SettingsPage.STATUS)
+        compose.await("Status teilen")
+        shot("p3_status")
+        container.settings.setQuietUntil(0)
+        compose.back()
+        compose.openPage(SettingsPage.APPEARANCE)
+        compose.await("Chat-Hintergrund")
+        shot("p6_aussehen")
+        compose.back()
+        compose.onNodeWithTag("tab/chats").performClick()
+        compose.await("Bergmannschor")
+
+        container.settings.setThemeMode(ThemeMode.DARK)
+        container.wallpapers.set("opa_heinz", Wallpaper(ChatBackground.GALLERY))
+        compose.onNodeWithText("opa_heinz").performClick()
+        compose.await("Mach ich. Gegen drei?")
+        shot("p8_dunkel")
+        calling = true
+        compose.waitUntil(WAIT) { compose.count("Mach ich. Gegen drei?") == 0 }
+        shot("p5_anruf")
     }
 
     private fun everyStyle(block: (String) -> Unit) {

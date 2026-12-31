@@ -22,8 +22,8 @@ import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.ProgressHolder
 import androidx.media3.transformer.Transformer
 import androidx.media3.transformer.VideoEncoderSettings
-import de.kumpelfunk.core.client.KumpelfunkClient
-import java.io.ByteArrayOutputStream
+import de.kumpelfunk.app.images.preview
+import de.kumpelfunk.app.images.shrink
 import java.io.File
 import java.util.UUID
 import kotlin.math.max
@@ -118,27 +118,6 @@ class VideoPreparer(private val context: Context) {
         }
     }
 
-    private fun preview(frame: Bitmap): ByteArray {
-        var side = 480
-        while (true) {
-            val small = shrink(frame, side)
-            for (quality in listOf(75, 60, 45)) {
-                val output = ByteArrayOutputStream()
-                small.compress(Bitmap.CompressFormat.JPEG, quality, output)
-                if (output.size() <= KumpelfunkClient.MAX_PREVIEW) return output.toByteArray()
-            }
-            side = side * 3 / 4
-        }
-    }
-
-    private fun shrink(bitmap: Bitmap, side: Int): Bitmap {
-        val scale = side.toFloat() / max(bitmap.width, bitmap.height)
-        if (scale >= 1f) return bitmap
-        return Bitmap.createScaledBitmap(
-            bitmap, (bitmap.width * scale).roundToInt().coerceAtLeast(1), (bitmap.height * scale).roundToInt().coerceAtLeast(1), true,
-        )
-    }
-
     private fun info(source: MediaMetadataRetriever): VideoInfo {
         fun number(key: Int) = source.extractMetadata(key)?.toIntOrNull() ?: 0
         val width = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
@@ -174,10 +153,13 @@ class VideoPreparer(private val context: Context) {
         /** Einziger Ort für unverschlüsselte Zwischendateien. */
         fun folder(context: Context) = File(context.cacheDir, "video").apply { mkdirs() }
 
+        /** Aufnahmen, deren Vorschau noch offen ist. */
+        internal val inUse: MutableSet<File> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
         /** Reste nach einem Absturz. Jüngeres kann eine Aufnahme sein, zu der die Kamera gerade zurückkehrt. */
         fun removeLeftovers(context: Context) {
             val limit = System.currentTimeMillis() - LEFTOVER_MILLIS
-            folder(context).listFiles()?.filter { it.lastModified() < limit }?.forEach { it.delete() }
+            folder(context).listFiles()?.filter { it.lastModified() < limit && it !in inUse }?.forEach { it.delete() }
         }
     }
 }

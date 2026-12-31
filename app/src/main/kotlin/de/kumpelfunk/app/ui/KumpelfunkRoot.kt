@@ -44,6 +44,7 @@ private const val WALLPAPER = "wallpaper/"
 private const val NEW_GROUP = "newgroup"
 private const val ADD_MEMBERS = "members/"
 private const val HIDDEN = "hidden"
+private const val MOMENT = "moment"
 
 /** Der Chat, dessen Inhalt oder Einstellungen dieser Bildschirm zeigt. Prüfen darf man auch aus einer gemeinsamen Gruppe. */
 private fun chatOf(route: String): String? = when {
@@ -150,9 +151,10 @@ fun KumpelfunkRoot(
                     states.removeState("$generation/$ADD_SCAN")
                     route = ADD_SCAN
                 },
-                onInvite = { route = INVITE_FROM_START },
+                onInvite = { route = INVITE_FROM_START }, onShareMoment = { route = MOMENT },
                 onOpen = { route = CHAT + it },
             )
+            current == MOMENT -> ShareMomentScreen(container, onDone = back)
             current == HIDDEN -> HiddenScreen(container, onBack = back, onOpen = { route = CHAT + it })
             current == CONTACTS -> ContactsScreen(
                 container, bottomBar, onAdd = { route = ADD }, onOpen = { route = CHAT + it },

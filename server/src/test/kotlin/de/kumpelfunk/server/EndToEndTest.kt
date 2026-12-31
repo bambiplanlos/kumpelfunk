@@ -913,6 +913,31 @@ class EndToEndTest {
         eventually("kommt an") { bob.texts("anna") == listOf<String?>("€".repeat(10_000), "\u0001".repeat(10_000)) }
     }
 
+    @Test
+    fun beiMirGeloeschtesGehtNichtMehrRaus() = e2e { scope ->
+        val (anna, bob) = people(scope, "anna", "bob")
+        settled(anna, bob)
+        anna.stop()
+        anna.client.sendText("bob", "falsch")
+        anna.client.sendImage("bob", byteArrayOf(5), 1, 1)
+        for (message in anna.sent("bob")) anna.client.delete(message)
+        assertTrue(anna.sent("bob").isEmpty())
+        assertTrue(anna.images.names().isEmpty())
+        anna.start(scope)
+        anna.client.sendText("bob", "richtig")
+        eventually("angekommen") { bob.texts("anna") == listOf<String?>("richtig") }
+    }
+
+    @Test
+    fun loeschenBeimHochladenBringtNichtsZurueck() = e2e { scope ->
+        val (anna, _, _) = people(scope, "anna", "bob", "uwe")
+        whileUploading(anna, "bob") { runBlocking { anna.client.delete(anna.sent("bob").single()) } }
+        assertEquals(0, blobs(this))
+        assertTrue(anna.sent("bob").isEmpty())
+        assertTrue(anna.images.names().isEmpty())
+        assertEquals(ConnectionState.ONLINE, anna.client.connection.value)
+    }
+
     private fun blobs(test: ServerTest) = test.dir.resolve("blobs").toFile().list()!!.size
 
     @Test

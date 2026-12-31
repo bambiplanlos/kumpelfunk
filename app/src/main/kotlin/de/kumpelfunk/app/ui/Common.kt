@@ -59,6 +59,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import de.kumpelfunk.app.data.BackupFileException
 import de.kumpelfunk.core.backup.BackupUnreadableException
@@ -67,6 +69,7 @@ import de.kumpelfunk.app.video.InvalidVideoException
 import de.kumpelfunk.core.media.UncleanVideoException
 import de.kumpelfunk.core.client.VideoTooLargeException
 import de.kumpelfunk.core.client.NoInvitationException
+import de.kumpelfunk.core.moments.MomentException
 import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.WindowManager
@@ -93,6 +96,11 @@ fun errorText(error: Exception): Int = when (error) {
         ContactException.Reason.UNKNOWN_USER -> R.string.error_unknown_user
         ContactException.Reason.KEY_MISMATCH -> R.string.error_key_mismatch
     }
+    is MomentException -> when (error.reason) {
+        MomentException.Reason.NOBODY -> R.string.moment_nobody
+        MomentException.Reason.TOO_MANY -> R.string.moment_too_many
+        MomentException.Reason.UNAVAILABLE -> R.string.moment_unavailable_server
+    }
     is NoInvitationException -> R.string.invite_not_invitation
     is ApiRejected -> when {
         error.code == ErrorCodes.NAME_TAKEN -> R.string.error_name_taken
@@ -109,19 +117,28 @@ class TaskViewModel : ViewModel() {
     data class State(val busy: Boolean = false, @param:StringRes val error: Int? = null, val result: String? = null)
 
     val state = MutableStateFlow(State())
+    private var job: Job? = null
 
     fun start(task: suspend () -> String) {
         if (state.value.busy) return
         state.value = State(busy = true)
-        viewModelScope.launch(Dispatchers.IO) {
-            state.value = try {
+        job = viewModelScope.launch(Dispatchers.IO) {
+            val end = try {
                 State(result = task())
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 State(error = errorText(e))
             }
+            // Abgebrochenes meldet sich nicht mehr, auch wenn es sich nicht unterbrechen ließ.
+            ensureActive()
+            state.value = end
         }
+    }
+
+    fun cancel() {
+        job?.cancel()
+        reset()
     }
 
     fun reset() { state.value = State() }

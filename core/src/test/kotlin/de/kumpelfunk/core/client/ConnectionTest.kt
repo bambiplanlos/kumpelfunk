@@ -42,6 +42,7 @@ class ConnectionTest {
         }
         override suspend fun send(frame: ClientFrame) = Unit
         override suspend fun uploadBlob(data: ByteArray) = "id"
+        override suspend fun uploadMoment(data: ByteArray) = "id"
         override suspend fun downloadBlob(id: String) = ByteArray(0)
         override suspend fun deleteBlob(id: String) = Unit
     override suspend fun setBlocked(username: String, blocked: Boolean) = Unit

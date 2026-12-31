@@ -13,6 +13,8 @@ data class Limits(
     val waitingPerRecipient: Int = 1_000,
     /** Was an Gruppen geht, bleibt 30 Tage liegen, also Platz für einige Videos. */
     val blobBytesPerAccount: Long = 500L * 1024 * 1024,
+    /** Eigene Grenze, damit Momente nicht den Platz für normale Bilder verbrauchen. */
+    val momentBytesPerAccount: Long = 100L * 1024 * 1024,
     /** Eine Nachricht an eine volle Gruppe sind 49 Umschläge. */
     val messagesPerMinute: Int = 1_500,
     /** Damit ein Absender nicht das ganze Postfach belegt und alle anderen aussperrt. */

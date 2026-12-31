@@ -70,6 +70,19 @@ class NotifierTest {
         " | " + notification.extras.getCharSequence(Notification.EXTRA_TEXT)
 
     @Test
+    fun mitteilungOhneGeloeschtenText() {
+        val other = message("2", "bleibt", MessageState.RECEIVED)
+        notifier.update("bob", listOf(secret, other))
+        assertTrue("GEHEIMER-TEXT" in everything(shown().getValue("bob")))
+        notifier.refresh { listOf(other) }
+        val after = everything(shown().getValue("bob"))
+        assertTrue("bleibt" in after, after)
+        assertFalse("GEHEIM" in after, after)
+        notifier.refresh { emptyList() }
+        assertTrue("bob" !in shown())
+    }
+
+    @Test
     fun entsperrtNameUndTextGesperrtNichts() {
         notifier.update("bob", listOf(secret))
         val notification = shown().getValue("bob")

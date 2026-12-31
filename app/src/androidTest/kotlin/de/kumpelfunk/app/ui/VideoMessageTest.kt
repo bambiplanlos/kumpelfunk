@@ -168,7 +168,7 @@ class VideoMessageTest {
         val sender = VideoSender()
         fun send() = sender.send(preparer) { container.client.sendVideo("bob", it.mp4, it.width, it.height, it.durationMillis, it.preview) }
         compose.runOnUiThread { sender.open(preparer, Uri.fromFile(recording), recording) }
-        screen.show { KumpelfunkTheme { VideoDraft(sender, preparer, ::send) } }
+        screen.show { KumpelfunkTheme { VideoDraft(sender, preparer, onSend = ::send) } }
         compose.await("0:00 bis 0:03 (Länge 0:03)")
         compose.onNodeWithText("Senden").assertOnScreen()
         compose.onNodeWithText("Senden").press()

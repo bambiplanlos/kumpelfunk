@@ -22,12 +22,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -67,6 +70,7 @@ fun canAnswer(message: StoredMessage) = message.state != MessageState.NOT_DELIVE
 @Composable
 fun MessageMenu(
     open: Boolean, onClose: () -> Unit, own: String?, onReact: ((String) -> Unit)?, onReply: (() -> Unit)?, onCopy: (() -> Unit)?,
+    onDelete: () -> Unit,
 ) = DropdownMenu(open, onClose) {
     if (onReact != null) Row(Modifier.padding(horizontal = 8.dp)) {
         for (emoji in Content.REACTIONS) {
@@ -93,7 +97,27 @@ fun MessageMenu(
         { Text(stringResource(R.string.copy)) }, { onClose(); onCopy() },
         leadingIcon = { Icon(painterResource(R.drawable.ic_copy), null) },
     )
+    DropdownMenuItem(
+        { Text(stringResource(R.string.delete)) }, { onClose(); onDelete() },
+        leadingIcon = { Icon(Icons.Default.Delete, null) },
+    )
 }
+
+/** Die Rückfrage vor dem Löschen. [forEveryone]: Es ist eine eigene Nachricht, die man noch zurücknehmen kann. */
+@Composable
+fun DeleteDialog(forEveryone: Boolean, onMine: () -> Unit, onAll: () -> Unit, onDismiss: () -> Unit) = AlertDialog(
+    onDismissRequest = onDismiss,
+    title = { Text(stringResource(R.string.delete)) },
+    text = if (forEveryone) ({ Text(stringResource(R.string.delete_hint)) }) else null,
+    // Untereinander, denn nebeneinander passen die drei auf kein Handy.
+    confirmButton = {
+        Column(horizontalAlignment = Alignment.End) {
+            if (forEveryone) TextButton({ onDismiss(); onAll() }) { Text(stringResource(R.string.delete_all)) }
+            TextButton({ onDismiss(); onMine() }) { Text(stringResource(R.string.delete_mine)) }
+            TextButton(onDismiss) { Text(stringResource(R.string.cancel)) }
+        }
+    },
+)
 
 @Composable
 fun SwipeToReply(onReply: (() -> Unit)?, content: @Composable () -> Unit) {
@@ -138,6 +162,7 @@ fun Quote(message: StoredMessage?, ink: Color, modifier: Modifier = Modifier) {
                     is Content.Image -> stringResource(R.string.chats_photo)
                     is Content.Video -> stringResource(R.string.chats_video)
                     is Content.Voice -> stringResource(R.string.chats_voice)
+                    Content.Deleted -> stringResource(R.string.message_deleted)
                     else -> stringResource(R.string.quote_gone)
                 },
                 color = ink, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall,

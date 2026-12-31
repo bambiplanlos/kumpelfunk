@@ -122,6 +122,8 @@ sealed interface ClientFrame {
         val body: Bytes,
         /** Dafür wird kein Handy geweckt, er kommt beim nächsten Verbinden an. */
         val quiet: Boolean = false,
+        /** Gehört zu einem Moment. Der Server vergisst ihn nach 24 Stunden statt nach 30 Tagen. */
+        val moment: Boolean = false,
     ) : ClientFrame
 
     /**
@@ -202,11 +204,11 @@ sealed interface ServerFrame {
 
     /**
      * Es wartet nichts mehr. [pushRegistered]: Der Server kann dieses Handy wecken. [slips]: Er kennt Zettel,
-     * ein älterer trennt bei einem unbekannten Frame die Verbindung.
+     * ein älterer trennt bei einem unbekannten Frame die Verbindung. [moments]: Er löscht Momente nach 24 Stunden.
      */
     @Serializable
     @SerialName("drained")
-    data class Drained(val pushRegistered: Boolean, val slips: Boolean = false) : ServerFrame
+    data class Drained(val pushRegistered: Boolean, val slips: Boolean = false, val moments: Boolean = false) : ServerFrame
 
     /** Aus einer neueren Server-Version, wird übergangen. */
     @Serializable
