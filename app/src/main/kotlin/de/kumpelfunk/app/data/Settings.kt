@@ -74,6 +74,29 @@ class Settings(context: Context, name: String = "main") {
         callNameState.value = value
     }
 
+    private val reminderState = MutableStateFlow(preferences.getBoolean("meetingReminders", true))
+    /** Eine Stunde vor einem Treffen, bei dem man dabei ist. */
+    val meetingReminders: StateFlow<Boolean> = reminderState.asStateFlow()
+
+    fun setMeetingReminders(value: Boolean) {
+        preferences.edit { putBoolean("meetingReminders", value) }
+        reminderState.value = value
+    }
+
+    /** Bis wann nach fälligen Erinnerungen gesehen wurde. Welche es waren, steht nirgends. */
+    var remindersChecked: Long
+        get() = preferences.getLong("remindersChecked", 0)
+        set(value) = preferences.edit { putLong("remindersChecked", value) }
+
+    private val newsState = MutableStateFlow(preferences.getLong("newsLooked", 0))
+    /** Bis wann die Neuigkeiten angesehen sind. */
+    val newsLooked: StateFlow<Long> = newsState.asStateFlow()
+
+    fun setNewsLooked(value: Long) {
+        preferences.edit { putLong("newsLooked", value) }
+        newsState.value = value
+    }
+
     private val mobileVideoState = MutableStateFlow(preferences.getBoolean("askMobileVideo", true))
     /** Ob vor der eigenen Kamera im Mobilfunk der Hinweis auf das Datenvolumen kommt. */
     val askMobileVideo: StateFlow<Boolean> = mobileVideoState.asStateFlow()

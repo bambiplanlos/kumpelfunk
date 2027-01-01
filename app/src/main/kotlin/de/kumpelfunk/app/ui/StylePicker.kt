@@ -32,15 +32,20 @@ import androidx.compose.ui.unit.dp
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.Accent
 import de.kumpelfunk.app.data.AppStyle
+import de.kumpelfunk.app.data.glows
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 
 @Composable
 fun StylePicker(selected: AppStyle, accent: Accent, dark: Boolean, onSelect: (AppStyle) -> Unit) =
-    Row(Modifier.fillMaxWidth().selectableGroup(), Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxWidth().selectableGroup(), Arrangement.spacedBy(12.dp)) {
         val colors = MaterialTheme.colorScheme
         val shape = RoundedCornerShape(14.dp)
-        for ((style, label) in listOf(
+        for (row in listOf(
             AppStyle.TIDY to R.string.style_tidy, AppStyle.SEAM to R.string.style_seam, AppStyle.COLORFUL to R.string.style_colorful,
-        )) Column(
+            AppStyle.AURORA to R.string.style_aurora, AppStyle.NEON to R.string.style_neon,
+        ).chunked(3)) Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp)) { for ((style, label) in row) Column(
             Modifier.weight(1f, fill = false).widthIn(max = 120.dp).clip(shape).selectable(style == selected, role = Role.RadioButton) { onSelect(style) }
                 .testTag("style/$style").padding(bottom = 4.dp),
             Arrangement.spacedBy(4.dp), Alignment.CenterHorizontally,
@@ -48,9 +53,12 @@ fun StylePicker(selected: AppStyle, accent: Accent, dark: Boolean, onSelect: (Ap
             Spacer(
                 Modifier.fillMaxWidth().aspectRatio(.6f).clip(shape)
                     .border(if (style == selected) 3.dp else 1.dp, if (style == selected) colors.primary else colors.outline, shape)
-                    .padding(if (style == selected) 3.dp else 1.dp).clip(shape).miniature(style, accent, dark),
+                    .padding(if (style == selected) 3.dp else 1.dp).clip(shape).then(if (style.glows) Modifier.glowBackdrop(style).glowMiniature(style) else Modifier.miniature(style, accent, dark)),
             )
             Text(stringResource(label), style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+        }
+            // Gleich breit wie in der ersten Reihe.
+            repeat(3 - row.size) { Spacer(Modifier.weight(1f, fill = false).widthIn(max = 120.dp).fillMaxWidth()) }
         }
     }
 
@@ -85,3 +93,19 @@ private fun Modifier.miniature(style: AppStyle, accent: Accent, dark: Boolean) =
 
 private fun DrawScope.bar(unit: Float, x: Float, y: Float, width: Float, height: Float, color: Color, round: Float) =
     drawRoundRect(color, Offset(x * unit, y * unit), Size(width * unit, height * unit), CornerRadius(round * unit))
+
+/** Zwei Karten, die Bahnen und die Leiste, wie auf der Startseite. */
+private fun Modifier.glowMiniature(style: AppStyle) = drawBehind {
+    val glow = glowColors(style)
+    val unit = size.width / 100f
+    for (x in listOf(8f, 52f)) bar(unit, x, 18f, 40f, 20f, glow.card, 6f)
+    val middle = Offset(50f * unit, 72f * unit)
+    for ((index, tilt) in listOf(TILT, -TILT).withIndex()) rotate(tilt, middle) {
+        drawOval(glow.orbit[index % glow.orbit.size], Offset(12f * unit, 58f * unit), Size(76f * unit, 28f * unit), style = Stroke(1.6f * unit))
+    }
+    drawCircle(AVATAR_COLORS[1], 17f * unit, middle)
+    for ((index, place) in listOf(16f to 56f, 84f to 56f, 16f to 88f, 84f to 88f).withIndex()) drawCircle(AVATAR_COLORS[index + 3], 7f * unit, Offset(place.first * unit, place.second * unit))
+    bar(unit, 8f, 106f, 84f, 28f, glow.card, 7f)
+    bar(unit, 8f, 144f, 84f, 15f, glow.bar, 7.5f)
+    drawCircle(glow.selected, 5.5f * unit, Offset(18f * unit, 151.5f * unit))
+}

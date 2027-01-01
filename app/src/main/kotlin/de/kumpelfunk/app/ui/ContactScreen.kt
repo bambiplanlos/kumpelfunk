@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -38,9 +39,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.app.data.glows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.material.icons.filled.Edit
+import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MAX_NICKNAME
 import de.kumpelfunk.core.store.ownTitle
 import de.kumpelfunk.core.store.title
@@ -74,12 +77,21 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
     val title = contact?.title ?: username
     val ownTitle = contact?.ownTitle ?: username
 
-    Scaffold(topBar = { PageBar(stringResource(R.string.contact_title), onBack) }) { padding ->
+    val glows = LocalStyle.current.glows
+    Scaffold(
+        topBar = { PageBar(stringResource(R.string.contact_title), onBack) },
+        containerColor = if (LocalBackdrop.current) Color.Transparent else MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
+    ) { padding ->
         Column(
             Modifier.padding(padding).verticalScroll(rememberScrollState()).padding(16.dp).fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
+            if (glows) {
+                // Bis der Kontakt gelesen ist, steht nur sein Platz da, ohne Anrufknöpfe.
+                ContactHero(container, contact ?: Contact(username, name = displayName(username), listed = false), loaded = contact != null, onBack)
+                ContactStatsCards(container, username)
+            } else Column(Modifier.fillMaxWidth(), Arrangement.spacedBy(6.dp), Alignment.CenterHorizontally) {
                 Avatar(username, 88.dp)
                 Text(title, style = MaterialTheme.typography.titleLarge)
                 if (contact?.nickname != null) Text(ownTitle, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -87,6 +99,7 @@ fun ContactScreen(container: AppContainer, username: String, onBack: () -> Unit,
                     stringResource(if (contact?.verified == true) R.string.verify_done else R.string.verify_open, title),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                InterestWords(contact)
             }
             Group {
                 ActionRow(

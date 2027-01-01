@@ -7,7 +7,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class MotifsTest {
-    private val motifs = ChatBackground.entries.filter { it.ordinal in ChatBackground.MINE.ordinal..ChatBackground.WAVES.ordinal }
+    private val motifs = ChatBackground.entries.filter { it.ordinal in ChatBackground.MINE.ordinal..ChatBackground.NEON_CITY.ordinal }
 
     @Test
     fun jedesMotivDecktAllesUndHatGueltigeFarben() {

@@ -13,6 +13,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -128,6 +131,8 @@ import de.kumpelfunk.app.video.RecordVideo
 import de.kumpelfunk.app.video.VideoPreparer
 import de.kumpelfunk.app.video.VideoSender
 import de.kumpelfunk.core.store.ownTitle
+import de.kumpelfunk.core.meetings.MeetingView
+import de.kumpelfunk.core.meetings.meetingViews
 
 internal const val MAX_TEXT = 10_000
 private const val FOLLOW_MILLIS = 5 * 60_000L
@@ -135,13 +140,16 @@ private const val FOLLOW_MILLIS = 5 * 60_000L
 private fun listKey(message: StoredMessage) = "${message.outgoing}${message.id}"
 
 @Composable
-fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit) {
+fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit, onMeeting: (id: String?) -> Unit = {},
+    /** Text aus einer anderen App. Er kommt ins Eingabefeld, gesendet wird er nicht. */
+    shared: String? = null, onShared: () -> Unit = {},
+) {
     // Aus der Gruppe zur Prüfseite eines Mitglieds und zurück in die Gruppe. Der Entwurf bleibt dabei stehen.
     var checking by rememberSaveable { mutableStateOf<String?>(null) }
     val states = rememberSaveableStateHolder()
     val member = checking
     if (member == null) states.SaveableStateProvider("chat") {
-        ChatContent(container, username, onBack, onVerify, onContact, onVerifyMember = { checking = it })
+        ChatContent(container, username, onBack, onVerify, onContact, onMeeting, shared, onShared, onVerifyMember = { checking = it })
     } else {
         BackHandler { checking = null }
         VerifyScreen(container, member, onBack = { checking = null })
@@ -174,7 +182,8 @@ private fun HeaderLines(content: @Composable () -> Unit) {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ChatContent(
-    container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit, onVerifyMember: (String) -> Unit,
+    container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit, onMeeting: (id: String?) -> Unit,
+    shared: String?, onShared: () -> Unit, onVerifyMember: (String) -> Unit,
 ) {
     /** null, solange noch nichts gelesen ist, auch kurz nach der Rückkehr zur App. */
     val loaded by remember(username) { container.store.observeMessages(username) }.collectWhileVisible()
@@ -191,6 +200,10 @@ private fun ChatContent(
     val reactionRows by remember(username) { container.store.observeReactions(username) }
         .collectAsStateWithLifecycle(emptyList())
     val reactions = remember(reactionRows) { currentReactions(reactionRows) }
+    // Was jemand geantwortet hat, zählt nur für die, die jetzt dazugehören.
+    val meetings = remember(messages, reactionRows, group) {
+        if (groupId != null && group == null) emptyMap() else meetingViews(messages, reactionRows, group?.members?.toSet()).associateBy { it.message.id }
+    }
     val byId = remember(messages) { messages.associateBy { it.id } }
     var replyTo by rememberSaveable { mutableStateOf<String?>(null) }
     /** Erst nach dem Senden, damit die Antwort nach einem Fehler nicht verloren ist. */
@@ -298,6 +311,12 @@ private fun ChatContent(
             if (highlighted == id) highlighted = null
         }
     }
+    // Eine Änderung oder Absage steht nur in der Karte weiter oben. Ist die nicht zu sehen, sagt es eine Zeile unten.
+    var changedMeeting by rememberSaveable { mutableStateOf<String?>(null) }
+    val changedNow = messages.lastOrNull { !it.outgoing && !it.read && (it.content as? Content.Text)?.meeting?.changedAt != null }
+    LaunchedEffect(changedNow) { if (changedNow != null) changedMeeting = changedNow.id }
+    val changedShown by remember { derivedStateOf { list.layoutInfo.visibleItemsInfo.any { it.key == "false$changedMeeting" } } }
+    LaunchedEffect(changedMeeting, changedShown) { if (changedShown) changedMeeting = null }
     val newest = messages.lastOrNull()
     val shown = remember { arrayOfNulls<String>(1) }
     SideEffect {
@@ -385,11 +404,22 @@ private fun ChatContent(
                                     MessageBubble(
                                         container, player, message, textSize, clear, reactions[message.id], content?.replyTo?.let { byId[it] },
                                         highlighted == message.id, showSender = message.sender != null && !follows(before, message), onQuote = ::jumpTo, onReply = if (answer) ({ replyTo = message.id }) else null,
+                                        meeting = meetings[message.id], active = answer, onChange = { onMeeting(message.id) },
                                     )
                                 }
                             }
                         }
                     }
+                }
+            }
+            changedMeeting?.let(byId::get)?.takeIf { !changedShown }?.let { message ->
+                (message.content as? Content.Text)?.meeting?.let { meeting ->
+                    Text(
+                        meetingText(context, meeting),
+                        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.secondaryContainer).clickable(role = Role.Button) { jumpTo(message.id) }
+                            .testTag("meetingHint").heightIn(min = 48.dp).padding(horizontal = 16.dp, vertical = 12.dp),
+                        color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    )
                 }
             }
             when (group?.status) {
@@ -430,7 +460,7 @@ private fun ChatContent(
                 cameraError = null
                 if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) record()
                 else cameraPermission.launch(Manifest.permission.CAMERA)
-            }, imageBusy = imageState.busy, textSize, replyTo, onSend = { text ->
+            }, onMeeting = { onMeeting(null) }, imageBusy = imageState.busy, textSize, replyTo, shared, onShared, onSend = { text ->
                 val target = replyTo
                 replyTo = null
                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.sendText(username, text, target) }
@@ -441,7 +471,16 @@ private fun ChatContent(
 
 /** Hörer und Kamera. Fragt beim ersten Mal nach dem, was der Anruf braucht. Ohne Kamera wird es ein Sprachanruf. */
 @Composable
-private fun CallButtons(container: AppContainer, username: String, onError: (Int?) -> Unit) {
+private fun CallButtons(container: AppContainer, username: String, onError: (Int?) -> Unit) = CallActions(container, username, onError) { onVoice, onVideo ->
+    IconButton(onVideo) { Icon(painterResource(R.drawable.ic_videocam), stringResource(R.string.call_video)) }
+    IconButton(onVoice) { Icon(Icons.Default.Call, stringResource(R.string.call)) }
+}
+
+/** Alles vor dem Anruf. Wie die beiden Knöpfe aussehen, bestimmt [buttons]. */
+@Composable
+internal fun CallActions(
+    container: AppContainer, username: String, onError: (Int?) -> Unit, buttons: @Composable (onVoice: () -> Unit, onVideo: () -> Unit) -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     fun allowed(permission: String) = context.checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
@@ -470,10 +509,9 @@ private fun CallButtons(container: AppContainer, username: String, onError: (Int
         asking = false
         start(withVideo = true, asked = true)
     }, onCancel = { asking = false })
-    IconButton({ if (container.settings.askMobileVideo.value && CallNetwork.isMobile(context)) asking = true else start(withVideo = true) }) {
-        Icon(painterResource(R.drawable.ic_videocam), stringResource(R.string.call_video))
+    buttons({ start(withVideo = false) }) {
+        if (container.settings.askMobileVideo.value && CallNetwork.isMobile(context)) asking = true else start(withVideo = true)
     }
-    IconButton({ start(withVideo = false) }) { Icon(Icons.Default.Call, stringResource(R.string.call)) }
 }
 
 @Composable
@@ -491,9 +529,16 @@ private fun BlockedBar(container: AppContainer, username: String) {
 
 @Composable
 private fun MessageInput(
-    recorder: RecorderViewModel, onPick: () -> Unit, onRecord: () -> Unit, imageBusy: Boolean, textSize: TextSize, replyTo: String?, onSend: (String) -> Unit,
+    recorder: RecorderViewModel, onPick: () -> Unit, onRecord: () -> Unit, onMeeting: () -> Unit, imageBusy: Boolean, textSize: TextSize, replyTo: String?,
+    shared: String?, onShared: () -> Unit, onSend: (String) -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
+    LaunchedEffect(shared) {
+        if (shared == null) return@LaunchedEffect
+        // Ein angefangener Text bleibt davor stehen.
+        text = if (text.isBlank()) shared else text.trimEnd() + "\n" + shared
+        onShared()
+    }
     val focus = remember { FocusRequester() }
     LaunchedEffect(replyTo) { if (replyTo != null) focus.requestFocus() }
     val tooLong = text.length > MAX_TEXT
@@ -514,6 +559,7 @@ private fun MessageInput(
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text(stringResource(R.string.media_pick)) }, { menu = false; onPick() })
                     DropdownMenuItem({ Text(stringResource(R.string.media_record)) }, { menu = false; onRecord() })
+                    DropdownMenuItem({ Text(stringResource(R.string.meeting_propose)) }, { menu = false; onMeeting() })
                 }
             }
             TextField(
@@ -541,11 +587,12 @@ private fun MessageInput(
 private fun MessageBubble(
     container: AppContainer, player: VoicePlayer, message: StoredMessage, textSize: TextSize, clear: Clear, reactions: Reactions?,
     quoted: StoredMessage?, highlighted: Boolean, showSender: Boolean, onQuote: (String) -> Unit, onReply: (() -> Unit)?,
+    meeting: MeetingView?, active: Boolean, onChange: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // Selbstlöschendes soll keine Kopie hinterlassen.
-    val copyable = (message.content as? Content.Text)?.takeIf { it.expiresAfter == null }?.text
+    val copyable = (message.content as? Content.Text)?.takeIf { it.expiresAfter == null }?.let { text -> text.meeting?.let { meetingText(context, it) } ?: text.text }
     var showDelivery by remember { mutableStateOf(false) }
     if (showDelivery) DeliveryDialog(container, message) { showDelivery = false }
     val openMenu = { menu = true }
@@ -611,7 +658,8 @@ private fun MessageBubble(
                             color = ink, style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic,
                         )
                         CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {
-                            MessageContent(container, player, message, look.solid, { imageFailed = it }, openMenu)
+                            if (meeting != null) MeetingCard(container, meeting, active, look.solid, onChange)
+                            else MessageContent(container, player, message, look.solid, { imageFailed = it }, openMenu)
                         }
                         if (deleted && message.outgoing) deletionState(message.state)?.let {
                             Text(stringResource(it), Modifier.halo(), color = ink, style = MaterialTheme.typography.labelSmall)
@@ -697,7 +745,7 @@ private fun MessageContent(
     container: AppContainer, player: VoicePlayer, message: StoredMessage, solid: Color, onImageFailed: (Boolean) -> Unit, onLongPress: () -> Unit,
 ) {
     when (val content = message.content) {
-        is Content.Text -> Text(content.text, Modifier.halo())
+        is Content.Text -> LinkedText(content.text, solid, Modifier.halo(), onLongPress)
         is Content.Image -> ChatImage(container, message, content, onImageFailed, onLongPress)
         // Weiße Schrift auf dunklem Grund, auch beim Abspielen im Vollbild. Ein Schein in Blasenfarbe würde sie dort nur trüben.
         is Content.Video -> Haloed(solid, 0) { ChatVideo(container, message, content, onLongPress) }

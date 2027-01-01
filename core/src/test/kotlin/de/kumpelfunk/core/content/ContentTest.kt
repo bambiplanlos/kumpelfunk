@@ -139,4 +139,23 @@ class ContentTest {
             assertEquals(message.isContact, Content.CONTACT_STARTS.any(content.encode().decodeToString()::startsWith), "$content")
         }
     }
+
+    @Test
+    fun treffenUndAntwortUeberstehenHinUndZurueck() {
+        val text = Content.Text("Treffen: Grillen", 60, meeting = Meeting("Grillen", 1_800_000_000_000, "See", MeetingSign.GRILL, 3, 2, true, "m1"))
+        assertEquals(text, Content.decode(text.encode()))
+        for (going in listOf(true, false, null)) {
+            val answer = Content.Reaction("m1", null, answer = Answer(going, 3))
+            assertEquals(answer, Content.decode(answer.encode()))
+        }
+        val interests = Content.Reaction("", null, interests = listOf("Angeln"))
+        assertEquals(interests, Content.decode(interests.encode()))
+        assertEquals("""{"t":"reaction","target":"m1","emoji":"👍"}""", Content.Reaction("m1", "👍").encode().decodeToString())
+    }
+
+    @Test
+    fun unbekanntesZeichenWirdSonstiges() {
+        val text = Content.decode("""{"t":"text","text":"a","meeting":{"title":"b","at":5,"sign":"RAKETE"}}""".encodeToByteArray()) as Content.Text
+        assertEquals(Meeting("b", 5), text.meeting)
+    }
 }

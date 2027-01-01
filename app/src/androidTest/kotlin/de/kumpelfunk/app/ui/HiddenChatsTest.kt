@@ -230,4 +230,4 @@ class HiddenChatsTest {
 }
 
 private const val STATUS_NOTE =
-    "Teilst du deinen Status, bekommt dein Gegenüber keinen neuen mehr. Der letzte verschwindet spätestens nach 24 Stunden. Unser Server kann erkennen, dass es keinen mehr bekommt. Momente dieses Kontakts verschwinden bei dir, und neue von dir bekommt er nicht mehr. Schon erhaltene kann er noch bis zu 24 Stunden sehen."
+    "Teilst du deinen Status, bekommt dein Gegenüber keinen neuen mehr. Der letzte verschwindet spätestens nach 24 Stunden. Unser Server kann erkennen, dass es keinen mehr bekommt. Momente dieses Kontakts verschwinden bei dir, und neue von dir bekommt er nicht mehr. Schon erhaltene kann er noch bis zu 24 Stunden sehen. Treffen aus diesem Chat stehen nicht mehr im Kalender, und du wirst nicht an sie erinnert. Deine Interessen behält dein Gegenüber, Änderungen bekommt es nicht mehr."

@@ -30,8 +30,10 @@ private class Head(
     val username: String, val created: Long, val identity: Bytes, val nextKeyId: Int,
     /** Fehlt bis Version 1.7, ebenso [ContactRow.hidden] und [GroupRow.hidden]. */
     val hiddenCode: Bytes? = null,
-    /** Fehlt bis Version 1.10, ebenso die letzten drei Felder von [ContactRow]. */
+    /** Fehlt bis Version 1.10, ebenso [ContactRow.name] und die beiden danach. */
     val name: String? = null,
+    /** Fehlt bis Version 1.20, ebenso die letzten drei Felder von [ContactRow]. */
+    val interests: List<String> = emptyList(),
 )
 
 @Serializable
@@ -39,6 +41,7 @@ private class ContactRow(
     val username: String, val accountId: String?, val identityKey: Bytes?, val verified: Boolean, val pending: Bytes?,
     val blocked: Boolean, val timer: Int?, val listed: Boolean, val hasPicture: Boolean, val nickname: String?,
     val hidden: Boolean = false, val name: String? = null, val request: Boolean = false, val knowsName: Boolean = false,
+    val interests: List<String> = emptyList(), val knowsInterests: Boolean = false, val addedAt: Long? = null,
 )
 
 @Serializable
@@ -93,11 +96,11 @@ class Backups(
 
     private fun collect(attachments: MutableList<String>): List<(DataOutputStream) -> Unit> = buildList {
         val me = checkNotNull(store.username()) { "not registered" }
-        val head = Head(me, clock.millis(), store.identityKeyPair.serialize(), store.lastKeyId(), store.hiddenCode(), store.displayName())
+        val head = Head(me, clock.millis(), store.identityKeyPair.serialize(), store.lastKeyId(), store.hiddenCode(), store.displayName(), store.interests())
         add { it.json(HEAD, Head.serializer(), head) }
         val contacts = store.contacts()
         for (c in contacts) {
-            val row = ContactRow(c.username, c.accountId, c.identityKey, c.verified, c.pendingIdentityKey, c.blocked, c.timer, c.listed, c.hasPicture, c.nickname, c.hidden, c.name, c.request, c.knowsName)
+            val row = ContactRow(c.username, c.accountId, c.identityKey, c.verified, c.pendingIdentityKey, c.blocked, c.timer, c.listed, c.hasPicture, c.nickname, c.hidden, c.name, c.request, c.knowsName, c.interests, c.knowsInterests, c.addedAt)
             add { it.json(CONTACT, ContactRow.serializer(), row) }
         }
         val groups = store.groups()
@@ -113,12 +116,18 @@ class Backups(
         for (chat in contacts.map { it.username } + groups.map { it.chat }) {
             // Selbstlöschendes darf in keiner Sicherung überleben.
             val all = store.messages(chat)
-            val (kept, vanishing) = all.partition { it.expiresAt == null && it.content?.expiresAfter == null }
+            // Und vergangene Treffen sollen nirgends zum Protokoll werden.
+            val now = clock.millis()
+            val (kept, vanishing) = all.partition {
+                it.expiresAt == null && it.content?.expiresAfter == null && ((it.content as? Content.Text)?.meeting?.at ?: now) >= now
+            }
             val gone = vanishing.map { it.id }.toSet()
-            for (message in kept + store.reactions(chat).filter { (it.content as? Content.Reaction)?.target !in gone }) {
+            for (message in kept + store.reactions(chat).filter { it.expiresAt == null && (it.content as? Content.Reaction)?.target !in gone }) {
                 val deliveries = if (message.outgoing && Group.idOf(chat) != null) store.deliveries(chat, message.id) else emptyList()
                 // Der Postausgang fehlt in der Sicherung, also bleibt Wartendes liegen, bis man es erneut sendet.
-                val state = if (deliveries.isEmpty()) settled(message.state) else combinedState(deliveries.map { settled(it.state) })
+                // An einem Treffen steht auch, wie weit seine letzte Änderung ist. Die kennen die Zustellungen nicht.
+                val state = if (deliveries.isEmpty() || (message.content as? Content.Text)?.meeting != null) settled(message.state)
+                else combinedState(deliveries.map { settled(it.state) })
                 val row = MessageRow(
                     message.id, chat, message.outgoing, message.content?.encode(), state, message.timestamp, message.read, message.sender, message.unsettled,
                 )
@@ -163,7 +172,9 @@ class Backups(
                             Contact(
                                 record.username, record.accountId, record.identityKey, record.verified, record.pending, record.blocked,
                                 record.timer, record.listed, record.hasPicture, record.nickname, record.hidden,
-                                record.name, record.request, record.knowsName,
+                                record.name, record.request, record.knowsName, record.interests, record.knowsInterests,
+                                // Sicherungen vor 1.21 wissen das nicht. Diese Kontakte sind jedenfalls nicht neu.
+                                record.addedAt ?: 0L.takeIf { record.listed && !record.request },
                             ),
                         )
                         is GroupRow -> {
@@ -180,7 +191,7 @@ class Backups(
                         }
                         is MessageRow -> store.saveMessage(
                             StoredMessage(
-                                record.id, record.chat, record.outgoing, record.content?.let(Content::decode), record.state, record.time,
+                                record.id, record.chat, record.outgoing, record.content?.let(Content::decode)?.let { if (record.outgoing) raised(it) else it }, record.state, record.time,
                                 record.read, sender = record.sender, unsettled = record.unsettled,
                             ),
                         )
@@ -202,6 +213,7 @@ class Backups(
                 store.saveBackupCode(code)
                 head.hiddenCode?.let(store::saveSealedHiddenCode)
                 head.name?.let(store::saveDisplayName)
+                store.saveInterests(head.interests)
                 info
             }
         } catch (e: Exception) {
@@ -209,6 +221,12 @@ class Backups(
             throw e
         }
         return Restored(info, extras)
+    }
+
+    /** Seit der Sicherung kann es Änderungen gegeben haben, neue müssen trotzdem gelten. Wer schon geantwortet hat, bleibt dabei. */
+    private fun raised(content: Content): Content {
+        val meeting = (content as? Content.Text)?.meeting ?: return content
+        return content.copy(meeting = meeting.copy(revision = meeting.revision + REVISION_JUMP))
     }
 
     private fun clear() {

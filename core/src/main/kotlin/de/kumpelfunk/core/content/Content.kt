@@ -14,6 +14,26 @@ enum class MomentKind { PHOTO, VIDEO }
 /** SEEN meldet der Empfänger, die anderen beiden der Besitzer. */
 enum class MomentAction { SHARE, DELETE, SEEN }
 
+enum class MeetingSign { GRILL, CINEMA, FOOD, SPORT, PARTY, OTHER }
+
+/**
+ * Ein vorgeschlagenes Treffen. [at] ist ein fester Zeitpunkt, die Zeitzone reist nicht mit, denn sie verriete die Gegend.
+ * [revision] steigt mit jeder Änderung. Antworten gelten ab dem Stand [asked], dem letzten mit neuer Zeit oder neuem Ort. [of] nennt den Vorschlag, den diese Nachricht ändert oder absagt.
+ */
+@Serializable
+data class Meeting(
+    val title: String, val at: Long, val place: String = "", val sign: MeetingSign = MeetingSign.OTHER, val revision: Int = 1,
+    val asked: Int = 1, val cancelled: Boolean = false, val of: String? = null,
+    /** Wann die letzte Änderung hier ankam. Setzt nur das eigene Handy, nie der Absender. */
+    val changedAt: Long? = null,
+    /** Unter welchen Kennungen die Änderungen hinausgingen. Bleibt auf dem eigenen Handy und wird nur zum Löschen gebraucht. */
+    val notes: List<String> = emptyList(),
+)
+
+/** Zu- oder Absage zum Stand [revision] eines Treffens. Ohne [going] ist sie zurückgenommen. */
+@Serializable
+data class Answer(val going: Boolean? = null, val revision: Int = 1)
+
 /** Der Teil einer Nachricht, den nur Absender und Empfänger lesen können. */
 @Serializable
 sealed interface Content {
@@ -32,6 +52,8 @@ sealed interface Content {
         val text: String, override val expiresAfter: Int? = null, override val replyTo: String? = null,
         /** Antwort auf einen Moment. Welcher es war, steht nicht dabei, denn der ist bald weg. */
         val toMoment: Boolean = false,
+        /** Ältere Versionen zeigen nur [text], deshalb steht darin alles Wichtige noch einmal. */
+        val meeting: Meeting? = null,
     ) : Content
 
     /**
@@ -49,6 +71,10 @@ sealed interface Content {
         /** Der Absender nimmt seine Nachricht [target] zurück. Ältere Versionen nehmen so höchstens seine Reaktion zurück. */
         val delete: Boolean = false,
         val moment: Moment? = null,
+        /** Antwort auf das Treffen [target]. */
+        val answer: Answer? = null,
+        /** Die Interessen des Absenders. Leer heißt, er hat sie entfernt. */
+        val interests: List<String>? = null,
     ) : Content {
         override val expiresAfter: Int? get() = null
     }

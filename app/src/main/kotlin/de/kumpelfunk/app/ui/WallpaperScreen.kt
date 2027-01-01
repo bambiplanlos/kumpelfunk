@@ -100,6 +100,7 @@ private val NAMES = listOf(
     ChatBackground.FOREST to R.string.background_forest,
     ChatBackground.LAKE to R.string.background_lake, ChatBackground.MOUNTAINS to R.string.background_mountains,
     ChatBackground.STARS to R.string.background_stars, ChatBackground.WAVES to R.string.background_waves,
+    ChatBackground.NEON_CITY to R.string.background_neon_city,
     ChatBackground.PHOTO to R.string.background_photo,
 )
 

@@ -39,6 +39,7 @@ import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.TextSize
 import de.kumpelfunk.app.data.ThemeMode
 import de.kumpelfunk.app.data.Wallpapers
+import de.kumpelfunk.app.data.glows
 
 /** Die Schrift der Nachrichten in der gewählten Größe. */
 @Composable
@@ -58,11 +59,14 @@ fun AppearanceSettings(container: AppContainer, onWallpaper: () -> Unit, onAppWa
     Column(Modifier.padding(16.dp), Arrangement.spacedBy(12.dp)) {
         Text(stringResource(R.string.style))
         StylePicker(style, accent, !MaterialTheme.colorScheme.isLight(), settings::setStyle)
-        Choices(null, mode, settings::setThemeMode, listOf(
+        if (style.glows) Note(stringResource(R.string.style_glow_hint))
+        else Choices(null, mode, settings::setThemeMode, listOf(
             ThemeMode.AUTO to R.string.theme_auto, ThemeMode.LIGHT to R.string.theme_light, ThemeMode.DARK to R.string.theme_dark,
         ))
-        Text(stringResource(R.string.accent))
-        AccentRow(accent, settings::setAccent)
+        if (!style.glows) {
+            Text(stringResource(R.string.accent))
+            AccentRow(accent, settings::setAccent)
+        }
         Choices(R.string.text_size, size, settings::setTextSize, listOf(
             TextSize.SMALL to R.string.size_small, TextSize.NORMAL to R.string.size_normal,
             TextSize.LARGE to R.string.size_large, TextSize.HUGE to R.string.size_huge,
@@ -87,7 +91,7 @@ fun AppearanceSettings(container: AppContainer, onWallpaper: () -> Unit, onAppWa
     GroupDivider()
     ActionRow(
         painterResource(R.drawable.ic_image), stringResource(R.string.app_background),
-        wallpapers[Wallpapers.APP]?.let { stringResource(wallpaperName(it.background)) } ?: stringResource(R.string.app_background_hint),
+        if (style.glows) stringResource(R.string.app_background_rests) else wallpapers[Wallpapers.APP]?.let { stringResource(wallpaperName(it.background)) } ?: stringResource(R.string.app_background_hint),
         onClick = onAppWallpaper,
     )
 }

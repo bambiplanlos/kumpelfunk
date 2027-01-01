@@ -680,6 +680,8 @@ class ChatScreensTest {
         compose.await(EMPTY)
         compose.openSettings(SettingsPage.ACCOUNT)
         compose.await("Name ändern")
+        // Antippen lässt es sich erst, wenn der bisherige Name gelesen ist.
+        compose.waitUntil(WAIT) { runCatching { compose.onNodeWithText("Name ändern").assertIsEnabled() }.isSuccess }
         compose.onNodeWithText("Name ändern").press()
         compose.onNodeWithTag("rename").performTextReplacement("Uwe")
         compose.onNodeWithText("Umbenennen").press()

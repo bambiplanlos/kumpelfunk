@@ -44,6 +44,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -158,7 +159,7 @@ fun Quote(message: StoredMessage?, ink: Color, modifier: Modifier = Modifier) {
             )
             Text(
                 when (val content = message?.content) {
-                    is Content.Text -> content.text
+                    is Content.Text -> content.meeting?.let { meetingText(LocalContext.current, it) } ?: content.text
                     is Content.Image -> stringResource(R.string.chats_photo)
                     is Content.Video -> stringResource(R.string.chats_video)
                     is Content.Voice -> stringResource(R.string.chats_voice)

@@ -39,6 +39,7 @@ fun motif(background: ChatBackground, w: Float, h: Float, dark: Boolean, ink: Lo
     ChatBackground.MOUNTAINS -> mountains(w, h, dark)
     ChatBackground.STARS -> stars(w, h, dark)
     ChatBackground.WAVES -> waves(w, h, dark, ink)
+    ChatBackground.NEON_CITY -> neonCity(w, h, dark)
     else -> emptyList()
 }
 
@@ -235,4 +236,49 @@ private fun waves(w: Float, h: Float, dark: Boolean, ink: Long): List<Shape> = b
         }
         row++
     }
+}
+
+/** Hochhäuser mit bunten Fenstern, Lichtspuren am Himmel und auf der Straße. Im Hellen als Abendstimmung. */
+private fun neonCity(w: Float, h: Float, dark: Boolean): List<Shape> = buildList {
+    val dusk = h * .55f
+    val street = h * .86f
+    if (dark) {
+        add(Shape.Gradient(0f, dusk, 0xFF0A0A35L, 0xFF45208CL)); add(Shape.Gradient(dusk, street, 0xFF45208CL, 0xFFA0458FL))
+        add(Shape.Gradient(street, h, 0xFF120C3CL, 0xFF060720L))
+    } else {
+        add(Shape.Gradient(0f, dusk, 0xFFCFCBF5L, 0xFFE9CDEEL)); add(Shape.Gradient(dusk, street, 0xFFE9CDEEL, 0xFFFFD9DFL))
+        add(Shape.Gradient(street, h, 0xFFC9C4ECL, 0xFFB9B6E4L))
+    }
+    val random = Random(41)
+    val lights = if (dark) listOf(0xFF4FA8D8L, 0xFFC98A54L, 0xFF9A58CCL) else listOf(0xFFF6FBFFL, 0xFFFFF0D8L, 0xFFF3DDFFL)
+    trail(w, h, .30f, .16f, if (dark) 0x66C45CFFL else 0x60A35CE0L)
+    trail(w, h, .36f, .13f, if (dark) 0x665AD8FFL else 0x604C9BE0L)
+    for (front in listOf(false, true)) {
+        val wall = if (dark) { if (front) 0xFF141A58L else 0xFF2A2C86L } else if (front) 0xFFA7A9E0L else 0xFFC0BFECL
+        var x = -w * .04f
+        while (x < w) {
+            val width = w * (.09f + random.nextFloat() * .08f)
+            val top = h * ((if (front) .52f else .36f) + random.nextFloat() * .2f)
+            val roof = top - w * .05f * random.nextInt(3)
+            add(Shape.Polygon(listOf(x, street, x, top, x + width / 2, roof, x + width, top, x + width, street), wall))
+            val step = w * .026f
+            var y = top + step
+            while (y < street - step) {
+                for (column in 1..3) if (random.nextInt(5) < 2) {
+                    val left = x + width * (column * .26f - .08f)
+                    add(Shape.Line(left, y, left + width * .08f, y, w * .008f, lights[random.nextInt(3)]))
+                }
+                y += step
+            }
+            x += width + w * .006f
+        }
+    }
+    val lane = if (dark) listOf(0x805AD8FFL, 0x80C45CFFL) else listOf(0x704C9BE0L, 0x70A35CE0L)
+    for (i in -4..4) add(Shape.Line(w / 2 + i * w * .03f, street, w / 2 + i * w * .28f, h, w * .005f, lane[(i + 4) % 2]))
+}
+
+/** Ein flacher Bogen quer über den Himmel. */
+private fun MutableList<Shape>.trail(w: Float, h: Float, base: Float, height: Float, color: Long) {
+    val points = (0..24).map { it / 24f }.map { x -> x * w to h * (base - height * sin(x * PI.toFloat())) }
+    for ((a, b) in points.zipWithNext()) add(Shape.Line(a.first, a.second, b.first, b.second, w * .007f, color))
 }

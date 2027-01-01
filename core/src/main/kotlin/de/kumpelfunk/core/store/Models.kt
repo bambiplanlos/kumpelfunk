@@ -33,6 +33,12 @@ data class Contact(
     val request: Boolean = false,
     /** Der Kontakt kennt den aktuellen eigenen Namen oder bekommt ihn gerade. */
     val knowsName: Boolean = false,
+    /** Was der Kontakt über seine Interessen sagt. */
+    val interests: List<String> = emptyList(),
+    /** Der Kontakt kann eigene Interessen haben. Wieder false, sobald das Leeren bestätigt angekommen ist. */
+    val knowsInterests: Boolean = false,
+    /** Seit wann er angenommen ist. 0 heißt schon vor Version 1.21, null noch gar nicht. */
+    val addedAt: Long? = null,
 )
 
 /** Nur angenommene Kontakte, deren Schlüssel feststeht. Gilt für Anrufe, Status und Momente in beide Richtungen. */
@@ -45,11 +51,20 @@ val Contact.ownTitle: String get() = name ?: username
 val Contact.title: String get() = nickname ?: ownTitle
 
 /** null, wenn nichts Sichtbares übrig bleibt. Richtungszeichen könnten einen anderen Namen vortäuschen. */
-fun cleanNickname(text: String): String? = text
+fun cleanNickname(text: String): String? = cleanLine(text, MAX_NICKNAME)
+
+/** Eine Zeile ohne Steuer- und Richtungszeichen, höchstens [max] lang. */
+fun cleanLine(text: String, max: Int): String? = text
     .filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() || it == '\u2028' || it == '\u2029' }
-    .trim().let { if (it.length > MAX_NICKNAME) it.take(MAX_NICKNAME).trimEnd().dropLastWhile(Char::isHighSurrogate) else it }.ifEmpty { null }
+    .trim().let { if (it.length > max) it.take(max).trimEnd().dropLastWhile(Char::isHighSurrogate) else it }.ifEmpty { null }
 
 const val MAX_NICKNAME = 40
+const val MAX_INTERESTS = 5
+const val MAX_INTEREST = 20
+
+/** Höchstens fünf kurze Wörter, jedes nur einmal. */
+fun cleanInterests(words: List<String>): List<String> =
+    words.asSequence().mapNotNull { cleanLine(it, MAX_INTEREST) }.distinctBy { it.lowercase() }.take(MAX_INTERESTS).toList()
 
 data class StoredMessage(
     val id: String,
@@ -142,6 +157,8 @@ fun currentReactions(rows: List<StoredMessage>): Map<String, Reactions> {
     val result = mutableMapOf<String, Reactions>()
     for (row in rows) {
         val reaction = row.content as? Content.Reaction ?: continue
+        // Die Antwort auf ein Treffen ist kein Smiley und nimmt auch keins zurück.
+        if (reaction.answer != null) continue
         // Kam sie nicht an, gilt weiter die vorige.
         if (row.state == MessageState.NOT_DELIVERED) continue
         val known = result[reaction.target] ?: Reactions()

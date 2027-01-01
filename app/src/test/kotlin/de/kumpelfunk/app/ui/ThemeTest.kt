@@ -8,10 +8,14 @@ import de.kumpelfunk.app.data.Accent
 import de.kumpelfunk.app.data.AppStyle
 import de.kumpelfunk.app.data.ChatBackground
 import de.kumpelfunk.app.data.Wallpapers
+import de.kumpelfunk.app.data.glows
 import de.kumpelfunk.core.store.MessageState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+/** Die leuchtenden Stile gibt es nur dunkel. */
+fun darks(style: AppStyle) = if (style.glows) listOf(true) else listOf(false, true)
 
 class ThemeTest {
     private fun contrast(a: Color, b: Color): Float {
@@ -26,7 +30,7 @@ class ThemeTest {
             val value = contrast(text, area)
             if (value < 4.5f) bad += "$name $value"
         }
-        for (style in AppStyle.entries) for (accent in Accent.entries) for (dark in listOf(false, true)) with(colorScheme(accent, dark, style)) {
+        for (style in AppStyle.entries) for (accent in Accent.entries) for (dark in darks(style)) with(colorScheme(accent, dark, style)) {
             val scheme = "$style $accent dunkel=$dark"
             val own = styleColors(style, this, dark)
             for ((name, area) in listOf("Kopf" to own.header, "Schicht" to own.layer, "tiefe Schicht" to own.layerDeep)) check("$scheme $name", own.onHeader, area)
@@ -76,7 +80,7 @@ class ThemeTest {
     }.distinct()
 
     private fun eachScheme(check: (AppStyle, Accent, Boolean, ColorScheme) -> Unit) {
-        for (style in AppStyle.entries) for (accent in Accent.entries) for (dark in listOf(false, true)) check(style, accent, dark, colorScheme(accent, dark, style))
+        for (style in AppStyle.entries) for (accent in Accent.entries) for (dark in darks(style)) check(style, accent, dark, colorScheme(accent, dark, style))
     }
 
     /** Nachgerechnet mit den Farben, die das Motiv wirklich zeigt, nicht mit denen aus [clearLimits]. */

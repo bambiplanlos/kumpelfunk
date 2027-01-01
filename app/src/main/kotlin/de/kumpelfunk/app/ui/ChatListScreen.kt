@@ -38,6 +38,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Badge
 import androidx.compose.material3.Card
@@ -77,6 +78,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.ChatPreview
+import de.kumpelfunk.app.data.glows
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.status.SeenStatus
 import de.kumpelfunk.core.store.Contact
@@ -95,7 +97,7 @@ enum class ChatFilter { ALL, UNREAD, GROUPS, VERIFIED }
 fun ChatListScreen(
     container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onBackup: () -> Unit, onHidden: () -> Unit,
     onShowCode: () -> Unit, onScan: () -> Unit, onInvite: () -> Unit, onShareMoment: () -> Unit,
-    onOpen: (String) -> Unit,
+    onOpen: (String) -> Unit, onPage: (String) -> Unit,
 ) {
     val chats by remember { container.store.observeChats() }.collectWhileVisible()
     val statuses by container.client.statuses.collectAsStateWithLifecycle()
@@ -118,7 +120,7 @@ fun ChatListScreen(
                 GrowingTopBar(
                     {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (style == AppStyle.SEAM) Icon(
+                            if (style == AppStyle.SEAM || style.glows) Icon(
                                 painterResource(R.drawable.ic_hammers), null,
                                 tint = if (LocalBackdrop.current) MaterialTheme.colorScheme.primary else styleColors().vein,
                             )
@@ -127,6 +129,8 @@ fun ChatListScreen(
                     },
                     actions = {
                         if (style != AppStyle.TIDY) IconButton({ search = "" }) { Icon(Icons.Default.Search, stringResource(R.string.search)) }
+                        if (style.glows) GlowActions(container, onPage)
+                        else IconButton({ onPage(CALENDAR) }, Modifier.testTag("openCalendar")) { Icon(Icons.Default.DateRange, stringResource(R.string.calendar_title)) }
                     },
                     colors = mainTopBarColors(),
                 )
@@ -287,7 +291,7 @@ private fun SearchResults(
 
 /** Zeigt, dass „Nicht stören“ an ist, und verschwindet zur gewählten Zeit von selbst. */
 @Composable
-private fun QuietCard(container: AppContainer) {
+internal fun QuietCard(container: AppContainer) {
     val until by container.settings.quietUntil.collectAsStateWithLifecycle()
     if (!quietNow(container)) return
     Card(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -305,7 +309,7 @@ private fun QuietCard(container: AppContainer) {
 }
 
 @Composable
-private fun PushBlockedCard(container: AppContainer) {
+internal fun PushBlockedCard(container: AppContainer) {
     val blocked by container.pushBlocked.collectAsStateWithLifecycle()
     if (!blocked) return
     Card(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -340,15 +344,17 @@ fun ListRow(color: Color, onClick: () -> Unit, content: @Composable RowScope.() 
     Row(
         if (style == AppStyle.COLORFUL) Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().clip(tile)
             .background(contactTint(color, !colors.isLight())).clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp)
+        else if (style.glows) Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().glowCard(style).clip(tile)
+            .clickable(onClick = onClick).padding(horizontal = 12.dp, vertical = 10.dp)
         else Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp),
         Arrangement.spacedBy(12.dp), Alignment.CenterVertically, content,
     )
     if (style == AppStyle.SEAM) HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = colors.outlineVariant)
 }
 
-/** [status] nur in der Chatliste, nie bei Gruppen und Verstecktem. */
+/** [status] nur in der Chatliste, nie bei Gruppen und Verstecktem. [concealed]: ohne Name und Text, siehe [de.kumpelfunk.app.data.RecentChat]. */
 @Composable
-fun ChatRow(chat: ChatPreview, status: SeenStatus? = null, onClick: () -> Unit) = ListRow(chatColor(chat.username, chat.title), onClick) {
+fun ChatRow(chat: ChatPreview, status: SeenStatus? = null, concealed: Boolean = false, onClick: () -> Unit) = ListRow(chatColor(chat.username, chat.title), onClick) {
     Box {
         if (chat.isGroup) Avatar(chat.title, user = null, verified = chat.verified) else Avatar(chat.username, verified = chat.verified)
         // Oben, denn unten sitzt der Haken für „geprüft“.
@@ -357,7 +363,7 @@ fun ChatRow(chat: ChatPreview, status: SeenStatus? = null, onClick: () -> Unit) 
     Column(Modifier.weight(1f)) {
         Text(chat.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-            previewText(chat.last),
+            if (concealed) stringResource(R.string.home_new_message) else previewText(chat.last),
             color = if (chat.unread > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (chat.unread > 0) FontWeight.SemiBold else null,
             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -390,7 +396,7 @@ fun VerifiedIcon() {
 
 @Composable
 private fun previewText(message: StoredMessage?): String = when (val content = message?.content) {
-    is Content.Text -> own(message, content.text)
+    is Content.Text -> own(message, content.meeting?.let { meetingText(LocalContext.current, it) } ?: content.text)
     is Content.Image -> own(message, stringResource(R.string.chats_photo))
     is Content.Video -> own(message, stringResource(R.string.chats_video))
     is Content.Voice -> own(message, stringResource(R.string.chats_voice))

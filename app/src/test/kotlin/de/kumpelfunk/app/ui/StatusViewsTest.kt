@@ -57,7 +57,7 @@ class StatusViewsTest {
     @Test
     fun punktHebtSichUeberallAb() {
         fun contrast(a: Color, b: Color) = listOf(a.luminance(), b.luminance()).sorted().let { (it[1] + .05f) / (it[0] + .05f) }
-        for (style in AppStyle.entries) for (dark in listOf(false, true)) for (mark in StatusMark.entries) {
+        for (style in AppStyle.entries) for (dark in darks(style)) for (mark in StatusMark.entries) {
             val value = contrast(markColor(mark, dark), colorScheme(Accent.COPPER, dark, style).surface)
             assertTrue(value >= 4.5f, "$style dunkel=$dark $mark $value")
         }

@@ -81,7 +81,7 @@ fun ProfileRow(username: String, name: String, ink: Color, inkSoft: Color, onAcc
 @Composable
 fun SettingsEntries(entries: List<SettingsEntry>) = when (LocalStyle.current) {
     AppStyle.TIDY -> Column { for (entry in entries) RoundEntry(entry) }
-    AppStyle.SEAM -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    AppStyle.SEAM, AppStyle.AURORA, AppStyle.NEON -> Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         for (pair in entries.chunked(2)) Group {
             for (entry in pair) ActionRow(
                 entry.icon, entry.title, entry.subtitle, modifier = Modifier.testTag(entry.tag), onClick = entry.onClick,
@@ -168,6 +168,9 @@ fun SettingsPageScreen(
                     GroupDivider()
                     val callName by settings.callNameLocked.collectAsStateWithLifecycle()
                     SwitchRow(R.string.settings_call_name, R.string.settings_call_name_hint, "callName", callName, true, settings::setCallNameLocked)
+                    GroupDivider()
+                    val reminders by settings.meetingReminders.collectAsStateWithLifecycle()
+                    SwitchRow(R.string.settings_meetings, R.string.settings_meetings_hint, "meetingReminders", reminders, true, settings::setMeetingReminders)
                     FullScreenCallSetting()
                 }
                 SettingsPage.STATUS -> StatusSettings(container)
@@ -188,7 +191,11 @@ fun SettingsPageScreen(
                         Avatar(username, 88.dp)
                         Text(name.orEmpty(), style = MaterialTheme.typography.titleLarge)
                     }
-                    Group { DisplayNameSettings(container, name.orEmpty()) }
+                    Group {
+                        DisplayNameSettings(container, name.orEmpty())
+                        GroupDivider()
+                        InterestSettings(container)
+                    }
                     ProfilePictureSettings(container, username)
                     SelectionContainer { Note(stringResource(R.string.settings_id, username)) }
                     DeleteAccount(container, name.orEmpty())

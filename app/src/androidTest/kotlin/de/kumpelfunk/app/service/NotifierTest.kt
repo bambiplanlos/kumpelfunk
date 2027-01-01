@@ -15,7 +15,9 @@ import de.kumpelfunk.app.ui.testContainer
 import de.kumpelfunk.core.call.CallSignal
 import de.kumpelfunk.core.call.CallState
 import de.kumpelfunk.core.call.EndReason
+import de.kumpelfunk.core.content.Answer
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.content.Meeting
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.InMemoryKumpelfunkStore
@@ -362,5 +364,77 @@ class NotifierTest {
         silent.update("bob", listOf(secret))
         silent.showGeneric()
         assertEquals(0, shown().size)
+    }
+
+    // --- Treffen ---
+
+    private val soon = System.currentTimeMillis() + 30 * 60_000
+
+    private fun reminders(): Map<String?, Notification> {
+        Thread.sleep(500)
+        return manager.activeNotifications.filter { it.id == Notifier.REMINDER_ID }.associate { it.tag to it.notification }
+    }
+
+    private fun meetingContainer() = testContainer(FakeServerApi()).apply {
+        store.saveContact(Contact("bob"))
+        store.saveMessage(StoredMessage("m", "bob", false, Content.Text("x", meeting = Meeting("GRILLEN", soon, "SEE")), MessageState.RECEIVED, 1, true))
+        store.saveMessage(StoredMessage("a", "bob", true, Content.Reaction("m", null, answer = Answer(true)), MessageState.SENT, 2, true))
+        settings.setNotificationDetail(NotificationDetail.NAME_AND_TEXT)
+        settings.setMeetingReminders(true)
+        settings.remindersChecked = 0
+    }
+
+    @Test
+    fun erinnerungKommtEinmalUndVerschwindetBeimVerstecken() {
+        val container = meetingContainer()
+        var alarm: Long? = -1
+        container.setAlarm = { alarm = it }
+        container.checkReminders(soon - 2 * 3_600_000)
+        assertEquals(soon - 3_600_000, alarm)
+        assertTrue(reminders().isEmpty())
+        container.checkReminders()
+        val shown = reminders().values.single()
+        assertTrue("GRILLEN" in everything(shown) && "SEE" in everything(shown), everything(shown))
+        assertFalse(everything(shown.publicVersion).let { "GRILLEN" in it || "bob" in it })
+        assertEquals(null, alarm)
+        notifier.clearAll()
+        container.checkReminders()
+        assertTrue(reminders().isEmpty(), "Sie kommt nur einmal")
+        container.settings.remindersChecked = 0
+        container.checkReminders()
+        assertEquals(1, reminders().size)
+        container.store.setHidden("bob", true)
+        container.checkReminders()
+        assertTrue(reminders().isEmpty())
+    }
+
+    @Test
+    fun abgeschalteteErinnerungBleibtStumm() {
+        val container = meetingContainer()
+        container.settings.setMeetingReminders(false)
+        container.checkReminders()
+        assertTrue(reminders().isEmpty())
+    }
+
+    @Test
+    fun treffenUndAntwortenHabenEigeneWorte() {
+        val meeting = secret.copy(id = "7", content = Content.Text("ALTER-TEXT", meeting = Meeting("Grillen", soon)))
+        val going = secret.copy(id = "8", content = Content.Reaction("x", null, answer = Answer(true)))
+        notifier.update("bob", listOf(meeting, going))
+        val text = everything(shown().getValue("bob"))
+        assertTrue("Treffen: Grillen" in text && "Ist bei deinem Treffen dabei" in text, text)
+        assertFalse("ALTER-TEXT" in text || "Reagiert" in text, text)
+    }
+
+    @Test
+    fun versteckteStehenMitTreffenAuchInGruppenNichtDa() {
+        val shy = Notifier(context, revealingLockScreen = { false }, hidden = { it == "carl" }, detail = { NotificationDetail.NAME_AND_TEXT })
+        val meeting = secret.copy(id = "8", chat = "#g", sender = "carl", content = Content.Text("ALTER-TEXT", meeting = Meeting("GRILLEN", System.currentTimeMillis() + 90_000_000, "SEE")))
+        val going = secret.copy(id = "9", chat = "#g", sender = "carl", content = Content.Reaction("m", null, answer = Answer(true)))
+        shy.update("#g", listOf(meeting, going, meeting.copy(id = "10", sender = "bob")))
+        val text = everything(shown().getValue("#g"))
+        assertFalse("carl" in text || "Ist bei deinem" in text, text)
+        assertTrue("bob: Treffen: GRILLEN" in text, text)
+        assertEquals(3, text.split("Neue Nachricht").size, text)
     }
 }

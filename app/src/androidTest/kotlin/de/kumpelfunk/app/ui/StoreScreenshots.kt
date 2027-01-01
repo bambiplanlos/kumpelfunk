@@ -25,6 +25,7 @@ import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -187,7 +188,7 @@ class StoreScreenshots {
         save("4_pruefen")
         compose.onNodeWithContentDescription("Zurück").performClick()
         compose.onNodeWithContentDescription("Zurück").performClick()
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings()
         compose.await("Aussehen")
         save("5_einstellungen")
         container.settings.setThemeMode(ThemeMode.DARK)
@@ -334,7 +335,7 @@ class StoreScreenshots {
             compose.onNodeWithText("kathrin").performClick()
             compose.await("Moin! Schick mal das Video von gestern.")
             save("m1_chat")
-            compose.onNodeWithContentDescription("Foto oder Video senden").performClick()
+            compose.onNodeWithContentDescription("Foto, Video oder Treffen senden").performClick()
             compose.await("Video aufnehmen")
             save("m2_menue", compose.onNode(androidx.compose.ui.test.isPopup()))
             compose.onNodeWithText("Video aufnehmen").assertExists()
@@ -454,12 +455,139 @@ class StoreScreenshots {
             compose.await("Klar, bin dabei.")
             save("s2_chat$end")
             compose.back()
-            compose.onNodeWithTag("tab/settings").performClick()
+            compose.openSettings()
             save("s3_einstellungen$end")
             compose.openPage(SettingsPage.APPEARANCE)
             save("s4_aussehen$end")
             compose.back()
             compose.onNodeWithTag("tab/chats").performClick()
+        }
+    }
+
+    /** Die beiden leuchtenden Stile: Start, Chats, Kontakt und ein Chat mit der Neon-Stadt. */
+    @Test
+    fun leuchten() {
+        val store = container.store
+        for ((name, title) in listOf("lena_m" to "Lena", "sven_k" to "Sven", "tina_w" to "Tina", "ben_r" to "Ben", "mia_s" to "Mia")) {
+            store.saveContact(de.kumpelfunk.core.store.Contact(name, name = title, verified = name == "lena_m"))
+        }
+        val now = System.currentTimeMillis()
+        for (day in 0..29) for (n in 0..(day * 7 % 5)) store.saveMessage(StoredMessage("v$day-$n", "lena_m", n % 2 == 0, Content.Text("Glück auf"), MessageState.RECEIVED, now - day * 86_400_000L - 60_000, true))
+        for (n in 1..9) store.saveMessage(StoredMessage("a$n", "lena_m", true, Content.CallNotice(de.kumpelfunk.core.call.EndReason.HANGUP, 60), MessageState.SENT, now - n * 3_600_000L, true))
+        say("tina_w", "Bis morgen!", own = true, minutesAgo = 50)
+        say("mia_s", "Schau mal, der See ist zugefroren", own = false, minutesAgo = 30)
+        say("sven_k", "Grillen wir am Samstag?", own = false, minutesAgo = 12, read = false)
+        say("lena_m", "Bin gleich da, setz schon mal Kaffee auf", own = false, minutesAgo = 2)
+        container.settings.setStyle(AppStyle.AURORA)
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        for (style in listOf(AppStyle.AURORA, AppStyle.NEON)) {
+            container.settings.setStyle(style)
+            compose.waitUntil(WAIT) { compose.onAllNodesWithTag("tab/start").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag("tab/start").performClick()
+            compose.await("Letzte Chats")
+            save("neu_${style}_1_start")
+            compose.onNodeWithTag("tab/chats").performClick()
+            compose.await("Du: Bis morgen!")
+            save("neu_${style}_2_chats")
+            compose.onNodeWithTag("tab/start").performClick()
+            compose.await("Letzte Chats")
+            compose.onNodeWithTag("orbit/lena_m").performClick()
+            container.wallpapers.set(null, Wallpaper(ChatBackground.NEON_CITY))
+            compose.await("Bin gleich da, setz schon mal Kaffee auf")
+            save("neu_${style}_4_chat")
+            compose.onNodeWithText("Lena").performClick()
+            compose.await("Ihr zwei")
+            SystemClock.sleep(600)
+            compose.waitForIdle()
+            save("neu_${style}_3_kontakt")
+            compose.back()
+            compose.back()
+        }
+        compose.openSettings(SettingsPage.APPEARANCE)
+        save("neu_5_auswahl")
+    }
+
+    /** Kalender, Treffen, Glocke und Interessen in 1.21. */
+    @Test
+    fun treffen() {
+        val store = container.store
+        val now = System.currentTimeMillis()
+        for ((name, title) in listOf("lena_m" to "Lena", "sven_k" to "Sven", "tina_w" to "Tina", "ben_r" to "Ben", "mia_s" to "Mia")) {
+            store.saveContact(de.kumpelfunk.core.store.Contact(
+                name, name = title, verified = name == "lena_m", addedAt = if (name == "ben_r") now else 0,
+                interests = if (name == "lena_m") listOf("Fußball", "Kino", "Angeln") else emptyList(), knowsInterests = true,
+            ))
+        }
+        for (day in 0..59) for (n in 0..(if (day < 30) 3 else 2)) store.saveMessage(StoredMessage("v$day-$n", "lena_m", n % 2 == 0, Content.Text("Glück auf"), MessageState.RECEIVED, now - day * 86_400_000L - 60_000, true))
+        val group = de.kumpelfunk.core.store.Group("g1", "Stammtisch", listOf(store.username()!!, "lena_m", "sven_k", "tina_w", "ben_r", "olaf"), "sven_k", 1, status = de.kumpelfunk.core.store.GroupStatus.ACTIVE)
+        store.saveGroup(group)
+        fun meeting(id: String, chat: String, title: String, days: Long, hour: Int, sign: de.kumpelfunk.core.content.MeetingSign, sender: String? = null, own: Boolean = false, place: String = "") {
+            val at = java.time.LocalDate.now().plusDays(days).atTime(hour, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val meeting = de.kumpelfunk.core.content.Meeting(title, at, place, sign)
+            store.saveMessage(StoredMessage(id, chat, own, Content.Text(title, meeting = meeting), if (own) MessageState.DELIVERED else MessageState.RECEIVED, now - 600_000, own, sender = sender))
+        }
+        fun going(id: String, chat: String, who: String, yes: Boolean = true) = store.saveMessage(StoredMessage(
+            "a-$id-$who", chat, false, Content.Reaction(id, null, answer = de.kumpelfunk.core.content.Answer(yes)), MessageState.RECEIVED, now - 300_000, true, sender = who.takeIf { chat.startsWith("#") },
+        ))
+        say("mia_s", "Schau mal, der See ist zugefroren", own = false, minutesAgo = 30)
+        meeting("m1", "mia_s", "Kinoabend", 15, 20, de.kumpelfunk.core.content.MeetingSign.CINEMA)
+        meeting("m2", "lena_m", "Pizza essen", 13, 19, de.kumpelfunk.core.content.MeetingSign.FOOD, own = true)
+        going("m2", "lena_m", "lena_m")
+        meeting("m3", group.chat, "Grillabend", 9, 18, de.kumpelfunk.core.content.MeetingSign.GRILL, sender = "sven_k", place = "Grillplatz am See")
+        for (who in listOf("lena_m", "tina_w")) going("m3", group.chat, who)
+        going("m3", group.chat, "ben_r", yes = false)
+        container.settings.setStyle(AppStyle.AURORA)
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        fun tap(tag: String) {
+            compose.waitUntil(WAIT) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag(tag).performClick()
+        }
+        for (style in listOf(AppStyle.AURORA, AppStyle.NEON)) {
+            container.settings.setStyle(style)
+            tap("tab/start")
+            compose.await("Nächste Treffen")
+            save("neu_${style}_1_start_treffen")
+            tap("tab/calendar")
+            tap("area/false")
+            compose.await("Kinoabend")
+            save("neu_${style}_5_kumpels")
+            tap("area/true")
+            compose.await("Grillabend")
+            save("neu_${style}_6_gruppen")
+            tap("newMeeting")
+            compose.await("Mit wem?")
+            // Ohne den Zeiger ins Feld zu setzen, sonst verdeckte die Tastatur die halbe Seite.
+            compose.onNodeWithTag("what").fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.SetText].let { set ->
+                compose.runOnUiThread { set.action!!(androidx.compose.ui.text.AnnotatedString("Grillabend")) }
+            }
+            tap("sign/GRILL")
+            tap("area/true")
+            tap("with/#g1")
+            compose.await("Auch eine Person, die nicht dein Kontakt ist, sieht das.")
+            SystemClock.sleep(600)
+            save("neu_${style}_7_anlegen")
+            compose.back()
+            tap("plan/m3")
+            tap("answer/m3/true")
+            compose.await("✓ Dabei")
+            save("neu_${style}_8_karte")
+            tap("answer/m3/true")
+            compose.back()
+            container.settings.setNewsLooked(0)
+            tap("bell")
+            compose.await("Neu")
+            save("neu_${style}_9_glocke")
+            compose.back()
+            tap("tab/contacts")
+            compose.await("Lena")
+            compose.onNodeWithText("Lena").performClick()
+            compose.waitUntil(WAIT) { compose.onAllNodesWithTag("messages").fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithText("Lena").performClick()
+            compose.await("Angeln")
+            SystemClock.sleep(600)
+            save("neu_${style}_3_kontakt_interessen")
+            compose.back()
+            compose.back()
         }
     }
 

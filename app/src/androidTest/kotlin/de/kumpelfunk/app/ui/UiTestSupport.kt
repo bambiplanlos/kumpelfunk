@@ -340,8 +340,15 @@ const val EMPTY = "Hol deinen ersten Kumpel dazu"
 fun ComposeContentTestRule.back() = onNodeWithContentDescription("Zurück").performClick()
 
 fun ComposeContentTestRule.openSettings(page: SettingsPage) {
-    onNodeWithTag("tab/settings").performClick()
+    openSettings()
     openPage(page)
+}
+
+/** In den leuchtenden Stilen liegen sie hinter dem eigenen Bild. */
+fun ComposeContentTestRule.openSettings() {
+    fun there(tag: String) = onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty()
+    waitUntil(WAIT) { there("tab/settings") || there("ownPicture") }
+    onNodeWithTag(if (there("tab/settings")) "tab/settings" else "ownPicture").performClick()
 }
 
 /** Von der Startseite der Einstellungen aus. */

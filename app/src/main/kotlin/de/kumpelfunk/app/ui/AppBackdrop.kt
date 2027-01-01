@@ -23,6 +23,7 @@ import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.ChatBackground
 import de.kumpelfunk.app.data.Wallpaper
 import de.kumpelfunk.app.data.Wallpapers
+import de.kumpelfunk.app.data.glows
 
 /** Ob hinter der Seite ein App-Hintergrund liegt. */
 internal val LocalBackdrop = staticCompositionLocalOf { false }
@@ -44,16 +45,20 @@ fun AppBackdrop(wallpaper: Wallpaper, photo: Bitmap?, modifier: Modifier) = Box(
     Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surface.copy(alpha = veil(wallpaper))))
 }
 
-/** Legt den App-Hintergrund hinter die Hauptseiten. Er bleibt stehen, wenn man zwischen ihnen wechselt. */
+/**
+ * Legt den App-Hintergrund hinter die Hauptseiten. Er bleibt stehen, wenn man zwischen ihnen wechselt.
+ * Mit [glow] liegt dort der Verlauf des Stils, und der eigene Hintergrund ruht.
+ */
 @Composable
-fun WithBackdrop(container: AppContainer, visible: Boolean, content: @Composable () -> Unit) {
+fun WithBackdrop(container: AppContainer, visible: Boolean, glow: Boolean = false, content: @Composable () -> Unit) {
     val wallpapers by container.wallpapers.chosen.collectAsStateWithLifecycle()
-    val wallpaper = wallpapers[Wallpapers.APP].takeIf { visible }
+    val wallpaper = wallpapers[Wallpapers.APP].takeIf { visible && !LocalStyle.current.glows }
     val colors = MaterialTheme.colorScheme
     Box(Modifier.fillMaxSize(), propagateMinConstraints = true) {
         if (wallpaper != null) AppBackdrop(wallpaper, wallpaperPhoto(container, wallpaper), Modifier.matchParentSize().testTag("backdrop"))
+        if (glow) GlowBackdrop(Modifier.matchParentSize())
         MaterialTheme(if (wallpaper == null) colors else onBackdrop(colors)) {
-            CompositionLocalProvider(LocalBackdrop provides (wallpaper != null), content)
+            CompositionLocalProvider(LocalBackdrop provides (wallpaper != null || glow), content)
         }
     }
 }

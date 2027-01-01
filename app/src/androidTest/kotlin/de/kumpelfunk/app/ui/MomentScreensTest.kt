@@ -114,6 +114,23 @@ class MomentScreensTest {
         compose.waitUntil(WAIT) { compose.count("Schöne Grüße") == 0 && tags("moment") == 0 }
     }
 
+    /** Sonst gälte der nächste als angesehen, obwohl ihn niemand geöffnet hat, und der Absender erführe das womöglich. */
+    @Test
+    fun geloeschterMomentOeffnetKeinenAnderen() {
+        container.store.saveContact(Contact("bob"))
+        receive("bob", "m1", "Schöne Grüße")
+        receive("bob", "m2", "Noch einer")
+        show()
+        awaitTag("moments/bob")
+        compose.onNodeWithTag("moments/bob").press()
+        compose.await("Schöne Grüße")
+        container.store.deleteMoment("bob", "m1")
+        compose.waitUntil(WAIT) { compose.count("Schöne Grüße") == 0 }
+        compose.settle()
+        assertEquals(0, tags("moment"))
+        assertTrue(!container.store.moment("bob", "m2")!!.seen)
+    }
+
     @Test
     fun versteckterBlockierterUndAusgeblendeterKontaktStehtNichtInDerReihe() {
         container.store.saveContact(Contact("bob"))

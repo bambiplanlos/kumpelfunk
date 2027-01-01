@@ -12,9 +12,12 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.app.Person
 import de.kumpelfunk.app.R
+import de.kumpelfunk.app.data.Plan
 import de.kumpelfunk.app.ui.MainActivity
 import de.kumpelfunk.app.ui.callNotice
 import de.kumpelfunk.app.ui.groupNotice
+import de.kumpelfunk.app.ui.meetingClock
+import de.kumpelfunk.app.ui.meetingText
 import de.kumpelfunk.app.ui.timerNotice
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Group
@@ -58,8 +61,10 @@ class Notifier(
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.me)).build())
             if (Group.idOf(chat) != null) style.setConversationTitle(title(chat)).setGroupConversation(true)
             for (message in unread.takeLast(MAX_LINES)) {
-                val name = message.sender ?: chat
-                style.addMessage(text(message), message.timestamp, Person.Builder().setName(title(name)).setKey(name).build())
+                // Wer versteckt ist, dessen Treffen und Antworten stehen auch in einer sichtbaren Gruppe nur im Chat.
+                val shy = message.sender?.let(hidden) == true && ((message.content as? Content.Text)?.meeting != null || (message.content as? Content.Reaction)?.answer != null)
+                val name = message.sender?.takeUnless { shy } ?: chat
+                style.addMessage(if (shy) context.getString(R.string.notification_message) else text(message), message.timestamp, Person.Builder().setName(title(name)).setKey(name).build())
             }
             builder.setStyle(style)
         }
@@ -91,6 +96,36 @@ class Notifier(
         manager.notify(username, REQUEST_ID, base(null, null).setContentText(context.getString(R.string.joined_notification)).setSilent(quiet()).build())
     }
 
+    /**
+     * Genau diese Erinnerungen stehen danach noch da, der Rest verschwindet. Nur die in [due] erscheinen neu und melden
+     * sich, die anderen werden höchstens still erneuert.
+     */
+    @SuppressLint("MissingPermission")
+    fun showReminders(valid: List<Plan>, due: List<Plan>, silent: (Plan) -> Boolean, vanishing: (Plan) -> Boolean) {
+        val shown = context.getSystemService(NotificationManager::class.java).activeNotifications.filter { it.id == REMINDER_ID }.mapNotNull { it.tag }.toSet()
+        for (tag in shown - valid.map { it.tag }.toSet()) manager.cancel(tag, REMINDER_ID)
+        if (!allowed()) return
+        for (plan in valid) {
+            val new = plan in due
+            if (!new && plan.tag !in shown) continue
+            val level = if (hidden(plan.chat) || revealingLockScreen()) NotificationDetail.NONE else detail()
+            val builder = base(if (level == NotificationDetail.NONE) null else plan.title, plan.chat)
+                .setVisibility(NotificationCompat.VISIBILITY_PRIVATE).setPublicVersion(base(null, null).build())
+                .setSilent(!new || silent(plan) || quiet()).setCategory(NotificationCompat.CATEGORY_EVENT)
+                // Nach dem Beginn hat sie sich erledigt.
+                .setTimeoutAfter((plan.meeting.at - System.currentTimeMillis()).coerceAtLeast(1))
+            if (level == NotificationDetail.NAME) builder.setContentText(context.getString(R.string.meeting_reminder_soon))
+            if (level == NotificationDetail.NAME_AND_TEXT) builder.setContentText(
+                if (vanishing(plan)) context.getString(R.string.meeting_reminder_soon)
+                else listOf(meetingClock(plan.meeting.at), plan.meeting.title, plan.meeting.place).filter { it.isNotEmpty() }.joinToString(", "),
+            )
+            manager.notify(plan.tag, REMINDER_ID, builder.build())
+        }
+    }
+
+    /** Mit Zeit, damit eine Verschiebung eine neue Erinnerung ist. */
+    private val Plan.tag get() = "$chat $id ${meeting.at}"
+
     fun clearRequest(username: String) = manager.cancel(username, REQUEST_ID)
 
     fun clearGeneric() = manager.cancel(null, MESSAGE_ID)
@@ -99,12 +134,13 @@ class Notifier(
 
     private fun text(message: StoredMessage): String = when (val content = message.content) {
         // Mit eingeschaltetem Benachrichtigungsverlauf überlebte der Text sonst die Nachricht.
-        is Content.Text -> if (content.expiresAfter != null) context.getString(R.string.notification_message) else content.text.take(MAX_TEXT)
+        is Content.Text -> if (content.expiresAfter != null) context.getString(R.string.notification_message) else (content.meeting?.let { meetingText(context, it) } ?: content.text).take(MAX_TEXT)
         is Content.Image -> context.getString(R.string.chats_photo)
         is Content.Video -> context.getString(R.string.chats_video)
         is Content.Voice -> context.getString(R.string.chats_voice)
         is Content.Timer -> timerNotice(context, title(message.chat), message.outgoing, content.seconds)
-        is Content.Reaction -> context.getString(R.string.reacted, content.emoji.orEmpty())
+        is Content.Reaction -> if (content.answer != null) context.getString(if (content.answer?.going == true) R.string.meeting_going_notification else R.string.meeting_not_notification)
+        else context.getString(R.string.reacted, content.emoji.orEmpty())
         is Content.GroupNotice -> groupNotice(context, message, content, title)
         is Content.CallNotice -> callNotice(context, message.outgoing, content)
         is Content.InGroup, is Content.GroupState, Content.GroupLeave,
@@ -130,6 +166,7 @@ class Notifier(
     companion object {
         const val MESSAGE_ID = 2
         const val REQUEST_ID = 3
+        const val REMINDER_ID = 4
         private const val CHANNEL = "messages"
         private const val MAX_LINES = 6
         private const val MAX_TEXT = 500

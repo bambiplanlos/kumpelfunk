@@ -30,7 +30,7 @@ fun signalAddress(username: String) = SignalProtocolAddress(username, 1)
  * die Regeln für Signal-Schlüssel stehen einmalig hier.
  */
 abstract class KumpelfunkStore : SignalProtocolStore {
-    private companion object { const val DISCARDS = "momentDiscards"; const val UNFINISHED = "unfinishedMoments"; const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INVITATIONS = "invitations"; const val INVITER = "inviter"; const val SHARING = "statusSharing"; const val STATUS_SENT = "statusSent"; const val RECEIPTS = "momentReceipts"; const val AUDIENCE = "momentAudience"; const val MUTED = "momentsMuted" }
+    private companion object { const val DISCARDS = "momentDiscards"; const val UNFINISHED = "unfinishedMoments"; const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INTERESTS = "interests"; const val INVITATIONS = "invitations"; const val INVITER = "inviter"; const val SHARING = "statusSharing"; const val STATUS_SENT = "statusSent"; const val RECEIPTS = "momentReceipts"; const val AUDIENCE = "momentAudience"; const val MUTED = "momentsMuted" }
 
     protected enum class Kind { LOCAL, SESSION, PRE_KEY, SIGNED_PRE_KEY, KYBER_PRE_KEY, USED_BASE_KEY }
 
@@ -209,6 +209,11 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     fun displayName(): String? = get(Kind.LOCAL, NAME)?.decodeToString() ?: username()
     fun saveDisplayName(name: String) = put(Kind.LOCAL, NAME, name.toByteArray())
 
+    /** Die eigenen Interessen. */
+    fun interests(): List<String> = get(Kind.LOCAL, INTERESTS)?.decodeToString()?.lines()?.filter { it.isNotEmpty() }.orEmpty()
+    internal fun saveInterests(words: List<String>) =
+        if (words.isEmpty()) remove(Kind.LOCAL, INTERESTS) else put(Kind.LOCAL, INTERESTS, words.joinToString("\n").toByteArray())
+
     fun saveAccount(username: String, accountId: String) = transaction {
         put(Kind.LOCAL, "username", username.toByteArray())
         put(Kind.LOCAL, "accountId", accountId.toByteArray())
@@ -263,8 +268,8 @@ abstract class KumpelfunkStore : SignalProtocolStore {
 
     internal fun resetLocalKeys(identity: IdentityKeyPair, registrationId: Int, auth: ECKeyPair) {
         for (kind in Kind.entries) for (key in all(kind).keys) {
-            // Ein neues Konto über alten Chats behält die gemerkten Codes.
-            if (kind != Kind.LOCAL || key != CODE && key != RESTORE && key != HIDDEN) remove(kind, key)
+            // Ein neues Konto über alten Chats behält die gemerkten Codes und die eigenen Interessen.
+            if (kind != Kind.LOCAL || key != CODE && key != RESTORE && key != HIDDEN && key != INTERESTS) remove(kind, key)
         }
         // Die Statusschlüssel gehören zum alten Konto. Der Schalter ist oben schon mit entfernt.
         for (name in statusNames()) deleteStatusKeys(name)

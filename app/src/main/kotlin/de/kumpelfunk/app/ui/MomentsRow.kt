@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -45,6 +46,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.AppStyle
+import de.kumpelfunk.app.data.glows
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
@@ -74,8 +76,10 @@ fun MomentsRow(container: AppContainer, contacts: Boolean, onShare: () -> Unit) 
         return
     }
     val circles = remember(moments) { momentCircles(moments.others) }
+    val style = LocalStyle.current
     Row(
-        Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp), Alignment.Top,
+        (if (style.glows) Modifier.padding(horizontal = 12.dp, vertical = 8.dp).fillMaxWidth().glowCard(style) else Modifier)
+            .horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp), Arrangement.spacedBy(4.dp), Alignment.Top,
     ) {
         if (available) Circle(stringResource(R.string.moment_share), stringResource(R.string.moment_share), null, Modifier.testTag("shareMoment"), onShare) {
             Box(Modifier.size(PICTURE).clip(circleShape()).background(MaterialTheme.colorScheme.primaryContainer), Alignment.Center) {

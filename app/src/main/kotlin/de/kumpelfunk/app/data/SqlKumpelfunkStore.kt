@@ -1,6 +1,8 @@
 package de.kumpelfunk.app.data
 
+import java.time.ZoneId
 import android.database.Cursor
+import de.kumpelfunk.core.call.EndReason
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.moments.MomentState
 import de.kumpelfunk.core.moments.StoredMoment
@@ -85,7 +87,8 @@ class SqlKumpelfunkStore(
         if (version < 10) for (sql in VERSION_10) db.execSQL(sql)
         if (version < 11) for (sql in VERSION_11) db.execSQL(sql)
         if (version < 12) for (sql in VERSION_12) db.execSQL(sql)
-        if (version < 12) db.execSQL("PRAGMA user_version = 12")
+        if (version < 13) for (sql in VERSION_13) db.execSQL(sql)
+        if (version < 13) db.execSQL("PRAGMA user_version = 13")
     }
 
     override fun <T> transaction(block: () -> T): T {
@@ -155,10 +158,10 @@ class SqlKumpelfunkStore(
 
     override fun saveContact(contact: Contact) {
         execute(
-            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO contacts ($CONTACT) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             contact.username, contact.accountId, contact.identityKey, contact.verified, contact.pendingIdentityKey,
             contact.blocked, contact.timer, contact.listed, contact.hasPicture, contact.nickname, contact.hidden,
-            contact.name, contact.request, contact.knowsName,
+            contact.name, contact.request, contact.knowsName, contact.interests.joinToString("\n"), contact.knowsInterests, contact.addedAt,
         )
     }
 
@@ -166,6 +169,7 @@ class SqlKumpelfunkStore(
         row.getString(0), row.getString(1), row.getBlob(2), row.getInt(3) == 1, row.getBlob(4), row.getInt(5) == 1,
         if (row.isNull(6)) null else row.getInt(6), row.getInt(7) == 1, row.getInt(8) == 1, row.getString(9), row.getInt(10) == 1,
         row.getString(11), row.getInt(12) == 1, row.getInt(13) == 1,
+        row.getString(14).split('\n').filter { it.isNotEmpty() }, row.getInt(15) == 1, if (row.isNull(16)) null else row.getLong(16),
     )
 
     // --- Status ---
@@ -396,7 +400,7 @@ class SqlKumpelfunkStore(
         query("SELECT 1 FROM seen WHERE sender = ? AND id = ?", from, envelopeId) { true }.isNotEmpty()
 
     override fun markSeen(from: String, envelopeId: String, now: Long) {
-        execute("INSERT OR IGNORE INTO seen (sender, id, time) VALUES (?, ?, ?)", from, envelopeId, now)
+        execute("INSERT OR REPLACE INTO seen (sender, id, time) VALUES (?, ?, ?)", from, envelopeId, now)
     }
 
     override fun forgetSeen(before: Long) { execute("DELETE FROM seen WHERE time < ?", before) }
@@ -429,6 +433,44 @@ class SqlKumpelfunkStore(
     /** Neueste Unterhaltung zuerst, Kontakte ohne Nachrichten am Ende. Entweder nur sichtbare oder nur versteckte. */
     fun observeChats(hidden: Boolean = false): Flow<List<ChatPreview>> = changes.map { chats(hidden) }.flowOn(Dispatchers.IO)
 
+    /** Für die Startseite. Wer dort erscheinen darf, sagt [homeNow]. */
+    fun observeHome(): Flow<HomeNow> = changes.map {
+        val people = query("SELECT $CONTACT FROM contacts", read = ::readContact).sortedBy { it.title.lowercase() }
+        val exchanged = query("SELECT chat, max(seq) FROM messages WHERE ($IS_CONTACT) AND $NOT_OVER GROUP BY chat", now().toString()) { it.getString(0) to it.getLong(1) }.toMap()
+        homeNow(people, chats(hidden = false), exchanged, now())
+    }.flowOn(Dispatchers.IO)
+
+    /** Zählt nur neu, wenn sich Nachrichten oder Anfragen geändert haben. Von einer offenen Anfrage ist nichts zu sehen. */
+    fun observeContactStats(chat: String): Flow<ContactStats> = searchRuns(changes, { Triple(messageChanges.get(), requestNames(), contact(chat)?.timer) }) {
+        val entries = if (contact(chat)?.request == true) emptyList() else query(
+            "SELECT substr(content, 1, $EXCHANGE_START), time FROM messages WHERE chat = ? AND target IS NULL AND ($IS_CONTACT) AND $NOT_OVER", chat, now().toString(),
+        ) { row -> exchangeOf(row.getBlob(0).decodeToString())?.let { it to row.getLong(1) } }.filterNotNull()
+        val vanishing = contact(chat)?.timer != null ||
+            query("SELECT 1 FROM messages WHERE chat = ? AND expires_at IS NOT NULL LIMIT 1", chat) { true }.isNotEmpty()
+        contactStats(entries, now(), ZoneId.systemDefault(), vanishing)
+    }.flowOn(Dispatchers.IO)
+
+    /** Alle Treffen mit ihren Antworten. Was davon wo zu sehen ist, sagen [calendarNow] und [newsNow]. */
+    fun meetings(): MeetingData {
+        fun rows(field: String, more: String) = query(
+            "SELECT $MESSAGE FROM messages WHERE $more AND instr(content, CAST('\"$field\":{' AS BLOB)) > 0 AND substr(chat, 1, 1) NOT IN ('?', '!') AND $NOT_OVER ORDER BY seq",
+            now().toString(), read = ::readMessage,
+        )
+        return MeetingData(query("SELECT $CONTACT FROM contacts", read = ::readContact), groups(), rows("meeting", "target IS NULL"), rows("answer", "target IS NOT NULL"))
+    }
+
+    fun observeMeetings(): Flow<MeetingData> = searchRuns(changes, {
+        // Wer versteckt, blockiert oder umbenannt ist, muss sofort wirken.
+        val people = query("SELECT username, listed, request, blocked, hidden, COALESCE(nickname, name) FROM contacts") { row -> List(6) { row.getString(it) } }
+        Triple(messageChanges.get(), people, groups().map { listOf(it.id, it.name, it.members, it.status, it.hidden) })
+    }) { meetings() }.flowOn(Dispatchers.IO)
+
+    /** Verpasste Anrufe seit [since], neueste zuerst. */
+    fun missedCalls(since: Long): List<StoredMessage> = query(
+        "SELECT $MESSAGE FROM messages WHERE outgoing = 0 AND target IS NULL AND time > CAST(? AS INTEGER) AND substr(content, 1, 17) = CAST('{\"t\":\"callNotice\"' AS BLOB) AND $NOT_OVER ORDER BY seq DESC",
+        since.toString(), now().toString(), read = ::readMessage,
+    ).filter { (it.content as? Content.CallNotice)?.reason == EndReason.MISSED }
+
     fun observeContacts(): Flow<List<Contact>> = changes
         .map { query("SELECT $CONTACT FROM contacts WHERE listed = 1 AND hidden = 0 AND request = 0", read = ::readContact).sortedBy { it.title.lowercase() } }.flowOn(Dispatchers.IO)
 
@@ -451,6 +493,10 @@ class SqlKumpelfunkStore(
 
     private fun hidden(): Set<String> =
         (query("SELECT username FROM contacts WHERE hidden = 1") { it.getString(0) } + groups().filter { it.hidden }.map { it.chat }).toSet()
+
+    fun observeGroups(): Flow<List<Group>> = changes.map { groups() }.distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    fun observeInterests(): Flow<List<String>> = changes.map { interests() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     fun observeStatusSharing(): Flow<Boolean> = changes.map { statusSharing() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
@@ -477,7 +523,7 @@ class SqlKumpelfunkStore(
     /** Textnachrichten mit [text], neueste zuerst, ohne Abgelaufenes und versteckte Chats. Sucht nur auf dem Handy und nimmt jedes Zeichen wörtlich. */
     fun search(text: String): List<StoredMessage> =
         if (text.isBlank()) emptyList()
-        else (hidden() + requestNames()).let { hidden -> query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL AND substr(chat, 1, 1) <> '?' AND $NOT_OVER ORDER BY seq DESC", now().toString(), read = ::readMessage)
+        else (hidden() + requestNames()).let { hidden -> query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL AND substr(chat, 1, 1) NOT IN ('?', '!') AND $NOT_OVER ORDER BY seq DESC", now().toString(), read = ::readMessage)
             .filter { it.chat !in hidden && (it.content as? Content.Text)?.text?.contains(text.trim(), ignoreCase = true) == true }
             .take(SEARCH_LIMIT) }
 
@@ -538,7 +584,7 @@ class SqlKumpelfunkStore(
         /** Wie [StoredMessage.isOver], nur umgekehrt. Braucht die Uhrzeit als Wert. */
         const val NOT_OVER = "(expires_at IS NULL OR expires_at > CAST(? AS INTEGER))"
         val WRITES_MESSAGES = Regex("\\b(INTO|UPDATE|FROM) messages\\b")
-        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname, hidden, name, request, knows_name"
+        const val CONTACT = "username, account_id, identity_key, verified, pending_identity_key, blocked, timer, listed, has_picture, nickname, hidden, name, request, knows_name, interests, knows_interests, added_at"
         /** Liest nur den Anfang, denn ein Video bringt sein Vorschaubild mit. */
         val IS_CONTACT = Content.CONTACT_STARTS.joinToString(" OR ") { "substr(content, 1, ${it.length}) = CAST('$it' AS BLOB)" }
         const val MESSAGE = "id, chat, outgoing, content, state, time, read, expires_at, sender, unsettled"
@@ -600,6 +646,13 @@ class SqlKumpelfunkStore(
             """CREATE TABLE moments (owner TEXT NOT NULL, id TEXT NOT NULL, content BLOB NOT NULL, received_at INTEGER NOT NULL,
                 expires_at INTEGER NOT NULL, seen INTEGER NOT NULL, state TEXT NOT NULL, recipients TEXT NOT NULL, seen_by TEXT NOT NULL,
                 PRIMARY KEY (owner, id))""",
+        )
+        /** Wer schon da ist, gilt nicht als neu. */
+        val VERSION_13 = listOf(
+            "ALTER TABLE contacts ADD COLUMN interests TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE contacts ADD COLUMN knows_interests INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE contacts ADD COLUMN added_at INTEGER",
+            "UPDATE contacts SET added_at = 0 WHERE listed = 1 AND request = 0",
         )
         val VERSION_11 = listOf("ALTER TABLE messages ADD COLUMN unsettled INTEGER NOT NULL DEFAULT 0")
         val VERSION_10 = listOf(

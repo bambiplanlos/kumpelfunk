@@ -54,7 +54,7 @@ fun StartPicture(onShowCode: () -> Unit, onScan: () -> Unit, onInvite: () -> Uni
         // Schmaler als der Bildschirm, damit auch „Jemanden einladen“ noch ins Bild passt.
         // Die Grenze zuerst, sonst wächst das Bild im Querformat mit.
         AppStyle.SEAM -> MiningLamps(Modifier.widthIn(max = 320.dp).fillMaxWidth(.7f).clip(RoundedCornerShape(24.dp)))
-        AppStyle.TIDY -> Box(Modifier.padding(top = 32.dp).size(120.dp).background(colors.primaryContainer, CircleShape), Alignment.Center) {
+        AppStyle.TIDY, AppStyle.AURORA, AppStyle.NEON -> Box(Modifier.padding(top = 32.dp).size(120.dp).background(colors.primaryContainer, CircleShape), Alignment.Center) {
             Icon(painterResource(R.drawable.ic_hammers), null, Modifier.size(72.dp), tint = colors.onPrimaryContainer)
         }
         AppStyle.COLORFUL -> TwoBubbles(Modifier.padding(top = 32.dp).size(200.dp, 130.dp))

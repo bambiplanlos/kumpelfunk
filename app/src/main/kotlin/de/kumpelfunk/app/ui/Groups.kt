@@ -17,7 +17,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.Painter
+import de.kumpelfunk.app.data.glows
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -33,7 +35,12 @@ fun Group(title: String? = null, content: @Composable ColumnScope.() -> Unit) = 
             color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
         )
     }
-    Surface(Modifier.fillMaxWidth(), RoundedCornerShape(16.dp), MaterialTheme.colorScheme.surfaceContainerHigh) {
+    val style = LocalStyle.current
+    val shape = RoundedCornerShape(16.dp)
+    Surface(
+        if (style.glows) Modifier.fillMaxWidth().glowCard(style, 16.dp) else Modifier.fillMaxWidth(), shape,
+        if (style.glows) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurface,
+    ) {
         Column(content = content)
     }
 }

@@ -246,13 +246,48 @@ class SqlKumpelfunkStoreTest {
     }
 
     @Test
+    fun erneutesMerkenFrischtDieZeitAuf() = open().use { store ->
+        store.markSeen("bob", "1", 0)
+        store.markSeen("bob", "1", 40)
+        store.forgetSeen(20)
+        assertTrue(store.wasSeen("bob", "1"))
+    }
+
+    @Test
+    fun umstiegVon12Auf13ZaehltVorhandeneNichtAlsNeu() {
+        open().use {
+            it.saveContact(Contact("bob", nickname = "Bobby"))
+            it.saveContact(Contact("fremd", request = true))
+            it.saveContact(Contact("gruppe", listed = false))
+        }
+        val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
+        SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
+            for (sql in listOf("ALTER TABLE contacts DROP COLUMN interests", "ALTER TABLE contacts DROP COLUMN knows_interests", "ALTER TABLE contacts DROP COLUMN added_at", "PRAGMA user_version = 12")) db.execSQL(sql)
+        }
+        repeat(2) {
+            open().use { store ->
+                assertEquals(0L, store.contact("bob")!!.addedAt)
+                assertEquals("Bobby", store.contact("bob")!!.nickname)
+                assertNull(store.contact("fremd")!!.addedAt)
+                assertNull(store.contact("gruppe")!!.addedAt)
+                assertTrue(store.contact("bob")!!.interests.isEmpty())
+            }
+        }
+        open().use { store ->
+            val contact = Contact("eva", interests = listOf("Kino", "Angeln am See"), knowsInterests = true, addedAt = 7)
+            store.saveContact(contact)
+            assertEquals(contact, store.contact("eva"))
+        }
+    }
+
+    @Test
     fun umstiegVon8Auf9BehaeltGruppen() {
         val group = Group("g", "Gruppe", listOf("anna", "bob"), "anna", 3, 60, GroupStatus.ACTIVE, muted = true, hidden = true)
         open().use { it.saveGroup(group) }
         val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
         SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
             for (sql in listOf(
-                "ALTER TABLE chat_groups DROP COLUMN key_marks", "DROP TABLE group_peers", "DROP TABLE moments", "DROP TABLE status_keys", "ALTER TABLE messages DROP COLUMN unsettled",
+                "ALTER TABLE contacts DROP COLUMN interests", "ALTER TABLE contacts DROP COLUMN knows_interests", "ALTER TABLE contacts DROP COLUMN added_at", "ALTER TABLE chat_groups DROP COLUMN key_marks", "DROP TABLE group_peers", "DROP TABLE moments", "DROP TABLE status_keys", "ALTER TABLE messages DROP COLUMN unsettled",
                 "PRAGMA user_version = 8",
             )) db.execSQL(sql)
         }
@@ -295,7 +330,7 @@ class SqlKumpelfunkStoreTest {
         System.loadLibrary("sqlcipher")
         val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
         SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
-            for (sql in listOf("DROP TABLE moments", "DROP TABLE status_keys", "ALTER TABLE messages DROP COLUMN unsettled", "PRAGMA user_version = 9")) db.execSQL(sql)
+            for (sql in listOf("ALTER TABLE contacts DROP COLUMN interests", "ALTER TABLE contacts DROP COLUMN knows_interests", "ALTER TABLE contacts DROP COLUMN added_at", "DROP TABLE moments", "DROP TABLE status_keys", "ALTER TABLE messages DROP COLUMN unsettled", "PRAGMA user_version = 9")) db.execSQL(sql)
         }
         open().use { store ->
             assertEquals("anna", store.username())
@@ -560,7 +595,7 @@ class SqlKumpelfunkStoreTest {
         System.loadLibrary("sqlcipher")
         val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
         SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
-            for (sql in listOf("DROP TABLE moments", "ALTER TABLE messages DROP COLUMN unsettled", "PRAGMA user_version = 10")) db.execSQL(sql)
+            for (sql in listOf("ALTER TABLE contacts DROP COLUMN interests", "ALTER TABLE contacts DROP COLUMN knows_interests", "ALTER TABLE contacts DROP COLUMN added_at", "DROP TABLE moments", "ALTER TABLE messages DROP COLUMN unsettled", "PRAGMA user_version = 10")) db.execSQL(sql)
         }
         repeat(2) { open().use { assertFalse(it.messages("bob").single().unsettled) } }
     }
@@ -578,7 +613,7 @@ class SqlKumpelfunkStoreTest {
         System.loadLibrary("sqlcipher")
         val raw = "x'" + key.joinToString("") { "%02x".format(it) } + "'"
         SQLiteDatabase.openOrCreateDatabase(File(dir, "a.db"), raw.toByteArray(), null, null, null).use { db ->
-            for (sql in listOf("DROP TABLE moments", "PRAGMA user_version = 11")) db.execSQL(sql)
+            for (sql in listOf("ALTER TABLE contacts DROP COLUMN interests", "ALTER TABLE contacts DROP COLUMN knows_interests", "ALTER TABLE contacts DROP COLUMN added_at", "DROP TABLE moments", "PRAGMA user_version = 11")) db.execSQL(sql)
         }
         open().use { store ->
             assertEquals(Content.Text("bleibt"), store.messages("bob").single().content)
@@ -752,5 +787,29 @@ class SqlKumpelfunkStoreTest {
         assertFalse("JPEG-INHALT" in String(stored.readBytes(), Charsets.ISO_8859_1))
         stored.writeBytes(byteArrayOf(1, 2, 3))
         assertNull(files.read("abc"))
+    }
+
+    @Test
+    fun startseiteNimmtDenLetztenEchtenAustausch() = runBlocking {
+        val store = open()
+        fun say(chat: String, id: String, content: Content, time: Long, expiresAt: Long? = null) =
+            store.saveMessage(StoredMessage(id, chat, false, content, MessageState.RECEIVED, time, true, expiresAt))
+        for (name in listOf("anna", "bob", "carl", "dora")) store.saveContact(Contact(name))
+        store.saveContact(Contact("eva", hidden = true))
+        say("bob", "1", Content.Text("a"), 1)
+        say("anna", "2", Content.CallNotice(EndReason.MISSED), 2)
+        // Weder Hinweise noch Gelöschtes oder Abgelaufenes zählen als Austausch.
+        say("carl", "3", Content.Timer(60), 3)
+        say("carl", "4", Content.Deleted, 4)
+        say("dora", "5", Content.Text("weg"), 5, expiresAt = 6)
+        say("eva", "7", Content.Text("geheim"), 7)
+        store.saveMessage(StoredMessage("8", "carl", false, Content.Reaction("3", "👍"), MessageState.RECEIVED, 8, true))
+        val stats = listOf("anna", "bob", "carl", "dora").map { store.observeContactStats(it).first().total }
+        assertEquals(listOf(1, 1, 0, 0), stats)
+        val home = store.observeHome().first()
+        assertEquals(4, home.friends)
+        assertEquals(listOf("anna", "bob", "carl", "dora"), home.orbit.map { it.username })
+        assertFalse(home.recent.any { it.chat.username == "eva" || it.chat.username == "dora" })
+        store.close()
     }
 }

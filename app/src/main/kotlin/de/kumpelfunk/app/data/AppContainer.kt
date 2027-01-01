@@ -63,6 +63,11 @@ import de.kumpelfunk.core.backup.BackupUnreadableException
 import de.kumpelfunk.core.backup.Backups
 import de.kumpelfunk.core.store.title
 import java.io.InputStream
+import java.time.ZoneId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import java.io.OutputStream
 import android.os.SystemClock
 import de.kumpelfunk.app.security.AppLock
@@ -265,6 +270,7 @@ class AppContainer(
                     // Beim Sichtbarwerden galt das Handy vielleicht noch als gesperrt.
                     presence.update()
                     refreshNotifications()
+                    checkReminders()
                 }
             }
         }
@@ -277,6 +283,52 @@ class AppContainer(
         val now = System.currentTimeMillis()
         return (store.visibleMessages(chat, now) + store.visibleReactions(chat, now))
             .filter { !it.outgoing && !it.read }.sortedBy { it.timestamp }
+    }
+
+    // --- Treffen ---
+
+    /** Stellt den Wecker für die nächste Erinnerung. Nur die echte App setzt das, Tests nicht. */
+    var setAlarm: (Long?) -> Unit = {}
+
+    /** Plant die Erinnerungen neu, sobald sich an den Treffen oder daran, wer sichtbar ist, etwas ändert. */
+    fun watchMeetings() {
+        scope.launch { combine(store.observeMeetings(), settings.meetingReminders) { _, _ -> }.collect { checkReminders() } }
+    }
+
+    fun checkReminders(now: Long = System.currentTimeMillis()) = synchronized(notifying) {
+        val calendar = calendarNow(store.meetings(), now, ZoneId.systemDefault())
+        // Wurde die Uhr zurückgestellt, liegt das letzte Nachsehen in der Zukunft.
+        val reminders = remindersNow(calendar, settings.remindersChecked.coerceAtMost(now), now)
+        settings.remindersChecked = now
+        val on = settings.meetingReminders.value && store.username() != null
+        val valid = if (on) calendar.all.filter { it.own == true && it.meeting.at > now } else emptyList()
+        notifier.showReminders(
+            valid, if (on) reminders.due else emptyList(), { plan -> Group.idOf(plan.chat)?.let(store::group)?.muted == true },
+            { plan -> store.messages(plan.chat).any { it.id == plan.id && it.content?.expiresAfter != null } },
+        )
+        setAlarm(reminders.next.takeIf { on })
+    }
+
+    /** Jede Minute, denn mit der Zeit ändert sich auch ohne neue Nachricht, was ansteht. */
+    private fun minutes(): Flow<Long> = flow {
+        while (true) {
+            val now = System.currentTimeMillis()
+            emit(now)
+            delay(60_000 - now % 60_000)
+        }
+    }
+
+    fun observeCalendar(): Flow<CalendarNow> =
+        combine(store.observeMeetings(), minutes()) { data, now -> calendarNow(data, now, ZoneId.systemDefault()) }.flowOn(Dispatchers.IO)
+
+    fun observeNews(): Flow<List<News>> = combine(store.observeMeetings(), store.observeMoments(), settings.newsLooked, minutes()) { data, moments, looked, now ->
+        newsNow(data, store.missedCalls(now - NEWS_MILLIS), moments.others.filter { !it.seen }.map { Triple(it.id, it.owner, it.receivedAt) }, looked.coerceAtMost(now), now)
+    }.flowOn(Dispatchers.IO)
+
+    /** Wie im Chat gilt der Vorschlag damit als gelesen, also verschwindet auch seine Mitteilung. */
+    fun answerMeeting(chat: String, id: String, going: Boolean?) {
+        client.answerMeeting(chat, id, going)
+        refreshNotifications()
     }
 
     private fun refreshNotifications() = synchronized(notifying) { notifier.refresh(::unread) }
@@ -404,6 +456,9 @@ class AppContainer(
         door.close()
         settings.setLastBackup(0)
         settings.setBackupReminder(false)
+        settings.setNewsLooked(0)
+        settings.remindersChecked = 0
+        setAlarm(null)
         settings.setBackupSnooze(0)
         settings.setOwnStatus(OwnStatus.AUTO)
         wallpapers.clear()

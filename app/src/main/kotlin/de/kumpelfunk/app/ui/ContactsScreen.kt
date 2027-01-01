@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import de.kumpelfunk.app.R
 import de.kumpelfunk.app.data.AppContainer
+import de.kumpelfunk.app.data.glows
 import de.kumpelfunk.core.store.ownTitle
 import de.kumpelfunk.core.store.title
 
@@ -56,13 +57,16 @@ fun BottomBar(selected: String, onSelect: (String) -> Unit) = NavigationBar {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ContactsScreen(container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onOpen: (String) -> Unit) {
+fun ContactsScreen(container: AppContainer, bottomBar: @Composable () -> Unit, onAdd: () -> Unit, onOpen: (String) -> Unit, onPage: (String) -> Unit) {
     val contacts by remember { container.store.observeContacts() }.collectAsStateWithLifecycle(null)
     MainScaffold(
         topBar = {
             GrowingTopBar(
                 { Text(stringResource(R.string.tab_contacts), fontWeight = FontWeight.Bold) },
-                actions = { IconButton(onAdd) { Icon(Icons.Default.Add, stringResource(R.string.add_title)) } },
+                actions = {
+                    IconButton(onAdd) { Icon(Icons.Default.Add, stringResource(R.string.add_title)) }
+                    if (LocalStyle.current.glows) GlowActions(container, onPage)
+                },
                 colors = mainTopBarColors(),
             )
         },

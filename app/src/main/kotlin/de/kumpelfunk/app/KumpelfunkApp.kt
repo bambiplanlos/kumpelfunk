@@ -7,7 +7,9 @@ import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.push.Push
 import de.kumpelfunk.app.security.AppLock
 import de.kumpelfunk.app.security.HiddenDoor
+import de.kumpelfunk.app.service.MeetingAlarm
 import kotlin.concurrent.thread
+import kotlinx.coroutines.flow.MutableStateFlow
 import de.kumpelfunk.app.video.VideoPreparer
 
 class KumpelfunkApp : Application() {
@@ -16,12 +18,17 @@ class KumpelfunkApp : Application() {
         AppContainer(this, door = door, lock = lock).apply {
             startPush = { Push.start(this@KumpelfunkApp, ::onPushToken, ::onPushUnavailable) }
             showCall = { CallService.start(this@KumpelfunkApp, it) }
+            setAlarm = { MeetingAlarm.set(this@KumpelfunkApp, it) }
             stopPush = { Push.stop(this@KumpelfunkApp) }
+            watchMeetings()
         }
     }
 
     val lock = AppLock(SystemClock::elapsedRealtime)
     val door = HiddenDoor(SystemClock::elapsedRealtime)
+
+    /** Text aus einer anderen App. Er liegt nur im Arbeitsspeicher, bis ein Chat gewählt ist. */
+    val shared = MutableStateFlow<String?>(null)
 
     override fun onCreate() {
         super.onCreate()

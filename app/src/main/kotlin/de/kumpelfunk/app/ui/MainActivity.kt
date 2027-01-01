@@ -60,7 +60,7 @@ class MainActivity : FragmentActivity() {
             val tooLate by unlockRequest.tooLate.collectAsStateWithLifecycle()
             KumpelfunkTheme(container?.settings) {
                 Surface(Modifier.fillMaxSize()) {
-                    container?.let { AppGate(it, lock, deviceSecure, openChat, tooLate, ::authenticate) }
+                    container?.let { AppGate(it, lock, deviceSecure, openChat, tooLate, (application as KumpelfunkApp).shared, ::authenticate) }
                 }
             }
         }

@@ -135,7 +135,8 @@ fun MomentViewer(container: AppContainer, now: MomentsNow?, tour: List<String>, 
     val current = all?.at(owner, id)
     LaunchedEffect(all, owner, id) {
         if (all == null || current != null) return@LaunchedEffect
-        show(if (id == null) all.start(owner) ?: all.after(tour, owner, null) else all.after(tour, owner, id))
+        // Ist der gezeigte Moment weg, ist Schluss. Ginge es von allein weiter, gälte der nächste als angesehen, ohne dass ihn jemand geöffnet hat.
+        if (id == null) show(all.start(owner) ?: all.after(tour, owner, null)) else close()
     }
     FullScreenDialog(onClose, dismissOnClickOutside = false) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {

@@ -127,7 +127,8 @@ fun GrowingTopBar(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PageBar(title: String, onBack: () -> Unit, actions: @Composable RowScope.() -> Unit = {}) =
-    GrowingTopBar({ Text(title) }, navigationIcon = { BackButton(onBack) }, actions = actions)
+    GrowingTopBar({ Text(title) }, navigationIcon = { BackButton(onBack) }, actions = actions,
+        colors = if (LocalBackdrop.current) headerBarColors() else TopAppBarDefaults.topAppBarColors())
 
 /** Zwei Schieferschichten und die Kupferader dazwischen, am unteren Rand von [bottom]. */
 internal fun strata(colors: StyleColors, band: Size, bottom: Float, vein: Float): DrawScope.() -> Unit {

@@ -33,6 +33,7 @@ import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.security.AppLock
 import de.kumpelfunk.app.security.isShut
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.withContext
 import androidx.compose.runtime.collectAsState
 
@@ -47,6 +48,7 @@ fun AppGate(
     deviceSecure: Boolean,
     openChat: MutableState<String?> = remember { mutableStateOf(null) },
     tooLate: Boolean = false,
+    shared: MutableStateFlow<String?> = remember { MutableStateFlow(null) },
     authenticate: (automatic: Boolean) -> Unit,
 ) {
     val locked by lock.locked.collectAsStateWithLifecycle()
@@ -68,7 +70,7 @@ fun AppGate(
             LockScreen(tooLate) { automatic -> if (lock.locked.value) authenticate(automatic) }
         } else {
             // Beim Sperren gehen weder der offene Chat noch ein Entwurf verloren.
-            states.SaveableStateProvider("app") { KumpelfunkRoot(container, deviceSecure, openChat) }
+            states.SaveableStateProvider("app") { KumpelfunkRoot(container, deviceSecure, openChat, shared) }
         }
     }
 }

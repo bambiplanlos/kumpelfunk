@@ -33,6 +33,7 @@ import de.kumpelfunk.app.data.ChatBackground
 import de.kumpelfunk.app.data.ThemeMode
 import de.kumpelfunk.app.data.Wallpaper
 import de.kumpelfunk.app.data.Wallpapers
+import de.kumpelfunk.app.data.glows
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.MessageState
 import kotlin.math.abs
@@ -76,7 +77,7 @@ class StyleTest {
     /** Wartet, bis die Chatliste wirklich so aussieht. */
     private fun switch(style: AppStyle) {
         settings.setStyle(style)
-        compose.waitUntil(WAIT) { exists("strata") == (style == AppStyle.SEAM) && compose.count("Suchen") == if (style == AppStyle.TIDY) 1 else 0 }
+        compose.waitUntil(WAIT) { exists("tab/start") == style.glows && exists("strata") == (style == AppStyle.SEAM) && compose.count("Suchen") == if (style == AppStyle.TIDY) 1 else 0 }
     }
 
     @Test
@@ -278,7 +279,7 @@ class StyleTest {
     @Test
     fun kachelnEinspaltigBeiGrosserSchrift() {
         show(AppStyle.COLORFUL, fontScale = 1.5f)
-        compose.onNodeWithTag("tab/settings").performClick()
+        compose.openSettings()
         compose.waitUntil(WAIT) { exists("settings/PRIVACY") }
         fun left(page: SettingsPage) = compose.onNodeWithTag("settings/$page").fetchSemanticsNode().positionInRoot.x
         assertEquals(left(SettingsPage.APPEARANCE), left(SettingsPage.PRIVACY))
