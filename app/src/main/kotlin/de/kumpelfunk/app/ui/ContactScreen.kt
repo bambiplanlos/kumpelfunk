@@ -54,10 +54,10 @@ const val CONTACT_MAIL = "kontakt.kumpelfunk@gmail.com"
  * Nur Name und Kennungen, denn gleiche Namen gibt es öfter. Was passiert ist, schreibt man selbst dazu, Nachrichten gehen nie
  * automatisch mit. [moment] ist die Zeit eines gemeldeten Moments. Dessen Inhalt geht ebenfalls nicht mit.
  */
-fun reportUri(name: String, username: String, own: String, moment: String? = null): Uri = Uri.parse(
-    "mailto:$CONTACT_MAIL?subject=" + Uri.encode(if (moment == null) "Kumpelfunk: Kontakt melden" else "Kumpelfunk: Moment melden") + "&body=" +
+fun reportUri(name: String, username: String, own: String, moment: String? = null, clip: Boolean = false): Uri = Uri.parse(
+    "mailto:$CONTACT_MAIL?subject=" + Uri.encode(if (moment == null) "Kumpelfunk: Kontakt melden" else if (clip) "Kumpelfunk: Clip melden" else "Kumpelfunk: Moment melden") + "&body=" +
         Uri.encode(
-            (if (moment == null) "Ich möchte den Kontakt „$name“ melden." else "Ich möchte einen Moment von „$name“ melden, geteilt $moment.") +
+            (if (moment == null) "Ich möchte den Kontakt „$name“ melden." else "Ich möchte einen ${if (clip) "Clip" else "Moment"} von „$name“ melden, geteilt $moment.") +
                 "\nKennung: $username\nMeine Kennung: $own\n\n" + (if (moment == null) "Was ist passiert?" else "Was war zu sehen?") + "\n\n",
         ),
 )

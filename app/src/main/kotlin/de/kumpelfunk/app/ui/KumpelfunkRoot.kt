@@ -136,7 +136,7 @@ fun KumpelfunkRoot(
     val pictures = remember(versions) { Pictures(versions, cache, container.store::picture) }
     val bottomBar = @Composable { if (glows) GlowBar(container, current) { route = it } else BottomBar(current) { route = it } }
     CompositionLocalProvider(LocalPictures provides pictures, LocalNames provides names) { WithBackdrop(
-        container, current in MAIN_PAGES, glow = glows && (current in MAIN_PAGES || current == NEWS || current.startsWith(MEETING) || current.startsWith(POLL) || current.startsWith(CONTACT) && !current.startsWith("$CONTACT#")),
+        container, current in MAIN_PAGES, glow = glows && (current in MAIN_PAGES || current == NEWS || current == CLIP_NEW || current == MY_CLIPS || current.startsWith(MEETING) || current.startsWith(POLL) || current.startsWith(CONTACT) && !current.startsWith("$CONTACT#")),
     ) { states.SaveableStateProvider("$generation/$current") {
         when {
             current == WELCOME -> WelcomeScreen(onAccepted = {
@@ -199,6 +199,16 @@ fun KumpelfunkRoot(
                 }
             }
             current == MOMENT -> ShareMomentScreen(container, onDone = back)
+            current == CLIP_NEW -> ShareClipScreen(container, onBack = back, onShared = { route = MY_CLIPS })
+            current == MY_CLIPS -> MyClipsScreen(container, onBack = back, onOpen = { route = MY_CLIP + it }, onNew = { route = CLIP_NEW })
+            current.startsWith(MY_CLIP) -> ClipsScreen(container, current.removePrefix(MY_CLIP), own = true, onClose = back, onShare = {})
+            current.startsWith(CLIPS) -> ClipsScreen(
+                container, current.removePrefix(CLIPS), own = false, onClose = back,
+                onShare = {
+                    states.removeState("$generation/$current")
+                    route = CLIP_NEW
+                },
+            )
             current == HIDDEN -> HiddenScreen(container, onBack = back, onOpen = { route = CHAT + it })
             current == CONTACTS -> ContactsScreen(
                 container, bottomBar, onAdd = { route = ADD }, onOpen = { route = CHAT + it }, onPage = go,

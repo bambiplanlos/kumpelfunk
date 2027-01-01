@@ -1,10 +1,11 @@
 package de.kumpelfunk.core.moments
 
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.content.MomentKind
 import kotlinx.serialization.Serializable
 
-/** Eigene: SHARING, bis kein Empfänger mehr wartet. FAILED heißt, dass er niemanden erreicht hat. */
-enum class MomentState { SHARING, SHARED, FAILED, RECEIVED }
+/** Eigene: SHARING, bis kein Empfänger mehr wartet. FAILED heißt, dass er niemanden erreicht hat, NO_ROOM, dass der Server keinen Platz dafür hat. */
+enum class MomentState { SHARING, SHARED, FAILED, RECEIVED, NO_ROOM }
 
 /** Ohne beides alle Kontakte. [group] ist die Kennung einer Gruppe. */
 @Serializable
@@ -23,8 +24,10 @@ data class StoredMoment(
     val recipients: List<String> = emptyList(),
     val seenBy: Set<String> = emptySet(),
 ) {
+    val isClip: Boolean get() = content.kind == MomentKind.CLIP
+
     /** Wann er ungefähr geteilt wurde, nach der Uhr dieses Handys. */
-    val sharedAt: Long get() = expiresAt - Moments.LIFETIME
+    val sharedAt: Long get() = expiresAt - Moments.lifetime(content.kind)
 
     /** Steht die Uhr vor der Ankunft, wurde sie zurückgestellt. Dann lebte er sonst länger als versprochen. */
     fun isOver(now: Long) = now >= expiresAt || now < receivedAt - CLOCK_TOLERANCE

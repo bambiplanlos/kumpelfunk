@@ -91,8 +91,11 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
     override suspend fun uploadMoment(data: ByteArray): String =
         json<BlobIdResponse>(HttpMethod.Post, "/v1/blobs?moment=1") { setBody(data) }.blobId
 
-    override suspend fun downloadBlob(id: String): ByteArray =
-        call(HttpMethod.Get, "/v1/blobs/$id") { limited(it, MAX_BLOB) }
+    override suspend fun uploadClip(data: ByteArray): String =
+        json<BlobIdResponse>(HttpMethod.Post, "/v1/blobs?clip=1") { setBody(data) }.blobId
+
+    override suspend fun downloadBlob(id: String, max: Long): ByteArray =
+        call(HttpMethod.Get, "/v1/blobs/$id") { limited(it, max) }
 
     override suspend fun deleteBlob(id: String) = call(HttpMethod.Delete, "/v1/blobs/$id") { }
 
@@ -159,6 +162,10 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
 
     /** Eine übergroße Antwort soll nicht den Speicher füllen und die App abstürzen lassen. */
     private suspend fun limited(response: HttpResponse, max: Long): ByteArray {
+        if ((response.contentLength() ?: 0) > max) {
+            response.cancel()
+            throw AnswerTooLargeException()
+        }
         val body = response.bodyAsChannel()
         val bytes = body.readRemaining(max + 1).readByteArray()
         // Mit Grenze meldet Ktor einen Abriss nicht immer von selbst.
@@ -166,7 +173,7 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
         if (bytes.size > max) {
             // Ohne das wartet Ktor beim Aufräumen manchmal für immer auf den Rest.
             response.cancel()
-            throw IOException("answer too large")
+            throw AnswerTooLargeException()
         }
         // Ein Abriss unter Last sieht manchmal aus wie ein normales Ende.
         val announced = response.contentLength()
@@ -187,7 +194,6 @@ class HttpServerApi(private val http: HttpClient, private val baseUrl: () -> Str
     }
 
     companion object {
-        private const val MAX_BLOB = 30L * 1024 * 1024
         private const val MAX_ANSWER = 256L * 1024
 
         fun create(pingInterval: Duration = 60.seconds, baseUrl: () -> String): HttpServerApi = HttpServerApi(

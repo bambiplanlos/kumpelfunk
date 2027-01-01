@@ -161,6 +161,9 @@ fun SettingsPageScreen(
                         scope.launch(Dispatchers.IO + NonCancellable) { container.client.moments.setSeenReceipts(it) }
                     }
                     GroupDivider()
+                    val mobileClips by settings.mobileClips.collectAsStateWithLifecycle()
+                    SwitchRow(R.string.clips_mobile, R.string.clips_mobile_hint, "mobileClips", mobileClips, true, settings::setMobileClips)
+                    GroupDivider()
                     HiddenSettings(container)
                 }
                 SettingsPage.NOTIFICATIONS -> Group {

@@ -228,10 +228,14 @@ private fun saveToGallery(context: Context, mp4: ByteArray): Boolean {
     }
 }
 
-/** Mit [onEnd] ohne Leiste zum Spulen, und am Ende geht es dort weiter. */
+/**
+ * Mit [onEnd] ohne Leiste zum Spulen, und am Ende geht es dort weiter. Mit [loop] läuft es ohne Leiste immer wieder von vorn, und der
+ * Bildschirm bleibt an. Ohne [sound] bleibt auch andere Musik an.
+ */
 @Composable
 internal fun VideoPlayer(
-    mp4: ByteArray, width: Int, height: Int, state: MutableState<Boolean>, at: MutableIntState, onEnd: (() -> Unit)? = null, onBroken: () -> Unit,
+    mp4: ByteArray, width: Int, height: Int, state: MutableState<Boolean>, at: MutableIntState, onEnd: (() -> Unit)? = null,
+    loop: Boolean = false, sound: Boolean = true, onBroken: () -> Unit,
 ) {
     val ended by rememberUpdatedState(onEnd)
     val manager = LocalContext.current.getSystemService(AudioManager::class.java)
@@ -248,6 +252,7 @@ internal fun VideoPlayer(
         player.setAudioAttributes(MOVIE)
         player.setOnPreparedListener {
             if (position > 0) player.seekTo(position.toLong(), MediaPlayer.SEEK_CLOSEST)
+            player.isLooping = loop
             ready = true
         }
         player.setOnCompletionListener {
@@ -270,14 +275,16 @@ internal fun VideoPlayer(
     }
     // Beim Drehen läuft es danach weiter, nach einem App-Wechsel bleibt es angehalten.
     LifecycleResumeEffect(player) { onPauseOrDispose { if (activity?.isChangingConfigurations != true) playing = false } }
-    LaunchedEffect(ready, playing) {
+    LaunchedEffect(ready, playing, sound) {
         if (!ready) return@LaunchedEffect
+        if (sound) player.setVolume(1f, 1f) else player.setVolume(0f, 0f)
         if (!playing) {
             if (player.isPlaying) player.pause()
             return@LaunchedEffect
         }
         // Etwa während eines Telefonats.
-        if (manager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
+        if (!sound) manager.abandonAudioFocusRequest(focus)
+        else if (manager.requestAudioFocus(focus) != AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
             playing = false
             return@LaunchedEffect
         }
@@ -307,8 +314,8 @@ internal fun VideoPlayer(
                     override fun onSurfaceTextureUpdated(texture: SurfaceTexture) = Unit
                 }
             }
-        }, Modifier.aspectRatio(ratio(width, height, 0.2f..5f)))
-        if (onEnd == null) Row(
+        }, Modifier.aspectRatio(ratio(width, height, 0.2f..5f)).testTag("videoPicture")) { it.keepScreenOn = loop && playing }
+        if (onEnd == null && !loop) Row(
             Modifier.align(Alignment.BottomCenter).safeDrawingPadding().padding(8.dp), Arrangement.spacedBy(8.dp), Alignment.CenterVertically,
         ) {
             IconButton({ playing = !playing }, enabled = ready) {

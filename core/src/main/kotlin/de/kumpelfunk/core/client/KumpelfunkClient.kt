@@ -79,6 +79,7 @@ import de.kumpelfunk.core.polls.MAX_POLL_OPTIONS
 import de.kumpelfunk.core.polls.cleanPoll
 import de.kumpelfunk.core.polls.cleanVote
 import de.kumpelfunk.core.content.MomentAction
+import de.kumpelfunk.core.content.MomentKind
 import de.kumpelfunk.core.meetings.cleanMeeting
 import de.kumpelfunk.core.media.Mp4Cleaner
 import de.kumpelfunk.core.moments.Moments
@@ -290,6 +291,8 @@ class KumpelfunkClient(
         store.transaction {
             store.saveAccount(pending.username, account)
             greet()
+            // Auch an Versteckte, sonst verriete die Lücke dem Server, wer das ist.
+            moments.withdrawAfterMove(store.contacts().filter { it.listed && !it.request && !it.blocked && it.identityKey != null && it.pendingIdentityKey == null }.map { it.username })
         }
         return true
     }
@@ -529,6 +532,11 @@ class KumpelfunkClient(
             val before = store.contact(username) ?: Contact(username, listed = false)
             // Kann das Gegenüber seine Interessen jetzt leeren, käme das hier nicht mehr an.
             store.saveContact(before.copy(blocked = blocked, interests = if (blocked) emptyList() else before.interests))
+            if (blocked && before.listed && !before.request) {
+                // Ein noch nicht hochgeladener ginge sonst nach dem Entsperren doch noch hinaus.
+                for (item in store.outbox()) if (item.chat == username && item.ciphertext == null && clip(item)?.action == MomentAction.SHARE) fail(item.messageId)
+                moments.withdrawClips(listOf(username))
+            }
             if (before.blocked && !blocked) {
                 renewPicture(username)
                 renewInterests(username)
@@ -917,9 +925,9 @@ class KumpelfunkClient(
     // --- Momente ---
 
     val moments = Moments(
-        store, images, clock, writing, { data -> authorized { api.uploadMoment(data) } }, { id -> authorized { api.downloadBlob(id) } },
+        store, images, clock, writing, { kind, data -> authorized { if (kind == MomentKind.CLIP) api.uploadClip(data) else api.uploadMoment(data) } }, { id, max -> authorized { api.downloadBlob(id, max) } },
         ::discardFile, { chat, to, moment -> enqueueGroup(chat, to, Content.Reaction("", null, moment = moment)) },
-        { outboxWake.trySend(Unit) },
+        { outboxWake.trySend(Unit); clipWake.trySend(Unit) },
     )
 
     /** Ob die Datei sicher weg ist oder der Server sie nicht (mehr) hergibt. */
@@ -934,6 +942,48 @@ class KumpelfunkClient(
     }
 
     private fun isMoment(item: OutboxItem) = moments.owns(store.delivery(item.messageId)?.chat)
+
+    /** Was hier zu einem Clip gehört, null bei allem anderen. */
+    private fun clip(item: OutboxItem): Content.Moment? {
+        val delivery = store.delivery(item.messageId)?.takeIf { moments.owns(it.chat) } ?: return null
+        return (store.outgoing(delivery.messageId)?.content as? Content.Reaction)?.moment?.takeIf { it.kind == MomentKind.CLIP }
+    }
+
+    /** Für diese Kontakte nimmt der Server gerade keinen Clip mehr an. Nachrichten gehen weiter. */
+    private val clipsBusy: MutableSet<String> = ConcurrentHashMap.newKeySet()
+    /** Läuft [uploadClips] schon in dieser Verbindung? */
+    private var uploading = false
+    private val clipWake = Channel<Unit>(Channel.CONFLATED)
+
+    /** Lädt wartende Clips nacheinander hoch, bis die Verbindung endet. */
+    private suspend fun uploadClips() {
+        while (true) {
+            var later = false
+            if (moments.clipsReady) for (id in moments.clipsToUpload()) {
+                var patience = false
+                work {
+                    try {
+                        moments.ensureUploaded(id)
+                        outboxWake.trySend(Unit)
+                    } catch (_: AttachmentUnavailableException) {
+                        failClip(moments.shareChat(id))
+                    } catch (e: ApiRejected) {
+                        patience = e.status == 429
+                        if (e.status == 413) failClip(moments.noRoom(id)) else later = true
+                    } catch (e: Exception) {
+                        currentCoroutineContext().ensureActive()
+                        later = true
+                    }
+                }
+                // Der Server bittet um Geduld. Das gilt auch für die übrigen.
+                if (patience) break
+            }
+            if (later) delay(busyRetryMillis) else clipWake.receive()
+        }
+    }
+
+    private fun failClip(chat: String) =
+        store.outbox().firstOrNull { store.delivery(it.messageId)?.chat == chat }?.let { failAll(it.messageId) }
 
     // --- Konto ---
 
@@ -958,11 +1008,11 @@ class KumpelfunkClient(
 
     // --- Senden ---
 
-    /** [toMoment]: Antwort auf einen Moment. Sie steht als normale Nachricht im Einzelchat. */
-    suspend fun sendText(to: String, text: String, replyTo: String? = null, toMoment: Boolean = false): String {
+    /** [toMoment], [toClip]: Antwort auf einen Moment oder Clip. Sie steht als normale Nachricht im Einzelchat. */
+    suspend fun sendText(to: String, text: String, replyTo: String? = null, toMoment: Boolean = false, toClip: Boolean = false): String {
         require(text.isNotBlank() && text.length <= MAX_TEXT) { "invalid text length" }
         requireNotBlocked(to)
-        return enqueue(to, Content.Text(text, timer(to), replyTo, toMoment))
+        return enqueue(to, Content.Text(text, timer(to), replyTo, toMoment, toClip))
     }
 
     suspend fun sendImage(to: String, jpeg: ByteArray, width: Int, height: Int, replyTo: String? = null): String {
@@ -1904,7 +1954,12 @@ class KumpelfunkClient(
         // Ein Moment lädt vielleicht erst ein Video hoch. Was jetzt schon wartet, geht deshalb vorher hinaus.
         for (waiting in store.outbox().sortedBy(::isMoment)) {
             // Der Server löscht ihn vielleicht nicht rechtzeitig. Nachrichten an denselben Kontakt gehen trotzdem weiter.
-            if (!moments.ready && isMoment(waiting)) continue
+            if (isMoment(waiting)) {
+                val clip = clip(waiting)
+                if (!(if (clip != null) moments.clipsReady else moments.ready)) continue
+                // Hält den Chat nicht auf: Nur dieser Clip wartet noch auf seine Datei oder auf Platz.
+                if (clip != null && (waiting.chat in clipsBusy || clip.action == MomentAction.SHARE && !moments.uploaded(clip.id) && store.outbox(waiting.messageId)?.let(::withdrawn) == false)) continue
+            }
             // Je Chat nur eine Nachricht zur Zeit, sonst könnte eine spätere eine abgewiesene überholen.
             // Wird der Chat während des Durchlaufs frei, ist trotzdem erst beim nächsten Mal die älteste dran.
             if (waiting.chat in occupied) skipped += waiting.chat
@@ -2001,7 +2056,7 @@ class KumpelfunkClient(
         val account = store.contact(item.chat)!!.accountId!!
         ClientFrame.Send(
             item.messageId, item.chat, account, ciphertext.type, ciphertext.body,
-            quiet = agreement(store.delivery(item.messageId)) || isMoment(item), moment = isMoment(item),
+            quiet = agreement(store.delivery(item.messageId)) || isMoment(item), moment = isMoment(item), clip = clip(item) != null,
         )
     }
 
@@ -2301,6 +2356,8 @@ class KumpelfunkClient(
             var knowsSlips = false
             inFlight.clear()
             occupied.clear()
+            clipsBusy.clear()
+            uploading = false
             caughtUp = false
             moments.disconnected()
             // Sicherheitsnetz, falls ein Anlass fehlte.
@@ -2440,7 +2497,19 @@ class KumpelfunkClient(
             }
             is ServerFrame.Rejected -> if (!status.answered(frame.id)) {
                 if (frame.code == ErrorCodes.BUSY) {
+                    val clip = store.outbox(frame.id)?.let(::clip) != null
                     val chat = inFlight.remove(frame.id)?.chat ?: return
+                    if (clip) {
+                        clipsBusy += chat
+                        occupied -= chat
+                        outboxWake.trySend(Unit)
+                        launch {
+                            delay(busyRetryMillis)
+                            clipsBusy -= chat
+                            outboxWake.trySend(Unit)
+                        }
+                        return
+                    }
                     launch {
                         delay(busyRetryMillis)
                         occupied -= chat
@@ -2455,7 +2524,11 @@ class KumpelfunkClient(
             is ServerFrame.Drained -> {
                 pushState.value = frame.pushRegistered
                 caughtUp = true
-                moments.connected(frame.moments)
+                moments.connected(frame.moments, frame.clips)
+                if (!uploading) {
+                    uploading = true
+                    launch { uploadClips() }
+                }
                 launch { work { moments.discardPending() } }
                 passOnCalls()
                 drains.value++

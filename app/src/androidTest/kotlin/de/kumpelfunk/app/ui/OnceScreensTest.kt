@@ -139,8 +139,9 @@ class OnceScreensTest {
         waitFor("photoPage")
     }
 
-    private fun receive(plain: ByteArray = jpeg(), millis: Int = 0, expiresAfter: Int? = null) {
-        val (key, data) = BlobCipher.encrypt(plain)
+    private fun receive(plain: ByteArray = jpeg(), millis: Int = 0, expiresAfter: Int? = null, wrongKey: Boolean = false) {
+        val (right, data) = BlobCipher.encrypt(plain)
+        val key = if (wrongKey) ByteArray(32) else right
         val id = "b".repeat(43)
         api.blobs[id] = data
         val until = System.currentTimeMillis() + 86_400_000
@@ -375,6 +376,41 @@ class OnceScreensTest {
         compose.back()
         openOnce()
         compose.onNodeWithContentDescription("Schließen").assertOnScreen()
+    }
+
+    // --- Beschädigt ---
+
+    /** Man erfährt es beim Antippen, und es gilt weiter als ungeöffnet. */
+    private fun brokenStaysUnopened() {
+        // Auch beim zweiten Antippen.
+        repeat(2) {
+            openOnce()
+            compose.await("Die Datei ist beschädigt und lässt sich nicht öffnen.")
+            assertEquals(0, compose.count("Beim Schließen wird es gelöscht"))
+            compose.onNodeWithContentDescription("Schließen").performClick()
+            gone("onceViewer")
+        }
+        compose.await(ready)
+        assertFalse(once().gone || once().key.isEmpty())
+        assertTrue(container.client.hasAttachment(store.messages("bob").single()))
+    }
+
+    @Test
+    fun beschaedigteDateiSagtEsBeimAntippen() {
+        receive()
+        openChat()
+        compose.await(ready)
+        val stored = File(InstrumentationRegistry.getInstrumentation().targetContext.noBackupFilesDir, "$testName/images").listFiles().orEmpty()
+        assertEquals(1, stored.size)
+        stored.single().writeBytes(ByteArray(100))
+        brokenStaysUnopened()
+    }
+
+    @Test
+    fun falscherSchluesselSagtEsBeimAntippen() {
+        receive(wrongKey = true)
+        openChat()
+        brokenStaysUnopened()
     }
 
     // --- Im falschen Augenblick ---

@@ -131,9 +131,9 @@ class MomentServerTest {
         }
         repeat(2) {
             Database(file).use { db ->
-                assertEquals(listOf(0), db.tx { query("SELECT moment FROM blobs") { it.getInt(1) } })
+                assertEquals(listOf(0), db.tx { query("SELECT moment + clip FROM blobs") { it.getInt(1) } })
                 db.tx { update("INSERT OR REPLACE INTO blobs (id, account_id, size) VALUES ('y', 'a', 1)"); update("DELETE FROM blobs WHERE id = 'y'") }
-                assertEquals(0, db.tx { query("SELECT count(moment) FROM envelopes") { it.getInt(1) } }.single())
+                assertEquals(0, db.tx { query("SELECT count(moment + clip) FROM envelopes") { it.getInt(1) } }.single())
             }
         }
     }

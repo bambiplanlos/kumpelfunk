@@ -15,6 +15,13 @@ data class Limits(
     val blobBytesPerAccount: Long = 500L * 1024 * 1024,
     /** Eigene Grenze, damit Momente nicht den Platz für normale Bilder verbrauchen. */
     val momentBytesPerAccount: Long = 100L * 1024 * 1024,
+    /** 21 Clips zu je höchstens 8 MB. */
+    val clipBytesPerAccount: Long = 170L * 1024 * 1024,
+    /** Alle Clips zusammen, damit für normale Bilder immer Platz bleibt. */
+    val clipBytesTotal: Long = 15L * 1024 * 1024 * 1024,
+    /** Getrennt gezählt: Viele Clips dürfen nie eine Nachricht aussperren. */
+    val waitingClipsPerRecipient: Int = 2_000,
+    val waitingClipsPerSender: Int = 60,
     /** Eine Nachricht an eine volle Gruppe sind 49 Umschläge. */
     val messagesPerMinute: Int = 1_500,
     /** Damit ein Absender nicht das ganze Postfach belegt und alle anderen aussperrt. */

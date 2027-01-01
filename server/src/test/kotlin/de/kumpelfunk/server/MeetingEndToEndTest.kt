@@ -40,6 +40,8 @@ class MeetingEndToEndTest {
         val all = people(scope, "anna", "bob", "uwe")
         val chat = all[0].client.createGroup("Runde", listOf("bob", "uwe"))
         eventually("Gruppe") { all.all { it.group(chat) != null } }
+        // Eine Begrüßung, die erst nach dem Blockieren hinausgeht, bekäme nie eine Quittung.
+        settled(*all.toTypedArray())
         return all to chat
     }
 

@@ -300,10 +300,11 @@ private fun Progress(index: Int, count: Int, done: () -> Float) = Row(
 }
 
 @Composable
-private fun OwnState(moment: StoredMoment) {
+internal fun OwnState(moment: StoredMoment) {
     when (moment.state) {
         MomentState.SHARING -> Text(stringResource(R.string.moment_state_sharing), color = Color.White)
         MomentState.FAILED -> Text(stringResource(R.string.moment_state_failed), color = Color.White)
+        MomentState.NO_ROOM -> Text(stringResource(R.string.clip_server_full), color = Color.White)
         else -> Unit
     }
     Column(Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())) {
@@ -323,25 +324,30 @@ private fun OwnState(moment: StoredMoment) {
 private fun names(users: Collection<String>): String = users.map { displayName(it) }.joinToString(", ")
 
 @Composable
-private fun DeleteOwn(container: AppContainer, moment: StoredMoment, playing: MutableState<Boolean>) {
+internal fun DeleteOwn(container: AppContainer, moment: StoredMoment, playing: MutableState<Boolean>) {
     var asking by rememberSaveable { mutableStateOf(false) }
     val task = viewModel<TaskViewModel>(key = "momentDelete/${moment.id}")
     val state by task.state.collectAsStateWithLifecycle()
     IconButton({ asking = true; playing.value = false }) { Icon(Icons.Default.Delete, stringResource(R.string.delete), tint = Color.White) }
     if (asking) ConfirmDialog(
-        stringResource(R.string.moment_delete_question), stringResource(R.string.moment_delete_explain), R.string.delete, { asking = false },
+        stringResource(if (moment.isClip) R.string.clip_delete_question else R.string.moment_delete_question),
+        stringResource(if (moment.isClip) R.string.clip_delete_explain else R.string.moment_delete_explain), R.string.delete, { asking = false },
     ) { task.start { container.client.moments.delete(moment.id); "" } }
     state.error?.let { Problem(stringResource(it), task::reset) }
 }
 
 @Composable
-private fun Problem(text: String, onDismiss: () -> Unit) = AlertDialog(
+internal fun Problem(text: String, onDismiss: () -> Unit) = AlertDialog(
     onDismissRequest = onDismiss, text = { Text(text, Modifier.testTag("momentProblem")) },
     confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.close)) } },
 )
 
+/** [button] öffnet es. */
 @Composable
-private fun OthersMenu(container: AppContainer, moment: StoredMoment, name: String, playing: MutableState<Boolean>) {
+internal fun OthersMenu(
+    container: AppContainer, moment: StoredMoment, name: String, playing: MutableState<Boolean>,
+    button: @Composable (onOpen: () -> Unit) -> Unit = { IconButton(it) { Icon(Icons.Default.MoreVert, stringResource(R.string.moment_more), tint = Color.White) } },
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val own = ownUsername(container)
@@ -351,17 +357,17 @@ private fun OthersMenu(container: AppContainer, moment: StoredMoment, name: Stri
     var blocking by rememberSaveable { mutableStateOf(false) }
     var noMail by rememberSaveable { mutableStateOf(false) }
     Box {
-        IconButton({ menu = true; playing.value = false }) { Icon(Icons.Default.MoreVert, stringResource(R.string.moment_more), tint = Color.White) }
+        button { menu = true; playing.value = false }
         DropdownMenu(menu, { menu = false }) {
             DropdownMenuItem({ Text(stringResource(R.string.moment_mute)) }, {
                 menu = false
                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.moments.mute(moment.owner, true) }
             })
-            DropdownMenuItem({ Text(stringResource(R.string.moment_report)) }, {
+            DropdownMenuItem({ Text(stringResource(if (moment.isClip) R.string.clip_report else R.string.moment_report)) }, {
                 menu = false
                 val time = dayText(context, moment.sharedAt, System.currentTimeMillis()) + ", " + clockText(context, moment.sharedAt)
                 try {
-                    context.startActivity(Intent(Intent.ACTION_SENDTO, reportUri(name, moment.owner, own, time)))
+                    context.startActivity(Intent(Intent.ACTION_SENDTO, reportUri(name, moment.owner, own, time, moment.isClip)))
                 } catch (_: ActivityNotFoundException) {
                     noMail = true
                 }

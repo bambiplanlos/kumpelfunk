@@ -20,6 +20,7 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -171,6 +172,23 @@ class PollScreensTest {
         compose.await("Einer hat abgestimmt")
         none("ALTER-TEXT")
         assertFalse(exists("pollEnd/m"), "beenden darf nur, wer fragt")
+    }
+
+    /** TalkBack liest die Gesichter vor. Der eigene Name wäre dort nur verwirrend. */
+    @Test
+    fun vorgelesenHeisstManSelbstDu() {
+        people("bob", "carl")
+        val chat = group("bob", "carl")
+        poll(chat, sender = "bob")
+        vote(chat, "carl", 0)
+        open("Stammtisch")
+        fun read(index: Int) = compose.onNodeWithTag("vote/m/$index").fetchSemanticsNode().config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() }
+        waitFor("vote/m/0")
+        compose.waitUntil(WAIT) { read(0) == listOf("carl") }
+        press("vote/m/0")
+        compose.waitUntil(WAIT) { read(0) == listOf("carl, Du") }
+        assertEquals(emptyList(), read(1))
+        assertEquals(0, compose.onAllNodesWithContentDescription("anna", substring = true).fetchSemanticsNodes().size)
     }
 
     @Test

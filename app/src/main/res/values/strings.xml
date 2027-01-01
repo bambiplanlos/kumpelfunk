@@ -202,7 +202,7 @@
     <string name="block">Kontakt blockieren</string>
     <string name="block_confirm">Blockieren</string>
     <string name="block_question">%1$s blockieren?</string>
-    <string name="block_explain">Du bekommst keine Nachrichten mehr von diesem Kontakt. Er bekommt keine Nachricht darüber. Was er solange schreibt, kommt auch später nicht an. Teilst du deinen Status, bekommt er keinen neuen mehr. Der letzte verschwindet spätestens nach 24 Stunden. Seine Momente verschwinden bei dir, und neue von dir bekommt er nicht mehr. Schon erhaltene kann er noch bis zu 24 Stunden sehen. Deine Interessen behält er, Änderungen bekommt er nicht mehr.</string>
+    <string name="block_explain">Du bekommst keine Nachrichten mehr von diesem Kontakt. Er bekommt keine Nachricht darüber. Was er solange schreibt, kommt auch später nicht an. Teilst du deinen Status, bekommt er keinen neuen mehr. Der letzte verschwindet spätestens nach 24 Stunden. Seine Momente verschwinden bei dir, und neue von dir bekommt er nicht mehr. Schon erhaltene kann er noch bis zu 24 Stunden sehen. Auch seine Clips verschwinden bei dir. Deine Clips verschwinden bei ihm, wenn sich Kumpelfunk dort das nächste Mal verbindet. Daran kann er merken, dass etwas ist. Deine Interessen behält er, Änderungen bekommt er nicht mehr.</string>
     <string name="unblock">Blockierung aufheben</string>
     <string name="unblock_question">Blockierung von %1$s aufheben?</string>
     <string name="unblock_explain">Neue Nachrichten kommen dann wieder an.</string>
@@ -227,7 +227,7 @@
     <string name="delete_chat_explain">Alle Nachrichten, Bilder und Sprachnachrichten dieses Chats verschwinden von deinem Handy. Bei deinem Gegenüber bleiben sie.</string>
     <string name="delete_account">Konto löschen</string>
     <string name="delete_account_question">Konto wirklich löschen?</string>
-    <string name="delete_account_explain">Dein Konto, alle Chats, Bilder und Kontakte werden endgültig gelöscht. Schon zugestellte Nachrichten bleiben bei deinen Kontakten. Tippe zur Bestätigung deinen Namen ein: %1$s</string>
+    <string name="delete_account_explain">Dein Konto, alle Chats, Bilder und Kontakte werden endgültig gelöscht. Schon zugestellte Nachrichten bleiben bei deinen Kontakten. Deine Clips können bei ihnen noch bis zu 7 Tage bleiben. Willst du das nicht, lösch sie vorher und warte, bis sich die Handys deiner Kumpels verbunden haben. Tippe zur Bestätigung deinen Namen ein: %1$s</string>
     <string name="reset_button">Neu anmelden</string>
     <string name="reset_question">Neu anmelden?</string>
     <string name="reset_explain">Dafür werden alle Chats und Kontakte auf diesem Handy gelöscht. Du brauchst eine neue Einladung.</string>
@@ -387,7 +387,7 @@
     <string name="unhide_chat_hint">Er steht dann wieder in der Chatliste</string>
     <string name="hide_question">Chat verstecken?</string>
     <string name="hide_explain">Er verschwindet aus Chatliste, Kontakten und Suche. Tippe deinen Geheimcode in die Suche, um ihn wieder zu sehen. Dein Gegenüber bekommt keine Nachricht darüber.</string>
-    <string name="hide_status">Teilst du deinen Status, bekommt dein Gegenüber keinen neuen mehr. Der letzte verschwindet spätestens nach 24 Stunden. Unser Server kann erkennen, dass es keinen mehr bekommt. Momente dieses Kontakts verschwinden bei dir, und neue von dir bekommt er nicht mehr. Schon erhaltene kann er noch bis zu 24 Stunden sehen. Treffen aus diesem Chat stehen nicht mehr im Kalender, und du wirst nicht an sie erinnert. Deine Interessen behält dein Gegenüber, Änderungen bekommt es nicht mehr.</string>
+    <string name="hide_status">Teilst du deinen Status, bekommt dein Gegenüber keinen neuen mehr. Der letzte verschwindet spätestens nach 24 Stunden. Unser Server kann erkennen, dass es keinen mehr bekommt. Momente dieses Kontakts verschwinden bei dir, und neue von dir bekommt er nicht mehr. Schon erhaltene kann er noch bis zu 24 Stunden sehen. Auch seine Clips verschwinden bei dir. Deine behält er bis zu 7 Tage, neue bekommt er nicht. Treffen aus diesem Chat stehen nicht mehr im Kalender, und du wirst nicht an sie erinnert. Deine Interessen behält dein Gegenüber, Änderungen bekommt es nicht mehr.</string>
     <string name="hide_confirm">Verstecken</string>
     <string name="hidden_new_code">Geheimcode festlegen</string>
     <string name="hidden_change_code">Geheimcode ändern</string>
@@ -408,12 +408,12 @@
     <string name="backup_never">Noch keine Sicherung</string>
     <string name="backup_last">Letzte Sicherung: %1$s</string>
     <string name="backup_due">Zeit für eine neue Sicherung</string>
-    <string name="backup_explain">Alles kommt verschlüsselt in eine Datei: Chats, Bilder, Kontakte, Gruppen und dein Konto. Videos und alles zum einmaligen Ansehen sind nicht dabei. Du bestimmst, wo sie liegt, am besten nicht nur auf diesem Handy. Auf unseren Server kommt sie nie.</string>
+    <string name="backup_explain">Alles kommt verschlüsselt in eine Datei: Chats, Bilder, Kontakte, Gruppen und dein Konto. Videos, Clips und alles zum einmaligen Ansehen sind nicht dabei. Du bestimmst, wo sie liegt, am besten nicht nur auf diesem Handy. Auf unseren Server kommt sie nie.</string>
     <string name="backup_now">Jetzt sichern</string>
     <string name="backup_running">Sicherung läuft. Lass die App bitte offen.</string>
     <string name="backup_done">Fertig. Die Sicherung ist gespeichert und geprüft.</string>
     <string name="backup_no_picker">Auf diesem Handy fehlt die Dateiauswahl von Android.</string>
-    <string name="backup_limits">Was nach der Sicherung geschrieben wird, fehlt darin. Videos, selbstlöschende Nachrichten und vergangene Treffen werden nie gesichert. Wer Datei und Code hat, kommt an alles heran.</string>
+    <string name="backup_limits">Was nach der Sicherung geschrieben wird, fehlt darin. Videos, Clips, selbstlöschende Nachrichten und vergangene Treffen werden nie gesichert. Ziehst du auf ein neues Handy um, werden deine Clips überall gelöscht, sobald sich die Handys verbinden. Wer Datei und Code hat, kommt an alles heran.</string>
     <string name="backup_code">Sicherungscode</string>
     <string name="backup_code_show">Code anzeigen</string>
     <string name="backup_code_new">Neuen Code erzeugen</string>
@@ -617,8 +617,8 @@
     <string name="moment_reply_out">Antwort auf einen Moment</string>
     <string name="moment_blocking">Wird blockiert …</string>
     <string name="moment_more">Mehr</string>
-    <string name="moment_mute">Momente ausblenden</string>
-    <string name="moment_unmute">Momente wieder einblenden</string>
+    <string name="moment_mute">Momente und Clips ausblenden</string>
+    <string name="moment_unmute">Momente und Clips wieder einblenden</string>
     <string name="moment_mute_hint">Du siehst sie nicht mehr. Dein Gegenüber erfährt davon nichts.</string>
     <string name="moment_unmute_hint">Gerade ausgeblendet</string>
     <string name="moment_report">Moment melden</string>
@@ -746,6 +746,7 @@
     <string name="once_retry">Nicht geladen. Noch einmal versuchen</string>
     <string name="once_lost">Nicht mehr verfügbar</string>
     <string name="once_closing">Beim Schließen wird es gelöscht</string>
+    <string name="once_broken">Die Datei ist beschädigt und lässt sich nicht öffnen.</string>
     <string name="state_not_delivered_final">Nicht zugestellt</string>
 
     <!-- Umfragen -->
@@ -777,4 +778,70 @@
 
     <!-- Treffer von jemandem, der nicht auffallen soll -->
     <string name="search_concealed">Nachricht</string>
+
+    <!-- Clips -->
+    <string name="clips">Clips</string>
+    <string name="clips_all">Alle ansehen</string>
+    <string name="clip_share">Clip teilen</string>
+    <string name="clip_share_hint">Bleibt 7 Tage, nur für deine Kumpels</string>
+    <string name="clip_smiley">Smiley</string>
+    <string name="clip_sound_on">Ton an</string>
+    <string name="clip_sound_off">Ton aus</string>
+    <string name="clip_turn_sound_on">Ton einschalten</string>
+    <string name="clip_turn_sound_off">Ton ausschalten</string>
+    <string name="clip_reply_to">Antwort an %1$s</string>
+    <string name="clip_reply_hint">Kommt als Nachricht in euren Chat. Sonst sieht das niemand.</string>
+    <string name="clip_reply_field">Nachricht an %1$s</string>
+    <string name="clip_reply_in">Antwort auf deinen Clip</string>
+    <string name="clip_reply_out">Antwort auf einen Clip</string>
+    <string name="clip_send_smiley">%1$s an %2$s senden</string>
+    <string name="clip_report">Clip melden</string>
+    <string name="clip_pick">Video auswählen</string>
+    <string name="clip_hidden_never">Versteckte sind nie dabei</string>
+    <string name="clip_change">Ändern</string>
+    <string name="clip_people">Einzelne Leute (%1$d)</string>
+    <string name="clip_explain">Höchstens 30 Sekunden, 3 Clips in 24 Stunden. Nach 7 Tagen zeigt Kumpelfunk einen Clip nicht mehr an. Der Server löscht die Datei 7 Tage nach dem Hochladen. Ort und andere versteckte Angaben werden entfernt. Manche Kamera-Apps legen eine eigene Kopie in deiner Galerie ab, die bleibt dort.</string>
+    <string name="clip_limits">Der Server kann ihn nicht lesen. Er sieht aber, wann du teilst, wie groß die Datei ist, an welche Konten sie geht und wer sie lädt. Vor Screenshots, einem zweiten Handy und veränderten Apps kann dich niemand schützen. Alle brauchen mindestens Version 1.23. Wer sie noch nicht hat, bekommt den Clip auch nach dem Update nicht. Bei dir steht er trotzdem als geteilt.</string>
+    <string name="clips_own">Meine Clips</string>
+    <string name="clip_new">Neuer Clip</string>
+    <string name="clips_own_empty">Du hast gerade keine Clips.</string>
+    <string name="clips_own_hint">Nach 7 Tagen verschwindet ein Clip von selbst. Löschst du ihn früher, ist er bei deinen Kumpels weg, sobald sich Kumpelfunk dort wieder verbindet.</string>
+    <string name="clip_delete_question">Clip löschen?</string>
+    <string name="clip_delete_explain">Bei dir verschwindet er sofort, die Datei auf dem Server, sobald du Netz hast. Bei den anderen verschwindet er, wenn sich Kumpelfunk dort das nächste Mal verbindet, oft erst beim Öffnen. Noch nicht abgeholte verschlüsselte Nachrichten dazu löscht der Server nach höchstens 7 Tagen. Versteckte Kontakte und Kontakte mit offener Schlüssel-Warnung bekommen den Auftrag zum Löschen nicht. Wer ihn schon gesehen hat, hat ihn gesehen.</string>
+    <string name="clip_delete_spoken">Clip löschen, %1$s</string>
+    <string name="clip_tap_to_load">Tippen zum Laden</string>
+    <string name="clip_mobile_size">%1$s, du bist im mobilen Netz</string>
+    <string name="clip_no_net">Gerade kein Internet</string>
+    <string name="clips_mobile">Clips auch im mobilen Netz laden</string>
+    <string name="clips_mobile_hint">Ein Clip hat rund 5 MB, höchstens 8 MB. Ist das aus, lädt er unterwegs erst, wenn du tippst.</string>
+    <string name="clips_done">Alles gesehen</string>
+    <string name="clips_done_hint">Keine Fremden, keine Werbung, kein endloses Weiterwischen.</string>
+    <string name="clips_again">Noch mal von vorn</string>
+    <string name="clips_empty">Gerade keine Clips von deinen Kumpels.</string>
+    <string name="clip_gone">Dieser Clip ist nicht mehr verfügbar.</string>
+    <string name="clip_retry">Clip nicht geladen.</string>
+    <string name="clip_broken">Dieser Clip kann nicht abgespielt werden.</string>
+    <string name="clip_too_many_day">Du hast in den letzten 24 Stunden schon 3 Clips geteilt. Lösch einen davon oder warte etwas.</string>
+    <string name="clip_too_many">Du hast schon 21 Clips. Lösch zuerst einen.</string>
+    <string name="clip_server_full">Auf dem Server ist kein Platz für diesen Clip. Lösch ihn und versuch es später noch einmal.</string>
+    <string name="clip_unavailable_server">Clips gehen gerade nicht. Versuch es später noch einmal.</string>
+    <string name="clip_ends_soon">noch weniger als 1 Stunde</string>
+    <string name="clip_when">%1$s · %2$s</string>
+    <string name="clip_tile_new">%1$s, neuer Clip</string>
+    <string name="clip_tile_seen">%1$s, Clip schon angesehen</string>
+    <string name="clip_film">Clip von %1$s</string>
+    <string name="clip_film_text">Clip von %1$s: %2$s</string>
+    <string name="clip_next">Nächster Clip</string>
+    <string name="clip_previous">Voriger Clip</string>
+    <string name="clip_pause">Anhalten</string>
+    <string name="clip_play">Abspielen</string>
+    <string name="clip_own_spoken">Dein Clip, %1$s</string>
+    <plurals name="clip_days_left">
+        <item quantity="one">noch %1$d Tag</item>
+        <item quantity="other">noch %1$d Tage</item>
+    </plurals>
+    <plurals name="clip_hours_left">
+        <item quantity="one">noch %1$d Stunde</item>
+        <item quantity="other">noch %1$d Stunden</item>
+    </plurals>
 </resources>

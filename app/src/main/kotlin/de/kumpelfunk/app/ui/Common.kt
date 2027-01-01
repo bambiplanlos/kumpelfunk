@@ -99,8 +99,9 @@ fun errorText(error: Exception): Int = when (error) {
     }
     is MomentException -> when (error.reason) {
         MomentException.Reason.NOBODY -> R.string.moment_nobody
-        MomentException.Reason.TOO_MANY -> R.string.moment_too_many
-        MomentException.Reason.UNAVAILABLE -> R.string.moment_unavailable_server
+        MomentException.Reason.TOO_MANY -> if (error.clip) R.string.clip_too_many else R.string.moment_too_many
+        MomentException.Reason.TOO_MANY_TODAY -> R.string.clip_too_many_day
+        MomentException.Reason.UNAVAILABLE -> if (error.clip) R.string.clip_unavailable_server else R.string.moment_unavailable_server
     }
     is NoInvitationException -> R.string.invite_not_invitation
     is ApiRejected -> when {

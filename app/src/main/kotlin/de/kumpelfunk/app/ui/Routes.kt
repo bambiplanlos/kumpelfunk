@@ -26,6 +26,12 @@ internal const val NEW_GROUP = "newgroup"
 internal const val ADD_MEMBERS = "members/"
 internal const val HIDDEN = "hidden"
 internal const val MOMENT = "moment"
+internal const val CLIP_NEW = "clip/new"
+/** Dahinter, mit welchem es losgeht. */
+internal const val CLIPS = "clips/"
+internal const val MY_CLIPS = "myclips"
+/** Dahinter die Kennung eines eigenen. */
+internal const val MY_CLIP = "myclips/"
 /** Nur in den leuchtenden Stilen, siehe [mainPage]. */
 const val START = "start"
 const val CALENDAR = "calendar"
@@ -40,7 +46,7 @@ internal const val MEETING = "meeting/"
 internal const val POLL = "poll/"
 
 /** Angefangenes, von dem nach dem Verlassen nichts im gemerkten Zustand bleiben soll. */
-internal fun isDraft(route: String) = route.startsWith(MEETING) || route.startsWith(POLL)
+internal fun isDraft(route: String) = route.startsWith(MEETING) || route.startsWith(POLL) || route.startsWith(CLIPS) || route.startsWith(MY_CLIP)
 
 /** Hier stehen die Leiste und nie etwas Verstecktes. Wer hierher kommt, hat den versteckten Bereich verlassen. */
 val MAIN_PAGES = setOf(START, CHATS, CALENDAR, CONTACTS, SETTINGS)
@@ -65,6 +71,7 @@ fun backFrom(route: String, from: String?, toHidden: Boolean, glows: Boolean): S
         route.startsWith(WALLPAPER) -> CONTACT + route.removePrefix(WALLPAPER)
         route.startsWith(POLL) -> CHAT + route.removePrefix(POLL)
         route == MEETING -> CALENDAR
+        route.startsWith(MY_CLIP) -> MY_CLIPS
         route.startsWith(MEETING) -> CHAT + route.removePrefix(MEETING).substringBefore('/')
         route.startsWith(CHAT) && toHidden -> HIDDEN
         route == HIDDEN || !glows && (route == CALENDAR || from != CALENDAR) -> CHATS

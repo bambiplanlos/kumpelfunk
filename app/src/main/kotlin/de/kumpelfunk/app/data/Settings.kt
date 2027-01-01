@@ -106,6 +106,15 @@ class Settings(context: Context, name: String = "main") {
         mobileVideoState.value = value
     }
 
+    private val mobileClipsState = MutableStateFlow(preferences.getBoolean("mobileClips", false))
+    /** Ob Clips auch im mobilen Netz ohne Antippen laden. */
+    val mobileClips: StateFlow<Boolean> = mobileClipsState.asStateFlow()
+
+    fun setMobileClips(value: Boolean) {
+        preferences.edit { putBoolean("mobileClips", value) }
+        mobileClipsState.value = value
+    }
+
     private val quiet = QuietEnd(preferences.getLong("quietUntil", 0)) { preferences.edit { putLong("quietUntil", it) } }
     /** „Nicht stören“ bis zu diesem Zeitpunkt. 0 ist aus, [Long.MAX_VALUE] bis zum Ausschalten. Ob es noch gilt, sagt [isQuiet], danach steht hier 0. */
     val quietUntil: StateFlow<Long> = quiet.until

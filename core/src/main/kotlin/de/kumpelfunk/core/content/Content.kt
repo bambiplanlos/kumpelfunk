@@ -9,10 +9,11 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.modules.SerializersModule
 import kotlinx.serialization.modules.polymorphic
 
-enum class MomentKind { PHOTO, VIDEO }
+/** Ein CLIP bleibt 7 Tage, die anderen 24 Stunden. Versionen bis 1.22 kennen ihn nicht und verwerfen ihn still. */
+enum class MomentKind { PHOTO, VIDEO, CLIP }
 
-/** SEEN meldet der Empfänger, die anderen beiden der Besitzer. */
-enum class MomentAction { SHARE, DELETE, SEEN }
+/** SEEN meldet der Empfänger, alles andere der Besitzer. WITHDRAW nimmt alle seine Clips auf einmal zurück. */
+enum class MomentAction { SHARE, DELETE, SEEN, WITHDRAW }
 
 enum class MeetingSign { GRILL, CINEMA, FOOD, SPORT, PARTY, OTHER }
 
@@ -60,6 +61,8 @@ sealed interface Content {
         val text: String, override val expiresAfter: Int? = null, override val replyTo: String? = null,
         /** Antwort auf einen Moment. Welcher es war, steht nicht dabei, denn der ist bald weg. */
         val toMoment: Boolean = false,
+        /** Ebenso auf einen Clip. */
+        val toClip: Boolean = false,
         /** Ältere Versionen zeigen nur [text], deshalb steht darin alles Wichtige noch einmal. */
         val meeting: Meeting? = null,
         /** Ebenso. */

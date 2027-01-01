@@ -703,8 +703,12 @@ private fun MessageBubble(
                                 ) { onQuote(id) }.padding(bottom = 6.dp),
                             )
                         }
-                        if (message.sender == null && (message.content as? Content.Text)?.toMoment == true) Text(
-                            stringResource(if (message.outgoing) R.string.moment_reply_out else R.string.moment_reply_in), Modifier.halo(),
+                        val words = (message.content as? Content.Text)?.takeIf { message.sender == null }
+                        if (words?.toMoment == true || words?.toClip == true) Text(
+                            stringResource(
+                                if (words.toClip) { if (message.outgoing) R.string.clip_reply_out else R.string.clip_reply_in }
+                                else if (message.outgoing) R.string.moment_reply_out else R.string.moment_reply_in,
+                            ), Modifier.halo(),
                             color = ink, style = MaterialTheme.typography.labelSmall, fontStyle = FontStyle.Italic,
                         )
                         CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {

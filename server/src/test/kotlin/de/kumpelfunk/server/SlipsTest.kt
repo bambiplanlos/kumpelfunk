@@ -528,7 +528,7 @@ class SlipsTest {
     fun alterClientVertraegtDrained() = serverTest {
         val bob = user("bob")
         val drained = connect(bob).nextRaw()
-        assertEquals(ServerFrame.Drained(pushRegistered = false, slips = true, moments = true), drained)
+        assertEquals(ServerFrame.Drained(pushRegistered = false, slips = true, moments = true, clips = true), drained)
         assertEquals(false, WireJson.decodeFromString(OldDrained.serializer(), drained.encode()).pushRegistered)
     }
 }

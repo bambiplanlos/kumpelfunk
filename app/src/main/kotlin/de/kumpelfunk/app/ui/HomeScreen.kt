@@ -87,6 +87,7 @@ fun HomeScreen(
                 }
                 TopCards(container, now, me, tour, { tour = it }, onPage)
                 Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) { Orbit(me, now.orbit, paused = tour != null, onOpen) }
+                ClipsRow(container, contacts = now.friends > 0, onPage)
                 // Kommt nichts mehr, stehen dort wie sonst die letzten Chats.
                 val next = calendar?.all.orEmpty().filter { it.meeting.at > System.currentTimeMillis() }.take(2)
                 if (next.isNotEmpty()) {

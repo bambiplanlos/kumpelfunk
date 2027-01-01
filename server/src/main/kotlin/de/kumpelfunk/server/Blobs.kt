@@ -20,6 +20,9 @@ import kotlin.io.path.outputStream
 @Serializable
 data class BlobResponse(val blobId: String)
 
+/** Was für eine Datei. Ein Clip gilt in der Datenbank zusätzlich als Moment, damit ein zurückgespielter alter Server ihn nicht 30 Tage behält. */
+enum class BlobKind(val moment: Boolean, val clip: Boolean, val max: Int = Blobs.MAX_SIZE) { NORMAL(false, false), MOMENT(true, false), CLIP(true, true, Blobs.MAX_CLIP) }
+
 /** Verschlüsselte Bilder, Sprachnachrichten und Videos als Dateien. Den Schlüssel kennt der Server nie, das Konto merkt er sich nur für die Grenze. */
 class Blobs(
     private val dir: Path,
@@ -45,21 +48,25 @@ class Blobs(
     sealed interface Saved {
         class Ok(val id: String) : Saved
         data object TooLarge : Saved
+        /** Alle Clips zusammen belegen ihren Platz. */
+        data object ClipsFull : Saved
         /** Zu viele auf einmal, kein Platz oder die Leitung stockt. Später geht es wieder. */
         data object Busy : Saved
     }
 
-    suspend fun save(accountId: String, input: ByteReadChannel, size: Long? = null, moment: Boolean = false): Saved {
-        val upload = begin(accountId, size ?: MAX_SIZE.toLong()) ?: return Saved.Busy
+    suspend fun save(accountId: String, input: ByteReadChannel, size: Long? = null, kind: BlobKind = BlobKind.NORMAL): Saved {
+        // Vor dem Empfang, sonst lüde das Handy 8 MB umsonst hoch.
+        if (kind.clip && db.tx { clipsFull(size ?: 0) }) return Saved.ClipsFull
+        val upload = begin(accountId, size ?: kind.max.toLong()) ?: return Saved.Busy
         try {
-            return withTimeoutOrNull(limits.uploadTime) { write(accountId, input, moment) } ?: Saved.Busy
+            return withTimeoutOrNull(limits.uploadTime) { write(accountId, input, kind) } ?: Saved.Busy
         } finally {
             synchronized(running) { running.remove(upload) }
         }
     }
 
     /** Zu groß heißt: die Daten selbst oder alle wartenden Bilder des Kontos zusammen. */
-    private suspend fun write(accountId: String, input: ByteReadChannel, moment: Boolean): Saved = withContext(Dispatchers.IO) {
+    private suspend fun write(accountId: String, input: ByteReadChannel, kind: BlobKind): Saved = withContext(Dispatchers.IO) {
         val id = randomId(32)
         val part = dir.resolve("$id.part")
         try {
@@ -70,11 +77,11 @@ class Blobs(
                     val count = withTimeoutOrNull(limits.uploadStall) { input.readAvailable(buffer) } ?: return@withContext Saved.Busy
                     if (count < 0) break
                     total += count
-                    if (total > MAX_SIZE) return@withContext Saved.TooLarge
+                    if (total > kind.max) return@withContext Saved.TooLarge
                     output.write(buffer, 0, count)
                 }
             }
-            if (!reserve(id, accountId, Files.size(part), moment)) return@withContext Saved.TooLarge
+            reserve(id, accountId, Files.size(part), kind)?.let { return@withContext it }
             Files.setLastModifiedTime(part, FileTime.from(clock.instant()))
             Files.move(part, dir.resolve(id))
             Saved.Ok(id)
@@ -83,30 +90,44 @@ class Blobs(
         }
     }
 
-    private fun reserve(id: String, accountId: String, size: Long, moment: Boolean): Boolean = db.tx {
-        val used = query("SELECT coalesce(sum(size), 0) FROM blobs WHERE account_id = ? AND moment = ?", accountId, moment) { it.getLong(1) }.single()
-        if (used + size > if (moment) limits.momentBytesPerAccount else limits.blobBytesPerAccount) return@tx false
-        update("INSERT INTO blobs (id, account_id, size, moment) VALUES (?, ?, ?, ?)", id, accountId, size, moment)
-        true
+    private fun Database.Tx.clipsFull(size: Long) =
+        query("SELECT coalesce(sum(size), 0) FROM blobs WHERE clip = 1") { it.getLong(1) }.single() + size > limits.clipBytesTotal
+
+    /** null, wenn es passt. */
+    private fun reserve(id: String, accountId: String, size: Long, kind: BlobKind): Saved? = db.tx {
+        val used = query(
+            "SELECT coalesce(sum(size), 0) FROM blobs WHERE account_id = ? AND moment = ? AND clip = ?", accountId, kind.moment, kind.clip,
+        ) { it.getLong(1) }.single()
+        val limit = when (kind) {
+            BlobKind.NORMAL -> limits.blobBytesPerAccount
+            BlobKind.MOMENT -> limits.momentBytesPerAccount
+            BlobKind.CLIP -> limits.clipBytesPerAccount
+        }
+        if (used + size > limit) return@tx Saved.TooLarge
+        if (kind.clip && clipsFull(size)) return@tx Saved.ClipsFull
+        update("INSERT INTO blobs (id, account_id, size, moment, clip) VALUES (?, ?, ?, ?, ?)", id, accountId, size, kind.moment, kind.clip)
+        null
     }
 
     private fun forget(id: String) { db.tx { update("DELETE FROM blobs WHERE id = ?", id) } }
 
     fun file(id: String): Path? = id.takeIf(VALID_ID::matches)?.let(dir::resolve)?.takeIf { it.isRegularFile() }
 
-    /** Wie [file], aber ohne Momente, deren Zeit um ist. */
-    fun served(id: String): Path? = file(id)?.takeIf { momentOwner(id) == null || !isOver(it, MOMENT_RETENTION) }
+    /** Wie [file], aber ohne Momente und Clips, deren Zeit um ist. */
+    fun served(id: String): Path? = file(id)?.takeIf { path -> moment(id)?.let { isOver(path, it.second) } != true }
 
-    /** Wem diese Datei eines Moments gehört, null bei allen anderen Dateien. */
-    private fun momentOwner(id: String): String? =
-        db.tx { query("SELECT account_id FROM blobs WHERE id = ? AND moment = 1", id) { it.getString(1) } }.singleOrNull()
+    /** Wem diese Datei eines Moments oder Clips gehört und wie lange es sie gibt, null bei allen anderen Dateien. */
+    private fun moment(id: String): Pair<String, Duration>? =
+        db.tx { query("SELECT account_id, clip FROM blobs WHERE id = ? AND moment = 1", id) { it.getString(1) to retention(it.getInt(2)) } }.singleOrNull()
+
+    private fun retention(clip: Int) = if (clip == 1) CLIP_RETENTION else MOMENT_RETENTION
 
     /**
-     * Im Einzelchat löscht der Empfänger die Datei nach dem Laden. Einen Moment laden viele, den löscht nur, wer ihn
+     * Im Einzelchat löscht der Empfänger die Datei nach dem Laden. Einen Moment oder Clip laden viele, den löscht nur, wer ihn
      * hochgeladen hat. false, wenn [accountId] das nicht darf.
      */
     fun deleteFor(accountId: String, id: String): Boolean {
-        val owner = momentOwner(id)
+        val owner = moment(id)?.first
         if (owner != null && owner != accountId) return false
         delete(id)
         return true
@@ -117,6 +138,10 @@ class Blobs(
         forget(id)
     }
 
+    /** Nach einem Umzug: Das neue Handy kennt die alten Clips nicht und könnte sie nie mehr löschen. */
+    fun deleteClips(accountId: String) =
+        db.tx { query("SELECT id FROM blobs WHERE account_id = ? AND clip = 1", accountId) { it.getString(1) } }.forEach(::delete)
+
     fun cleanup() {
         for (file in dir.listDirectoryEntries()) {
             if (!isOver(file, RETENTION)) continue
@@ -126,8 +151,8 @@ class Blobs(
     }
 
     fun cleanupMoments() {
-        for (id in db.tx { query("SELECT id FROM blobs WHERE moment = 1") { it.getString(1) } }) {
-            if (file(id)?.let { isOver(it, MOMENT_RETENTION) } ?: lost(id)) delete(id)
+        for ((id, retention) in db.tx { query("SELECT id, clip FROM blobs WHERE moment = 1") { it.getString(1) to retention(it.getInt(2)) } }) {
+            if (file(id)?.let { isOver(it, retention) } ?: lost(id)) delete(id)
         }
     }
 
@@ -139,6 +164,8 @@ class Blobs(
     companion object {
         /** 29 MB Video plus Reserve für die Verschlüsselung. */
         const val MAX_SIZE = 30 * 1024 * 1024
+        /** 8 MB Clip plus Reserve für die Verschlüsselung. */
+        const val MAX_CLIP = 8 * 1024 * 1024 + 1024
         private val VALID_ID = Regex("[A-Za-z0-9_-]{43}")
     }
 }

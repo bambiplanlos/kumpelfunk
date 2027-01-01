@@ -69,6 +69,7 @@ import de.kumpelfunk.app.video.VideoPreparer
 import de.kumpelfunk.app.video.VideoSender
 import de.kumpelfunk.core.content.MomentKind
 import de.kumpelfunk.core.moments.MomentAudience
+import de.kumpelfunk.core.moments.MomentException
 import de.kumpelfunk.core.moments.MomentMedia
 import de.kumpelfunk.core.moments.Moments
 import de.kumpelfunk.core.store.Contact
@@ -88,8 +89,11 @@ class MomentDraft : ViewModel() {
     /** null, solange die letzte Wahl noch nicht gelesen ist. */
     val audience = MutableStateFlow<MomentAudience?>(null)
     val cameraError = MutableStateFlow<Int?>(null)
+    /** Nur bei Clips: Er ist gespeichert, die Seite kann zu. */
+    val shared = MutableStateFlow(false)
 
     fun clear() {
+        shared.value = false
         cameraError.value = null
         media.value = null
         text.value = ""
@@ -102,12 +106,14 @@ internal class MomentChoice(val people: List<Contact>, val groups: List<Group>) 
     private val names = people.map { it.username }.toSet()
     fun count(group: Group) = group.members.count(names::contains)
 
-    /** Wie viele ihn bekämen. Gibt es die gewählte Gruppe nicht mehr, sind es keine, nie stattdessen alle. */
-    fun count(audience: MomentAudience): Int = when {
-        audience.group != null -> groups.firstOrNull { it.id == audience.group }?.let(::count) ?: 0
-        audience.people != null -> names.count(audience.people.orEmpty()::contains)
-        else -> people.size
+    /** Wer ihn bekäme. Gibt es die gewählte Gruppe nicht mehr, ist es niemand, nie stattdessen alle. */
+    fun names(audience: MomentAudience): List<String> = when {
+        audience.group != null -> groups.firstOrNull { it.id == audience.group }?.members.orEmpty().filter(names::contains)
+        audience.people != null -> names.filter(audience.people.orEmpty()::contains)
+        else -> names.toList()
     }
+
+    fun count(audience: MomentAudience): Int = names(audience).size
 }
 
 @Composable
@@ -151,8 +157,9 @@ fun ShareMomentScreen(container: AppContainer, onDone: () -> Unit) {
 
 private const val SHARED = "shared"
 
+/** Mit [clip] nur Videos, und das Kürzen steht auf der eigenen Seite. */
 @Composable
-private fun MomentSources(container: AppContainer, draft: MomentDraft, task: TaskViewModel, sender: VideoSender) {
+internal fun MomentSources(container: AppContainer, draft: MomentDraft, task: TaskViewModel, sender: VideoSender, clip: Boolean = false) {
     val state by task.state.collectAsStateWithLifecycle()
     val context = LocalContext.current.applicationContext
     val resolver = context.contentResolver
@@ -160,8 +167,13 @@ private fun MomentSources(container: AppContainer, draft: MomentDraft, task: Tas
     val videoError by sender.failed.collectAsStateWithLifecycle()
     val cameraError by draft.cameraError.collectAsStateWithLifecycle()
     // Lieber gleich sagen als nach Aufnahme, Text und Auswahl.
-    val full by produceState(false) { value = withContext(Dispatchers.IO) { container.client.moments.full() } }
-    val enabled = !state.busy && !full
+    val full by produceState<Int?>(null) {
+        value = withContext(Dispatchers.IO) {
+            val moments = container.client.moments
+            if (clip) moments.clipsFull()?.let { errorText(MomentException(it, clip = true)) } else R.string.moment_too_many.takeIf { moments.full() }
+        }
+    }
+    val enabled = !state.busy && full == null
     fun forgetErrors() {
         task.reset()
         sender.failed.value = null
@@ -218,9 +230,10 @@ private fun MomentSources(container: AppContainer, draft: MomentDraft, task: Tas
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         container.door.onPicked()
         if (uri != null && resolver.getType(uri)?.startsWith("video/") == true) sender.open(videos, uri, max = Moments.MAX_VIDEO_MILLIS)
+        else if (uri != null && clip) draft.cameraError.value = R.string.error_invalid_video
         else if (uri != null) photo(uri)
     }
-    VideoDraft(sender, videos, R.string.moment_next) {
+    if (!clip) VideoDraft(sender, videos, R.string.moment_next) {
         sender.send(videos) {
             // Im Hauptthread wie beim Foto: Nach „Zurück“ taucht es nicht mehr auf.
             withContext(Dispatchers.Main) { draft.media.value = MomentMedia(MomentKind.VIDEO, it.mp4, it.width, it.height, it.preview, it.durationMillis) }
@@ -228,13 +241,15 @@ private fun MomentSources(container: AppContainer, draft: MomentDraft, task: Tas
     }
 
     Group {
-        ActionRow(painterResource(R.drawable.ic_image), stringResource(R.string.moment_pick), enabled = enabled, modifier = Modifier.testTag("momentSources")) {
+        ActionRow(painterResource(R.drawable.ic_image), stringResource(if (clip) R.string.clip_pick else R.string.moment_pick), enabled = enabled, modifier = Modifier.testTag("momentSources")) {
             forgetErrors()
             container.door.onPick()
-            picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
+            picker.launch(PickVisualMediaRequest(if (clip) ActivityResultContracts.PickVisualMedia.VideoOnly else ActivityResultContracts.PickVisualMedia.ImageAndVideo))
         }
-        GroupDivider()
-        ActionRow(painterResource(R.drawable.ic_switch_camera), stringResource(R.string.moment_photo), enabled = enabled) { ask(video = false) }
+        if (!clip) {
+            GroupDivider()
+            ActionRow(painterResource(R.drawable.ic_switch_camera), stringResource(R.string.moment_photo), enabled = enabled) { ask(video = false) }
+        }
         GroupDivider()
         ActionRow(
             painterResource(R.drawable.ic_videocam), stringResource(R.string.moment_record), stringResource(R.string.moment_record_hint),
@@ -242,10 +257,10 @@ private fun MomentSources(container: AppContainer, draft: MomentDraft, task: Tas
         ) { ask(video = true) }
     }
     if (state.busy) CircularProgressIndicator()
-    if (full) Text(stringResource(R.string.moment_too_many), color = MaterialTheme.colorScheme.error)
+    full?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
     (state.error ?: videoError ?: cameraError)?.let { Text(stringResource(it), color = MaterialTheme.colorScheme.error) }
-    Text(stringResource(R.string.moment_explain))
-    Note(stringResource(R.string.moment_limits))
+    Text(stringResource(if (clip) R.string.clip_explain else R.string.moment_explain))
+    Note(stringResource(if (clip) R.string.clip_limits else R.string.moment_limits))
 }
 
 @Composable
@@ -286,7 +301,7 @@ internal fun shorten(text: String, max: Int): String =
     if (text.length <= max) text else text.take(if (text[max - 1].isHighSurrogate()) max - 1 else max)
 
 @Composable
-private fun AudiencePicker(choice: MomentChoice, audience: MomentAudience, enabled: Boolean, onChange: (MomentAudience) -> Unit) = Column {
+internal fun AudiencePicker(choice: MomentChoice, audience: MomentAudience, enabled: Boolean, onChange: (MomentAudience) -> Unit) = Column {
     Text(
         stringResource(R.string.moment_who), Modifier.padding(bottom = 4.dp).semantics { heading() },
         color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge,

@@ -8,6 +8,9 @@ val RETENTION: Duration = Duration.ofDays(30)
 /** So lange gibt es einen Moment, die Datei ebenso wie seine wartenden Umschläge. */
 val MOMENT_RETENTION: Duration = Duration.ofHours(24)
 
+/** Dasselbe für Clips. */
+val CLIP_RETENTION: Duration = Duration.ofDays(7)
+
 /** Löscht alles, was älter als 30 Tage ist. Absender erfahren, dass ihre Nachricht nicht ankam. */
 fun cleanup(db: Database, now: Instant) {
     val limit = now.minus(RETENTION).toEpochMilli()
@@ -21,7 +24,8 @@ fun cleanup(db: Database, now: Instant) {
 
 /** Läuft alle paar Minuten. Ausgegeben wird Abgelaufenes schon vorher nicht mehr. */
 fun cleanupMoments(db: Database, now: Instant) = db.tx {
-    expireEnvelopes("moment = 1 AND created_at <= ?", now.minus(MOMENT_RETENTION).toEpochMilli(), now.toEpochMilli())
+    expireEnvelopes("moment = 1 AND clip = 0 AND created_at <= ?", now.minus(MOMENT_RETENTION).toEpochMilli(), now.toEpochMilli())
+    expireEnvelopes("clip = 1 AND created_at <= ?", now.minus(CLIP_RETENTION).toEpochMilli(), now.toEpochMilli())
 }
 
 internal fun Database.Tx.expireEnvelopes(condition: String, arg: Any, now: Long) {

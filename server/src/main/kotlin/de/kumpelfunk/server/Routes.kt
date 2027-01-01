@@ -208,8 +208,11 @@ fun Application.kumpelfunkModule(
                 AuthSignature.verifyRestore(identity, request.username, request.nonce, request.signature)
             if (!proven) throw ApiException(HttpStatusCode.Unauthorized)
             if (!identity.contentEquals(request.keys.identityKey)) badRequest()
+            // Schon vorher: Bräche es gleich danach ab, hielte der nächste Versuch den Umzug für erledigt und die Dateien blieben liegen.
+            services.blobs.deleteClips(known!!.first)
             // Zwei Umzüge zugleich: Nur der erste gilt.
-            val next = accounts.restore(known!!.first, request) ?: throw ApiException(HttpStatusCode.Unauthorized)
+            val next = accounts.restore(known.first, request) ?: throw ApiException(HttpStatusCode.Unauthorized)
+            services.blobs.deleteClips(next)
             services.delivery.wakeAll()
             call.respondJson(HttpStatusCode.OK, RegisterResponse(next))
         }
@@ -303,10 +306,16 @@ fun Application.kumpelfunkModule(
             val session = services.session(call)
             services.limit("blobs:" + session.accountId, 60)
             val tooLarge = ApiException(HttpStatusCode.PayloadTooLarge, ErrorCodes.TOO_LARGE)
-            if ((call.request.contentLength() ?: 0) > Blobs.MAX_SIZE) throw tooLarge
-            when (val saved = services.blobs.save(session.accountId, call.receiveChannel(), call.request.contentLength(), call.parameters["moment"] == "1")) {
+            val kind = when {
+                call.parameters["clip"] == "1" -> BlobKind.CLIP
+                call.parameters["moment"] == "1" -> BlobKind.MOMENT
+                else -> BlobKind.NORMAL
+            }
+            if ((call.request.contentLength() ?: 0) > kind.max) throw tooLarge
+            when (val saved = services.blobs.save(session.accountId, call.receiveChannel(), call.request.contentLength(), kind)) {
                 is Blobs.Saved.Ok -> call.respondJson(HttpStatusCode.Created, BlobResponse(saved.id))
                 Blobs.Saved.TooLarge -> throw tooLarge
+                Blobs.Saved.ClipsFull -> throw ApiException(HttpStatusCode.PayloadTooLarge, ErrorCodes.CLIPS_FULL)
                 Blobs.Saved.Busy -> throw ApiException(HttpStatusCode.TooManyRequests)
             }
         }

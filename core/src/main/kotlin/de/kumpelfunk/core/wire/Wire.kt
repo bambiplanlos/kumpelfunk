@@ -36,6 +36,8 @@ object ErrorCodes {
     const val UNKNOWN_USER = "UNKNOWN_USER"
     const val ACCOUNT_CHANGED = "ACCOUNT_CHANGED"
     const val TOO_LARGE = "TOO_LARGE"
+    /** Der Platz für alle Clips zusammen ist belegt. */
+    const val CLIPS_FULL = "CLIPS_FULL"
     const val INVITE_LIMIT = "INVITE_LIMIT"
     const val INVITES_OFF = "INVITES_OFF"
 
@@ -124,6 +126,8 @@ sealed interface ClientFrame {
         val quiet: Boolean = false,
         /** Gehört zu einem Moment. Der Server vergisst ihn nach 24 Stunden statt nach 30 Tagen. */
         val moment: Boolean = false,
+        /** Dazu mit [moment]: gehört zu einem Clip, den vergisst der Server nach 7 Tagen. */
+        val clip: Boolean = false,
     ) : ClientFrame
 
     /**
@@ -208,7 +212,7 @@ sealed interface ServerFrame {
      */
     @Serializable
     @SerialName("drained")
-    data class Drained(val pushRegistered: Boolean, val slips: Boolean = false, val moments: Boolean = false) : ServerFrame
+    data class Drained(val pushRegistered: Boolean, val slips: Boolean = false, val moments: Boolean = false, val clips: Boolean = false) : ServerFrame
 
     /** Aus einer neueren Server-Version, wird übergangen. */
     @Serializable

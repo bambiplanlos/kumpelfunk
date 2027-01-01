@@ -30,7 +30,7 @@ fun signalAddress(username: String) = SignalProtocolAddress(username, 1)
  * die Regeln für Signal-Schlüssel stehen einmalig hier.
  */
 abstract class KumpelfunkStore : SignalProtocolStore {
-    private companion object { const val DISCARDS = "momentDiscards"; const val ONCE_DISCARDS = "onceDiscards"; const val UNFINISHED = "unfinishedMoments"; const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INTERESTS = "interests"; const val INVITATIONS = "invitations"; const val INVITER = "inviter"; const val SHARING = "statusSharing"; const val STATUS_SENT = "statusSent"; const val RECEIPTS = "momentReceipts"; const val AUDIENCE = "momentAudience"; const val MUTED = "momentsMuted" }
+    private companion object { const val DISCARDS = "momentDiscards"; const val CLIP_DISCARDS = "clipDiscards"; const val CLIPS_OUT = "clipsOutUntil"; const val ONCE_DISCARDS = "onceDiscards"; const val UNFINISHED = "unfinishedMoments"; const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INTERESTS = "interests"; const val INVITATIONS = "invitations"; const val INVITER = "inviter"; const val SHARING = "statusSharing"; const val STATUS_SENT = "statusSent"; const val RECEIPTS = "momentReceipts"; const val AUDIENCE = "momentAudience"; const val MUTED = "momentsMuted" }
 
     protected enum class Kind { LOCAL, SESSION, PRE_KEY, SIGNED_PRE_KEY, KYBER_PRE_KEY, USED_BASE_KEY }
 
@@ -169,7 +169,12 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     abstract fun deleteMoment(owner: String, id: String)
 
     /** Ohne Abgelaufenes und ohne alles, dessen Absender gerade nicht erreichbar oder versteckt ist. */
-    fun visibleMoments(now: Long): List<StoredMoment> {
+    fun visibleMoments(now: Long): List<StoredMoment> = visible(now).filter { !it.isClip }
+
+    /** Ebenso für Clips. */
+    fun visibleClips(now: Long): List<StoredMoment> = visible(now).filter { it.isClip }
+
+    internal fun visible(now: Long): List<StoredMoment> {
         val me = username()
         return moments().filter { !it.isOver(now) && (it.owner == me || contact(it.owner)?.let { c -> c.reachable && !c.hidden } == true) }
     }
@@ -191,6 +196,14 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     /** Dateien gelöschter Momente, die der Server noch hat, mit dem Zeitpunkt des Löschens. */
     internal fun momentDiscards(): Map<String, Long> = discards(DISCARDS)
     internal fun saveMomentDiscards(files: Map<String, Long>) = saveDiscards(DISCARDS, files)
+
+    /** Ebenso für Clips. Getrennt, denn die behält der Server länger. */
+    internal fun clipDiscards(): Map<String, Long> = discards(CLIP_DISCARDS)
+    internal fun saveClipDiscards(files: Map<String, Long>) = saveDiscards(CLIP_DISCARDS, files)
+
+    /** Bis dahin kann noch jemand einen eigenen Clip haben. Wer das ist, merkt sich das Handy bewusst nicht. */
+    internal fun clipsOutUntil(): Long = get(Kind.LOCAL, CLIPS_OUT)?.decodeToString()?.toLongOrNull() ?: 0
+    internal fun saveClipsOutUntil(time: Long) = put(Kind.LOCAL, CLIPS_OUT, time.toString().toByteArray())
 
     /** Ebenso Dateien zum einmal Ansehen, die hier niemand mehr holt. */
     internal fun onceDiscards(): Map<String, Long> = discards(ONCE_DISCARDS)

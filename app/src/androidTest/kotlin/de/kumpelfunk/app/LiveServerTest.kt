@@ -12,6 +12,10 @@ import de.kumpelfunk.core.backup.BackupUnreadableException
 import de.kumpelfunk.core.client.ConnectionState
 import java.io.File
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.moments.MomentMedia
+import de.kumpelfunk.core.moments.MomentAudience
+import de.kumpelfunk.core.content.MomentKind
+import de.kumpelfunk.app.video.writeTestVideo
 import de.kumpelfunk.core.net.ApiRejected
 import de.kumpelfunk.core.net.HttpServerApi
 import de.kumpelfunk.core.store.MessageState
@@ -144,7 +148,8 @@ class LiveServerTest {
             assertContentEquals(image, phone.client.loadAttachment(phone.store.messages(bob).single()))
             assertEquals("Bob Arbeit", phone.store.contact(bob)!!.nickname)
             assertEquals(20, phone.wallpapers.of(bob).dim)
-            eventually { phone.store.outbox().isEmpty() }
+            // Ein Server vor 1.23 nimmt den Auftrag zu den Clips nicht an. Er wartet dann und darf nichts anderes aufhalten.
+            eventually { phone.store.outbox().size <= if (phone.client.moments.clipsAvailable.value) 0 else 1 }
             b.client.sendText(anna, "neues Handy?")
             eventually { phone.store.messages(bob).any { (it.content as? Content.Text)?.text == "neues Handy?" } }
             phone.client.sendText(bob, "ja")
@@ -186,6 +191,41 @@ class LiveServerTest {
             all.forEach { it.deleteAccount() }
         } finally {
             all.forEach { it.disconnect() }
+        }
+    }
+
+    @Test
+    fun clipGehtVonEinemZumAnderen(): Unit = runBlocking {
+        assumeTrue(invite != null)
+        val anna = "anna_" + Random.nextInt(100_000, 999_999)
+        val bob = "bob_" + Random.nextInt(100_000, 999_999)
+        val film = File(context.cacheDir, "live-clip.mp4")
+        val a = container(anna)
+        val api = HttpServerApi.create { "http://127.0.0.1:8080" }
+        val b = AppContainer(context, api, "ui-test-live-$bob")
+        try {
+            a.client.register(invite!!, anna)
+            b.client.register(invite, bob)
+            a.connect()
+            b.connect()
+            a.client.addContact(bob)
+            b.client.addContact(anna)
+            eventually { a.client.moments.clipsAvailable.value && a.client.moments.people().isNotEmpty() && b.client.moments.people().isNotEmpty() }
+            writeTestVideo(film, seconds = 2)
+            val id = a.client.moments.share(MomentMedia(MomentKind.CLIP, film.readBytes(), 320, 240, ByteArray(50) { 7 }, 2_000), "Echt", MomentAudience())
+            eventually { b.client.moments.visibleClips().any { it.id == id } }
+            assertContentEquals(a.client.moments.load(anna, id), b.client.moments.load(anna, id))
+            // Die Absage kommt, bevor der Server alles gelesen hat. Sie muss als Absage ankommen, nicht als Abriss.
+            val refused = assertFailsWith<ApiRejected> { api.uploadClip(ByteArray(9 * 1024 * 1024)) }
+            assertEquals(413, refused.status)
+            a.client.moments.delete(id)
+            eventually { b.client.moments.visibleClips().isEmpty() }
+            a.deleteAccount()
+            b.deleteAccount()
+        } finally {
+            film.delete()
+            a.disconnect()
+            b.disconnect()
         }
     }
 

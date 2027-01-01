@@ -80,7 +80,10 @@ class StoreScreenshots {
     fun onlyOnRequest() = assumeTrue(InstrumentationRegistry.getArguments().getString("screenshots") == "ja")
 
     @After
-    fun closeScreen() = screen.close()
+    fun closeScreen() {
+        screen.close()
+        File(VideoPreparer.folder(ApplicationProvider.getApplicationContext()), "bild.mp4").delete()
+    }
 
     private fun save(name: String, node: SemanticsNodeInteraction = compose.onRoot()) {
         // Eine geänderte Einstellung kommt erst einen Moment später an.
@@ -880,6 +883,129 @@ class StoreScreenshots {
         calling = true
         compose.waitUntil(WAIT) { compose.count("Mach ich. Gegen drei?") == 0 }
         shot("p5_anruf")
+    }
+
+    /** Himmel, Berge und Wiese in drei Farben, erfunden und ohne echtes Foto. */
+    private fun landscape(sky: Int, glow: Int, hills: Int, ground: Int, sun: Boolean): Bitmap = Bitmap.createBitmap(720, 1280, Bitmap.Config.ARGB_8888).also { image ->
+        val canvas = android.graphics.Canvas(image)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        paint.shader = android.graphics.LinearGradient(0f, 0f, 0f, 820f, sky, glow, android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawPaint(paint)
+        paint.shader = null
+        if (sun) { paint.color = 0xFFFFE2A0.toInt(); canvas.drawCircle(500f, 560f, 70f, paint) }
+        fun shape(color: Int, vararg points: Float) {
+            paint.color = color
+            val path = android.graphics.Path().apply { moveTo(points[0], points[1]); for (i in 2 until points.size step 2) lineTo(points[i], points[i + 1]); close() }
+            canvas.drawPath(path, paint)
+        }
+        shape(hills, -40f, 900f, 200f, 470f, 380f, 720f, 560f, 520f, 780f, 900f)
+        shape(ground, 0f, 830f, 360f, 780f, 720f, 860f, 720f, 1280f, 0f, 1280f)
+        shape(0x66FFFFFF, 320f, 800f, 400f, 800f, 520f, 1280f, 180f, 1280f)
+    }
+
+    /** Alle Clip-Seiten, mit „-e style NEON“ in dem anderen Stil. */
+    @Test
+    fun clips() {
+        val store = container.store
+        val style = AppStyle.valueOf(InstrumentationRegistry.getArguments().getString("style") ?: "AURORA")
+        container.settings.setStyle(style)
+        api.knowsMoments = true
+        api.knowsClips = true
+        for (name in listOf("lena_m", "sven_k", "tina_w", "opa_heinz")) { api.addUser(name); store.saveContact(Contact(name)) }
+        say("lena_m", "Bis später!", false, 20)
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val film = File(VideoPreparer.folder(context), "bild.mp4")
+        val scenes = listOf(
+            landscape(0xFF16336E.toInt(), 0xFFBFD8F2.toInt(), 0xFF3D5F96.toInt(), 0xFFE9F2FB.toInt(), false),
+            landscape(0xFF5A3470.toInt(), 0xFFF28A6A.toInt(), 0xFF3B2A55.toInt(), 0xFF2A2140.toInt(), true),
+            landscape(0xFF4C9AD6.toInt(), 0xFFCFEAF8.toInt(), 0xFF3F8A5B.toInt(), 0xFF5FA552.toInt(), true),
+        )
+        fun clip(owner: String, id: String, scene: Int, text: String, hours: Int, seen: Boolean, own: Boolean = false) {
+            writeTestVideo(film, 720, 1280, 4, picture = scenes[scene])
+            val mp4 = film.readBytes()
+            val (key, data) = de.kumpelfunk.core.crypto.BlobCipher.encrypt(mp4)
+            val blob = id.padEnd(43, 'x')
+            api.blobs[blob] = data
+            val small = java.io.ByteArrayOutputStream().also { Bitmap.createScaledBitmap(scenes[scene], 270, 480, true).compress(Bitmap.CompressFormat.JPEG, 85, it) }.toByteArray()
+            val at = System.currentTimeMillis() - hours * 3_600_000L
+            store.saveMoment(de.kumpelfunk.core.moments.StoredMoment(
+                owner, id, Content.Moment(
+                    id, de.kumpelfunk.core.content.MomentAction.SHARE, de.kumpelfunk.core.content.MomentKind.CLIP, blob, key,
+                    java.security.MessageDigest.getInstance("SHA-256").digest(data), 5_200_000.takeIf { owner == "sven_k" } ?: mp4.size, 720, 1280, 4_000, small, text,
+                ),
+                at, at + de.kumpelfunk.core.moments.Moments.CLIP_LIFETIME, seen, if (own) de.kumpelfunk.core.moments.MomentState.SHARED else de.kumpelfunk.core.moments.MomentState.RECEIVED,
+                if (own) listOf("lena_m", "sven_k") else emptyList(),
+            ))
+        }
+        clip("lena_m", "a1", 0, "Erste Abfahrt des Jahres! 🎿", 1, false)
+        clip("sven_k", "a2", 1, "Abends am See", 5, false)
+        clip("tina_w", "a3", 2, "Sonntagsrunde", 30, true)
+        clip("steiger_tom", "b1", 2, "Runde um den See 🚴", 0, true, own = true)
+        clip("steiger_tom", "b2", 1, "Zelten", 72, true, own = true)
+        val net = kotlinx.coroutines.flow.MutableStateFlow(de.kumpelfunk.app.data.Net.FREE)
+        val gallery = object : androidx.activity.result.ActivityResultRegistry(), androidx.activity.result.ActivityResultRegistryOwner {
+            override val activityResultRegistry get() = this
+            override fun <I, O> onLaunch(requestCode: Int, contract: androidx.activity.result.contract.ActivityResultContract<I, O>, input: I, options: androidx.core.app.ActivityOptionsCompat?) {
+                val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", film)
+                android.os.Handler(android.os.Looper.getMainLooper()).post { dispatchResult(requestCode, uri) }
+            }
+        }
+        screen.show {
+            CompositionLocalProvider(LocalNet provides { net }, androidx.activity.compose.LocalActivityResultRegistryOwner provides gallery) {
+                KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } }
+            }
+        }
+        fun tap(tag: String) {
+            compose.waitUntil(WAIT) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag(tag).press()
+        }
+        fun shot(name: String, dialog: Int? = null) = save(
+            "neu123_${style}_$name", if (dialog == null) compose.onRoot() else compose.onAllNodes(isDialog())[dialog],
+        )
+        tap("clip/a1")
+        compose.waitUntil(WAIT) { store.moment("lena_m", "a1")!!.seen }
+        // Die Uhr im Test läuft nicht von selbst, sonst stünde der Balken bei null.
+        repeat(8) { Thread.sleep(200); compose.mainClock.advanceTimeBy(250) }
+        shot("2_ansehen", 0)
+        compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Smiley"))[0].press()
+        compose.waitUntil(WAIT) { compose.onAllNodesWithTag("clipSmiley").fetchSemanticsNodes().isNotEmpty() }
+        Thread.sleep(600)
+        shot("3_antworten", 1)
+        compose.runOnUiThread { container.settings.setStyle(style) }
+        store.saveMoment(store.moment("lena_m", "a1")!!.copy(seen = false))
+        InstrumentationRegistry.getInstrumentation().sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK)
+        compose.waitUntil(WAIT) { compose.onAllNodesWithTag("clipSmiley").fetchSemanticsNodes().isEmpty() }
+        compose.onNodeWithContentDescription("Zurück").press()
+        compose.waitUntil(WAIT) { compose.onAllNodesWithTag("clipsRow").fetchSemanticsNodes().isNotEmpty() }
+        compose.scrollTo(compose.onNodeWithTag("shareClip"))
+        shot("1_start")
+        tap("ownClips")
+        compose.await("noch 4 Tage")
+        shot("5_meine")
+        compose.back()
+        net.value = de.kumpelfunk.app.data.Net.COSTS
+        compose.waitUntil(WAIT) { compose.onAllNodesWithTag("clip/a2").fetchSemanticsNodes().isNotEmpty() }
+        container.client.moments.trimClips(0)
+        store.moment("sven_k", "a2")!!.let { store.saveMoment(it.copy(seen = true)) }
+        container.client.moments.trimClips(0)
+        tap("clip/a2")
+        compose.waitUntil(WAIT) { compose.onAllNodesWithTag("clipTap").fetchSemanticsNodes().isNotEmpty() }
+        shot("6_mobil", 0)
+        compose.onNodeWithContentDescription("Zurück").press()
+        tap("shareClip")
+        writeTestVideo(film, 720, 1280, 24, picture = scenes[2])
+        compose.await("Video auswählen")
+        compose.onNodeWithText("Video auswählen").press()
+        compose.waitUntil(WAIT) { compose.onAllNodesWithTag("clipText").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithTag("clipText").performTextInput("Runde um den See")
+        compose.waitUntil(WAIT) { compose.onAllNodesWithTag("clipSubmit").fetchSemanticsNodes().isNotEmpty() }
+        compose.runOnUiThread { androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(androidx.test.runner.lifecycle.Stage.RESUMED).forEach { it.currentFocus?.clearFocus() } }
+        // Die Bildchen im Streifen kommen nacheinander.
+        repeat(20) { Thread.sleep(300); compose.mainClock.advanceTimeBy(100) }
+        shot("4_teilen")
+        compose.scrollTo(compose.onNodeWithTag("clipSubmit"))
+        shot("4_teilen_unten")
+        film.delete()
     }
 
     private fun everyStyle(block: (String) -> Unit) {

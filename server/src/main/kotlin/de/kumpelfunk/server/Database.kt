@@ -18,7 +18,7 @@ class Database(file: Path) : AutoCloseable {
             for (sql in SCHEMA) statement.execute(sql)
             // Ältere Datenbanken bekommen neue Spalten nach. Mit Vorgabe, damit auch ein zurückgespielter alter
             // Server weiter einfügen kann.
-            for ((table, column) in listOf("envelopes" to "quiet", "envelopes" to "moment", "blobs" to "moment")) {
+            for ((table, column) in listOf("envelopes" to "quiet", "envelopes" to "moment", "blobs" to "moment", "envelopes" to "clip", "blobs" to "clip")) {
                 val columns = statement.executeQuery("PRAGMA table_info($table)").use { rows ->
                     buildList { while (rows.next()) add(rows.getString("name")) }
                 }
@@ -89,7 +89,7 @@ class Database(file: Path) : AutoCloseable {
                 from_account TEXT NOT NULL, from_user TEXT NOT NULL,
                 to_account TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
                 type INTEGER NOT NULL, body BLOB NOT NULL, created_at INTEGER NOT NULL,
-                quiet INTEGER NOT NULL DEFAULT 0, moment INTEGER NOT NULL DEFAULT 0,
+                quiet INTEGER NOT NULL DEFAULT 0, moment INTEGER NOT NULL DEFAULT 0, clip INTEGER NOT NULL DEFAULT 0,
                 UNIQUE (from_account, id))""",
             """CREATE TABLE IF NOT EXISTS blocks (
                 account_id TEXT NOT NULL REFERENCES accounts(account_id) ON DELETE CASCADE,
@@ -97,7 +97,7 @@ class Database(file: Path) : AutoCloseable {
             """CREATE TABLE IF NOT EXISTS push_tokens (
                 account_id TEXT PRIMARY KEY REFERENCES accounts(account_id) ON DELETE CASCADE, token TEXT NOT NULL)""",
             "CREATE TABLE IF NOT EXISTS retired_names (hash TEXT PRIMARY KEY)",
-            "CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, size INTEGER NOT NULL, moment INTEGER NOT NULL DEFAULT 0)",
+            "CREATE TABLE IF NOT EXISTS blobs (id TEXT PRIMARY KEY, account_id TEXT NOT NULL, size INTEGER NOT NULL, moment INTEGER NOT NULL DEFAULT 0, clip INTEGER NOT NULL DEFAULT 0)",
             "CREATE INDEX IF NOT EXISTS blobs_account ON blobs (account_id)",
             "CREATE INDEX IF NOT EXISTS envelopes_to ON envelopes (to_account, seq)",
             """CREATE TABLE IF NOT EXISTS receipts (

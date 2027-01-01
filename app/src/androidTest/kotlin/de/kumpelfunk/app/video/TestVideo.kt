@@ -32,7 +32,7 @@ private fun MediaCodec.collect(feed: () -> Unit): Encoded {
     }
 }
 
-private fun pictures(width: Int, height: Int, seconds: Int): Encoded {
+private fun pictures(width: Int, height: Int, seconds: Int, picture: android.graphics.Bitmap?): Encoded {
     val codec = MediaCodec.createEncoderByType("video/avc")
     codec.configure(MediaFormat.createVideoFormat("video/avc", width, height).apply {
         setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -46,7 +46,7 @@ private fun pictures(width: Int, height: Int, seconds: Int): Encoded {
     val total = seconds * FRAMES
     val result = codec.collect {
         if (frame < total) {
-            surface.lockHardwareCanvas().let { it.drawColor(Color.rgb(200, frame * 255 / total, 40)); surface.unlockCanvasAndPost(it) }
+            surface.lockHardwareCanvas().let { if (picture == null) it.drawColor(Color.rgb(200, frame * 255 / total, 40)) else it.drawBitmap(picture, null, android.graphics.Rect(0, 0, width, height), null); surface.unlockCanvasAndPost(it) }
             Thread.sleep(5)
             if (++frame == total) { Thread.sleep(200); codec.signalEndOfInputStream() }
         }
@@ -86,9 +86,9 @@ private const val FRAMES = 30
 private const val RATE = 44_100
 const val SECRET_DEVICE = "GEHEIMES-HANDY"
 
-/** Echtes Video mit Ton, Ort, Aufnahmezeit und Handymodell, wie es eine Kamera schreibt. */
-fun writeTestVideo(file: File, width: Int = 320, height: Int = 240, seconds: Int = 3, turned: Int = 0) {
-    val tracks = listOf(pictures(width, height, seconds), sound(seconds))
+/** Echtes Video mit Ton, Ort, Aufnahmezeit und Handymodell, wie es eine Kamera schreibt. Zeigt [picture], sonst wechselnde Farben. */
+fun writeTestVideo(file: File, width: Int = 320, height: Int = 240, seconds: Int = 3, turned: Int = 0, picture: android.graphics.Bitmap? = null) {
+    val tracks = listOf(pictures(width, height, seconds, picture), sound(seconds))
     val muxer = MediaMuxer(file.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     muxer.setLocation(51.5f, 7.25f)
     muxer.setOrientationHint(turned)

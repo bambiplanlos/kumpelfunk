@@ -83,5 +83,17 @@ class RoutesTest {
     }
 
     @Test
+    fun clipsFuehrenZurueckWoManHerkam() {
+        for (route in listOf("clips/bob/x", "clip/new", "myclips")) {
+            assertEquals("start", back(route, "start"))
+            assertEquals("chats", back(route, "chats"))
+            assertEquals("chats", back(route, "chats", glows = false))
+        }
+        assertEquals("myclips", back("myclips/x", "start"))
+        // Was gerade lief, soll nach dem Verlassen nirgends gemerkt sein.
+        assertEquals(listOf(true, true, false, false), listOf("clips/", "myclips/x", "myclips", "clip/new").map(::isDraft))
+    }
+
+    @Test
     fun interessenWerdenAmKommaGetrennt() = assertEquals(listOf("Fußball", "Kino", "Angeln"), interestWords(" Fußball,Kino,\nAngeln, "))
 }

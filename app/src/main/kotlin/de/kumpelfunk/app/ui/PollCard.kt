@@ -40,6 +40,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +61,8 @@ fun PollCard(container: AppContainer, view: PollView, active: Boolean, ground: C
     val ink = LocalContentColor.current
     val accent = bubbleAccent()
     val me = ownUsername(container)
+    val names = nameLookup()
+    val you = stringResource(R.string.you)
     val task = viewModel<TaskViewModel>(key = "poll/${message.chat}/${message.id}")
     val state by task.state.collectAsStateWithLifecycle()
     var asking by rememberSaveable { mutableStateOf(false) }
@@ -85,7 +89,9 @@ fun PollCard(container: AppContainer, view: PollView, active: Boolean, ground: C
                         Alignment.Center,
                     ) { if (on) Icon(Icons.Default.Check, null, Modifier.size(16.dp), tint = ground) }
                     Text(option, Modifier.weight(1f).halo())
-                    Faces(view.votes[index] + listOfNotNull(me.takeIf { on && it.isNotEmpty() }), 22.dp)
+                    val people = view.votes[index] + listOfNotNull(me.takeIf { on && it.isNotEmpty() })
+                    // Vorgelesen heißt man selbst „Du“, das Gesicht bleibt das eigene.
+                    if (people.isNotEmpty()) Box(Modifier.clearAndSetSemantics { contentDescription = people.joinToString { if (it == me) you else names(it) } }) { Faces(people, 22.dp) }
                     Text("${view.count(index)}", Modifier.halo(), fontWeight = FontWeight.Bold)
                 }
                 Box(Modifier.padding(start = 31.dp).fillMaxWidth().haloBacking(0.dp).height(6.dp).clip(CircleShape).background(ink.copy(alpha = .25f))) {
@@ -110,8 +116,6 @@ fun PollCard(container: AppContainer, view: PollView, active: Boolean, ground: C
         task.start { container.client.closePoll(message.chat, message.id); "" }
     }
     if (asking) {
-        val names = nameLookup()
-        val you = stringResource(R.string.you)
         AlertDialog(
             { asking = false }, { TextButton({ asking = false }) { Text(stringResource(R.string.ok)) } }, title = { Text(stringResource(R.string.poll_who)) },
             text = {

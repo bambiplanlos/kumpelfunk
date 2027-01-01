@@ -11,7 +11,7 @@ class UnfinishedMomentTest {
     private val store = InMemoryKumpelfunkStore()
     private val images = InMemoryImageFiles()
     private val writing = mutableSetOf<String>()
-    private val moments = Moments(store, images, Clock.systemUTC(), writing, { error("") }, { error("") }, { true }, { _, _, _ -> }, {})
+    private val moments = Moments(store, images, Clock.systemUTC(), writing, { _, _ -> error("") }, { _, _ -> error("") }, { true }, { _, _, _ -> }, {})
 
     /** Die App ist abgestürzt, als die Datei schon da war, der Eintrag aber noch nicht. */
     @Test

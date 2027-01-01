@@ -102,7 +102,7 @@ class Delivery(
                 reportedKeys = keys
             }
             if (envelopes.size < BATCH && !drainedReported) {
-                val drained = ServerFrame.Drained(push.isRegistered(session.accountId), slips = true, moments = true)
+                val drained = ServerFrame.Drained(push.isRegistered(session.accountId), slips = true, moments = true, clips = true)
                 connection.socket.send(Frame.Text(drained.encode()))
                 drainedReported = true
             }
@@ -186,17 +186,19 @@ class Delivery(
                 session.accountId, frame.id, session.accountId, frame.id,
             ) { 1 }
             if (known.isEmpty()) {
-                val waiting = query("SELECT count(*) FROM envelopes WHERE to_account = ?", account) { it.getInt(1) }.single()
-                val own = query("SELECT count(*) FROM envelopes WHERE to_account = ? AND from_account = ?", account, session.accountId) {
+                val waiting = query("SELECT count(*) FROM envelopes WHERE to_account = ? AND clip = ?", account, frame.clip) { it.getInt(1) }.single()
+                val own = query("SELECT count(*) FROM envelopes WHERE to_account = ? AND from_account = ? AND clip = ?", account, session.accountId, frame.clip) {
                     it.getInt(1)
                 }.single()
-                if (waiting >= limits.waitingPerRecipient || own >= limits.waitingPerSender) return@tx ErrorCodes.BUSY
+                val full = if (frame.clip) waiting >= limits.waitingClipsPerRecipient || own >= limits.waitingClipsPerSender
+                else waiting >= limits.waitingPerRecipient || own >= limits.waitingPerSender
+                if (full) return@tx ErrorCodes.BUSY
                 stored = true
                 update(
-                    "INSERT INTO envelopes (id, from_account, from_user, to_account, type, body, created_at, quiet, moment) " +
-                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "INSERT INTO envelopes (id, from_account, from_user, to_account, type, body, created_at, quiet, moment, clip) " +
+                        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     frame.id, session.accountId, session.username, account, frame.type, frame.body, clock.millis(),
-                    frame.quiet, frame.moment,
+                    frame.quiet, frame.moment || frame.clip, frame.clip,
                 )
             }
             null
@@ -226,8 +228,8 @@ class Delivery(
     private fun envelopes(accountId: String, after: Long): List<Pair<Long, ServerFrame>> = db.tx {
         query(
             "SELECT seq, id, from_user, from_account, type, body, created_at FROM envelopes " +
-                "WHERE to_account = ? AND seq > ? AND (moment = 0 OR created_at > ?) ORDER BY seq LIMIT $BATCH",
-            accountId, after, clock.millis() - MOMENT_RETENTION.toMillis(),
+                "WHERE to_account = ? AND seq > ? AND (moment = 0 OR created_at > CASE clip WHEN 1 THEN ? ELSE ? END) ORDER BY seq LIMIT $BATCH",
+            accountId, after, clock.millis() - CLIP_RETENTION.toMillis(), clock.millis() - MOMENT_RETENTION.toMillis(),
         ) {
             it.getLong(1) to
                 ServerFrame.Deliver(

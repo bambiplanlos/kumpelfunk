@@ -510,10 +510,15 @@ class SqlKumpelfunkStore(
     fun observeStatusSharing(): Flow<Boolean> = changes.map { statusSharing() }.distinctUntilChanged().flowOn(Dispatchers.IO)
 
     /** Nur was gerade zu sehen sein darf, ohne Ausgeblendete. */
-    fun observeMoments(): Flow<MomentsNow> = changes.map {
+    fun observeMoments(): Flow<MomentsNow> = observe { visibleMoments(now()) }
+
+    /** Ebenso für Clips. */
+    fun observeClips(): Flow<MomentsNow> = observe { visibleClips(now()) }
+
+    private fun observe(read: () -> List<StoredMoment>): Flow<MomentsNow> = changes.map {
         val me = username()
         val muted = mutedMoments()
-        val (own, others) = visibleMoments(now()).partition { it.owner == me }
+        val (own, others) = read().partition { it.owner == me }
         MomentsNow(own, others.filter { it.owner !in muted })
     }.distinctUntilChangedBy { it.key }.flowOn(Dispatchers.IO)
 

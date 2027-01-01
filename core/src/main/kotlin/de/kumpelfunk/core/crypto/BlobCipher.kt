@@ -13,6 +13,9 @@ object BlobCipher {
     private val random = SecureRandom()
 
     /** Liefert Schlüssel und verschlüsselte Daten. */
+    /** So viel größer ist eine verschlüsselte Datei. */
+    const val OVERHEAD = 12 + 16
+
     fun encrypt(plain: ByteArray): Pair<ByteArray, ByteArray> {
         val key = ByteArray(32).also(random::nextBytes)
         return key to encrypt(key, plain)

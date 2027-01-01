@@ -55,6 +55,9 @@ internal class FaultyApi(private val real: ServerApi) : ServerApi by real {
 
     var downloadDelay = 0L
 
+    /** Hängt genau diesen Download auf. */
+    var beforeDownload: suspend (String) -> Unit = {}
+
     /** Das Netz ist weg, ohne dass es jemand merkt: Nichts kommt mehr an. */
     var deaf = false
     var onSignedKeys: () -> Unit = {}
@@ -64,6 +67,10 @@ internal class FaultyApi(private val real: ServerApi) : ServerApi by real {
     override suspend fun uploadBlob(data: ByteArray): String { uploads++; duringUpload(); return real.uploadBlob(data) }
 
     override suspend fun uploadMoment(data: ByteArray): String { uploads++; duringUpload(); return real.uploadMoment(data) }
+
+    val clipSizes = CopyOnWriteArrayList<Int>()
+    var beforeClip: suspend () -> Unit = {}
+    override suspend fun uploadClip(data: ByteArray): String { uploads++; clipSizes += data.size; beforeClip(); return real.uploadClip(data) }
 
     var onDeleteBlob: () -> Unit = {}
     override suspend fun deleteBlob(id: String) { onDeleteBlob(); real.deleteBlob(id) }
@@ -92,11 +99,12 @@ internal class FaultyApi(private val real: ServerApi) : ServerApi by real {
 
     val downloads = CopyOnWriteArrayList<String>()
 
-    override suspend fun downloadBlob(id: String): ByteArray {
+    override suspend fun downloadBlob(id: String, max: Long): ByteArray {
         if (offline) throw IOException("offline")
         downloads += id
+        beforeDownload(id)
         delay(downloadDelay)
-        return real.downloadBlob(id)
+        return real.downloadBlob(id, max)
     }
 
     override suspend fun connect(onOpen: suspend () -> Unit, onFrame: suspend (ServerFrame) -> Unit) =

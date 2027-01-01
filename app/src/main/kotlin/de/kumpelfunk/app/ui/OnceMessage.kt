@@ -153,8 +153,11 @@ fun OnceTile(container: AppContainer, message: StoredMessage, content: Content.O
  * ist er da schon gelöscht.
  */
 class OnceViewer : ViewModel() {
-    /** [photo] fehlt bei einem Video und wenn sich das Bild nicht lesen ließ. */
-    class Shown(val message: StoredMessage, val content: Content.Once, val photo: Bitmap?, val film: ByteArray?)
+    /**
+     * [photo] fehlt bei einem Video und wenn sich das Bild nicht lesen ließ. [broken]: Die Datei hier ließ sich nicht einmal
+     * entschlüsseln. Dann ist nichts zu sehen, und sie gilt weiter als ungeöffnet.
+     */
+    class Shown(val message: StoredMessage, val content: Content.Once, val photo: Bitmap?, val film: ByteArray?, val broken: Boolean = false)
 
     /** Ob gerade jemand zusehen kann. Wird es beim Öffnen falsch, bleibt alles ungeöffnet. */
     @Volatile var visible = true
@@ -178,16 +181,24 @@ class OnceViewer : ViewModel() {
         if (app == null) app = container.application.also { it.registerActivityLifecycleCallbacks(leaving) }
         job = viewModelScope.launch {
             val opened = withContext(Dispatchers.IO) {
+                // Gefragt wird erst nach dem Entschlüsseln. Kam es so weit, ist die Datei heil.
+                var intact = false
                 val plain = try {
-                    container.client.openOnce(message) { visible && isActive }
+                    container.client.openOnce(message) { intact = true; visible && isActive }
                 } catch (_: AttachmentUnavailableException) {
                     null
-                } ?: return@withContext null
+                } ?: return@withContext if (!intact && unopened(container, message)) Shown(message, content, null, null, broken = true) else null
                 if (content.isFilm) Shown(message, content, null, plain) else Shown(message, content, decodeForDisplay(plain, 2048), null)
             }
             if (visible) shown.value = opened
         }
     }
+
+    /** Ob die Datei noch daliegt und darauf wartet, geöffnet zu werden. Abgelaufen oder schon angesehen ist nicht beschädigt. */
+    private fun unopened(container: AppContainer, message: StoredMessage) = container.client.hasAttachment(message) &&
+        container.store.messages(message.chat).any {
+            !it.outgoing && it.id == message.id && (it.content as? Content.Once)?.gone == false && (it.expiresAt ?: Long.MAX_VALUE) > System.currentTimeMillis()
+        }
 
     fun close() {
         job?.cancel()
@@ -242,13 +253,15 @@ fun OnceView(shown: OnceViewer.Shown, onClose: () -> Unit) {
             Film(shown.film, shown.content)
             foot(Modifier)
         } else {
-            if (shown.photo != null) ZoomableImage(shown.photo) else Text(stringResource(R.string.image_broken), Modifier.padding(24.dp), color = Color.White)
+            if (shown.photo != null) ZoomableImage(shown.photo)
+            else Text(stringResource(if (shown.broken) R.string.once_broken else R.string.image_broken), Modifier.padding(24.dp), color = Color.White)
             val shade = Color.Black.copy(alpha = .7f)
             head(
                 Modifier.align(Alignment.TopCenter).background(Brush.verticalGradient(listOf(shade, Color.Transparent)))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)),
             )
-            foot(
+            // Beschädigtes wird beim Schließen nicht gelöscht.
+            if (!shown.broken) foot(
                 Modifier.align(Alignment.BottomCenter).background(Brush.verticalGradient(listOf(Color.Transparent, shade)))
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal)),
             )

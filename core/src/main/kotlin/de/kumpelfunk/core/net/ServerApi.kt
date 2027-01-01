@@ -11,6 +11,12 @@ import de.kumpelfunk.core.wire.ServerFrame
 import de.kumpelfunk.core.wire.SignedKeysUpload
 
 /** Der Server hat geantwortet, aber abgelehnt. */
+/** Mehr Daten als erlaubt. Der Rest wird nicht geladen. */
+class AnswerTooLargeException : java.io.IOException("answer too large")
+
+/** So groß darf eine Datei auf dem Server höchstens sein. */
+const val MAX_BLOB = 30L * 1024 * 1024
+
 class ApiRejected(val status: Int, val code: String, val until: Long? = null) : Exception("server rejected request: $status")
 
 /** Alle Aufrufe werfen [ApiRejected] oder bei Netzproblemen [java.io.IOException]. */
@@ -30,7 +36,11 @@ interface ServerApi {
 
     /** Datei eines Moments. Der Server löscht sie nach 24 Stunden, vorher darf es nur das eigene Konto. */
     suspend fun uploadMoment(data: ByteArray): String
-    suspend fun downloadBlob(id: String): ByteArray
+
+    /** Ebenso für einen Clip, aber 7 Tage. */
+    suspend fun uploadClip(data: ByteArray): String
+    /** [AnswerTooLargeException], wenn es mehr als [max] Bytes sind. */
+    suspend fun downloadBlob(id: String, max: Long = MAX_BLOB): ByteArray
     suspend fun deleteBlob(id: String)
 
     /** Ein Blockierter erfährt davon nichts. */
