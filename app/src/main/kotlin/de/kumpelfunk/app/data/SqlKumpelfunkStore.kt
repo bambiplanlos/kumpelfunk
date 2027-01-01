@@ -38,9 +38,14 @@ data class ChatPreview(
     val username: String, val verified: Boolean, val last: StoredMessage?, val unread: Int, val title: String = username,
     /** Siehe [mayShowStatus]. Bei Gruppen nie. */
     val showsStatus: Boolean = false,
+    /** Siehe [RecentChat]. Im geöffneten versteckten Bereich nie. */
+    val concealed: Boolean = false,
 ) {
     val isGroup get() = Group.idOf(username) != null
 }
+
+/** Ein Treffer der Suche. Mit [concealed] zeigt er nur, in welcher Gruppe er steht. */
+data class Hit(val message: StoredMessage, val concealed: Boolean)
 
 /** Alle Daten der App in einer mit SQLCipher verschlüsselten Datei. */
 class SqlKumpelfunkStore(
@@ -446,7 +451,11 @@ class SqlKumpelfunkStore(
             "SELECT substr(content, 1, $EXCHANGE_START), time FROM messages WHERE chat = ? AND target IS NULL AND ($IS_CONTACT) AND $NOT_OVER", chat, now().toString(),
         ) { row -> exchangeOf(row.getBlob(0).decodeToString())?.let { it to row.getLong(1) } }.filterNotNull()
         val vanishing = contact(chat)?.timer != null ||
-            query("SELECT 1 FROM messages WHERE chat = ? AND expires_at IS NOT NULL LIMIT 1", chat) { true }.isNotEmpty()
+            query(
+                // Die Frist für Ungeöffnetes ist kein Selbstlöschen.
+                "SELECT 1 FROM messages WHERE chat = ? AND expires_at IS NOT NULL AND (substr(content, 1, 11) IS NOT CAST('{\"t\":\"once\"' AS BLOB) OR instr(content, CAST('\"expiresAfter\":' AS BLOB)) > 0) LIMIT 1",
+                chat,
+            ) { true }.isNotEmpty()
         contactStats(entries, now(), ZoneId.systemDefault(), vanishing)
     }.flowOn(Dispatchers.IO)
 
@@ -520,12 +529,18 @@ class SqlKumpelfunkStore(
     fun observeMembers(id: String?): Flow<List<Contact>> =
         changes.map { id?.let(::group)?.members.orEmpty().mapNotNull(::contact) }.flowOn(Dispatchers.IO)
 
-    /** Textnachrichten mit [text], neueste zuerst, ohne Abgelaufenes und versteckte Chats. Sucht nur auf dem Handy und nimmt jedes Zeichen wörtlich. */
+    /** Textnachrichten und Umfragen mit [text], neueste zuerst, ohne Abgelaufenes und versteckte Chats. Sucht nur auf dem Handy und nimmt jedes Zeichen wörtlich. */
     fun search(text: String): List<StoredMessage> =
         if (text.isBlank()) emptyList()
         else (hidden() + requestNames()).let { hidden -> query("SELECT $MESSAGE FROM messages WHERE content IS NOT NULL AND substr(chat, 1, 1) NOT IN ('?', '!') AND $NOT_OVER ORDER BY seq DESC", now().toString(), read = ::readMessage)
-            .filter { it.chat !in hidden && (it.content as? Content.Text)?.text?.contains(text.trim(), ignoreCase = true) == true }
+            .filter { it.chat !in hidden && (it.content as? Content.Text)?.let(::readable)?.contains(text.trim(), ignoreCase = true) == true }
             .take(SEARCH_LIMIT) }
+
+    /** Bei einer Umfrage nicht das, was nur ältere Versionen lesen. */
+    private fun readable(content: Content.Text) = content.poll?.let { (listOf(it.question) + it.options).joinToString("\n") } ?: content.text
+
+    /** Wer in sichtbaren Gruppen nicht auffallen darf. */
+    private fun shy(): Set<String> = query("SELECT username FROM contacts WHERE hidden = 1 OR blocked = 1") { it.getString(0) }.toSet()
 
     private fun requestNames(): Set<String> = query("SELECT username FROM contacts WHERE request = 1") { it.getString(0) }.toSet()
 
@@ -533,8 +548,11 @@ class SqlKumpelfunkStore(
      * Sucht neu, wenn sich Nachrichten, versteckte Chats oder Anfragen geändert haben, damit Gelöschtes, Abgelaufenes
      * und Verstecktes nicht in den Treffern stehen bleibt. Siehe [searchRuns].
      */
-    fun observeSearch(text: String): Flow<List<StoredMessage>> =
-        searchRuns(changes, { Triple(messageChanges.get(), hidden(), requestNames()) }) { search(text) }.flowOn(Dispatchers.IO)
+    fun observeHits(text: String): Flow<List<Hit>> =
+        searchRuns(changes, { Triple(messageChanges.get(), hidden() to shy(), requestNames()) }) {
+            val shy = shy()
+            search(text).map { Hit(it, Group.idOf(it.chat) != null && it.concerns { name -> name in shy }) }
+        }.flowOn(Dispatchers.IO)
 
     /** Von einer offenen Anfrage ist nichts zu sehen. */
     fun observeMessages(chat: String): Flow<List<StoredMessage>> =
@@ -573,7 +591,11 @@ class SqlKumpelfunkStore(
         }.toMap()
         val people = query("SELECT $CONTACT FROM contacts WHERE listed = 1 AND request = 0 ORDER BY username", read = ::readContact).filter { it.hidden == hidden }
             .map { ChatPreview(it.username, it.verified, last[it.username], unread[it.username] ?: 0, it.title, mayShowStatus(it)) }
-        val groups = groups().filter { it.hidden == hidden }.map { ChatPreview(it.chat, false, last[it.chat], unread[it.chat] ?: 0, it.name) }
+        val shy = if (hidden) emptySet() else shy()
+        val groups = groups().filter { it.hidden == hidden }.map { group ->
+            val newest = last[group.chat]
+            ChatPreview(group.chat, false, newest, unread[group.chat] ?: 0, group.name, concealed = newest?.concerns { it in shy } == true)
+        }
         return (people + groups)
             .sortedByDescending { it.last?.timestamp ?: Long.MIN_VALUE }
     }

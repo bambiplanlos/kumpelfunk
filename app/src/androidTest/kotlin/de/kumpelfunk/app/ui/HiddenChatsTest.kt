@@ -227,6 +227,24 @@ class HiddenChatsTest {
         compose.await("carla")
         assertEquals(0, compose.count("bob") + compose.count("Wandern"))
     }
+
+    /** Die Gruppe ist sichtbar, der Kumpel darin nicht. */
+    @Test
+    fun versteckterFaelltUeberGruppeNichtAuf() {
+        start()
+        store.saveHiddenCode("apfel77")
+        store.saveMessage(message("3", "Komme zum Hafenfest", MessageState.RECEIVED, chat = group.chat, time = 2_000).copy(sender = "bob"))
+        compose.await("bob: Komme zum Hafenfest")
+        container.hide("bob", null)
+        compose.await("Neue Nachricht")
+        gone("bob")
+        assertEquals(0, compose.count("bob: Komme zum Hafenfest"))
+        search("Hafenfest")
+        compose.await("Nachricht")
+        compose.await("Wandern")
+        // Im Suchfeld selbst steht das Wort natürlich.
+        assertTrue(compose.texts().none { "bob" in it || "Komme" in it }, "${compose.texts()}")
+    }
 }
 
 private const val STATUS_NOTE =

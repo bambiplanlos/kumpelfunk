@@ -34,6 +34,14 @@ data class Meeting(
 @Serializable
 data class Answer(val going: Boolean? = null, val revision: Int = 1)
 
+/** Eine Umfrage. Beenden kann sie nur, wer sie gestellt hat. Auch wer sie erst danach bekommt, sieht an [closed], dass sie vorbei ist. */
+@Serializable
+data class Poll(val question: String, val options: List<String>, val many: Boolean = false, val closed: Boolean = false)
+
+/** Die Nummern der gewählten Antworten, ab 0. Leer nimmt die Stimme zurück. */
+@Serializable
+data class Vote(val choices: List<Int> = emptyList())
+
 /** Der Teil einer Nachricht, den nur Absender und Empfänger lesen können. */
 @Serializable
 sealed interface Content {
@@ -54,6 +62,8 @@ sealed interface Content {
         val toMoment: Boolean = false,
         /** Ältere Versionen zeigen nur [text], deshalb steht darin alles Wichtige noch einmal. */
         val meeting: Meeting? = null,
+        /** Ebenso. */
+        val poll: Poll? = null,
     ) : Content
 
     /**
@@ -75,7 +85,14 @@ sealed interface Content {
         val answer: Answer? = null,
         /** Die Interessen des Absenders. Leer heißt, er hat sie entfernt. */
         val interests: List<String>? = null,
+        /** Stimme zur Umfrage [target]. */
+        val vote: Vote? = null,
+        /** Der Absender beendet seine Umfrage [target]. */
+        val pollEnd: Boolean = false,
     ) : Content {
+        /** Ob sie ein Smiley setzt oder zurücknimmt. Mit Antworten und Stimmen reist es nur für ältere Versionen mit. */
+        val isSmiley: Boolean get() = answer == null && vote == null && !pollEnd
+
         override val expiresAfter: Int? get() = null
     }
 
@@ -187,6 +204,41 @@ sealed interface Content {
     }
 
     /**
+     * Foto oder Video, das sich nur einmal öffnen lässt. Ein eigener Inhaltstyp, denn ältere Versionen behielten es sonst.
+     * Ohne [durationMillis] ist es ein Foto. Die Datei bleibt verschlossen auf dem Handy liegen, bis jemand sie öffnet.
+     */
+    @Serializable
+    @SerialName("once")
+    class Once(
+        override val blobId: String,
+        override val key: Bytes,
+        override val sha256: Bytes,
+        override val size: Int,
+        val width: Int,
+        val height: Int,
+        val durationMillis: Int = 0,
+        /** Hier nicht mehr zu öffnen: schon angesehen oder, beim Absender, verschickt. Setzt nur das eigene Handy, ebenso [until]. */
+        val gone: Boolean = false,
+        /** Bis wann es sich öffnen lässt. Steht hier, damit die Frist auch gilt, solange die Nachricht noch auf etwas wartet. */
+        val until: Long? = null,
+        override val expiresAfter: Int? = null,
+        override val replyTo: String? = null,
+    ) : Attachment {
+        override fun withBlob(blobId: String, key: Bytes, sha256: Bytes) =
+            Once(blobId, key, sha256, size, width, height, durationMillis, gone, until, expiresAfter, replyTo)
+
+        fun arrived(until: Long) = Once(blobId, key, sha256, size, width, height, durationMillis, false, until, expiresAfter, replyTo)
+
+        /** Die Kennung bleibt, damit „für alle löschen“ auch den Server erreicht. */
+        fun cleared() = Once(blobId, ByteArray(0), ByteArray(0), 0, width, height, durationMillis, true, null, expiresAfter, replyTo)
+
+        fun opened() = Once("", ByteArray(0), ByteArray(0), 0, width, height, durationMillis, true, null, expiresAfter, replyTo)
+    }
+
+    /** Ob es ein Video ist. Die sind groß und laden deshalb anders. */
+    val isFilm: Boolean get() = this is Video || this is Once && durationMillis > 0
+
+    /**
      * Nachricht an eine Gruppe. Jedes Mitglied bekommt einen eigenen Umschlag, [id] ist in allen gleich,
      * damit sich Antworten und Reaktionen darauf beziehen können. Der Server sieht nichts davon.
      * [name] ist der Name des Absenders, denn nicht jedes Mitglied ist ein Kontakt.
@@ -257,7 +309,7 @@ sealed interface Content {
 
     companion object {
         /** Womit gespeicherte Inhalte beginnen, die für [de.kumpelfunk.core.store.StoredMessage.isContact] zählen. */
-        val CONTACT_STARTS = listOf("text", "image", "voice", "video", "callNotice").map { "{\"t\":\"$it\"" }
+        val CONTACT_STARTS = listOf("text", "image", "voice", "video", "once", "callNotice").map { "{\"t\":\"$it\"" }
 
         val REACTIONS = listOf("👍", "❤️", "😂", "😮", "😢", "🙏")
 

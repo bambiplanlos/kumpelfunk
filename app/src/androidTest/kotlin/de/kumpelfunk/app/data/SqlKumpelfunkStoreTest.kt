@@ -75,7 +75,7 @@ class SqlKumpelfunkStoreTest {
         store.saveMessage(text("1", "Hafen"))
         runBlocking {
             val found = Channel<List<String>>(Channel.UNLIMITED)
-            val run = launch { store.observeSearch("Hafen").collect { hits -> found.send(hits.map { it.id }) } }
+            val run = launch { store.observeHits("Hafen").collect { hits -> found.send(hits.map { it.message.id }) } }
             suspend fun next() = withTimeout(5_000) { found.receive() }
             assertEquals(listOf("1"), next())
             store.savePicture("bob", byteArrayOf(1))
@@ -811,5 +811,46 @@ class SqlKumpelfunkStoreTest {
         assertEquals(listOf("anna", "bob", "carl", "dora"), home.orbit.map { it.username })
         assertFalse(home.recent.any { it.chat.username == "eva" || it.chat.username == "dora" })
         store.close()
+    }
+
+    @Test
+    fun gruppenVerratenInListeUndSucheKeineVersteckten() = open().use { store ->
+        store.saveAccount("anna", "acc")
+        for (name in listOf("bob", "carl")) store.saveContact(Contact(name))
+        store.saveGroup(Group("g", "Runde", listOf("anna", "bob", "carl"), "bob", 1))
+        fun say(id: String, content: Content, sender: String) =
+            store.saveMessage(StoredMessage(id, "#g", false, content, MessageState.RECEIVED, id.toLong(), false, sender = sender))
+        fun concealed(hidden: Boolean = false) = runBlocking { store.observeChats(hidden).first() }.single { it.isGroup }.concealed
+        fun hits() = runBlocking { store.observeHits("Hafen").first() }.associate { it.message.id to it.concealed }
+        say("1", Content.Text("Hafen"), "bob")
+        say("2", Content.Text("Hafen"), "carl")
+        assertFalse(concealed())
+        store.saveContact(Contact("carl", hidden = true))
+        assertTrue(concealed())
+        assertEquals(mapOf("2" to true, "1" to false), hits())
+        say("3", Content.Text("Moin"), "bob")
+        assertFalse(concealed())
+        say("4", Content.GroupNotice(Content.GroupChange.ADDED, listOf("carl")), "bob")
+        assertTrue(concealed())
+        store.saveContact(Contact("carl", blocked = true, listed = false))
+        assertTrue(concealed())
+        // Im geöffneten versteckten Bereich bleibt alles lesbar.
+        store.saveGroup(store.group("g")!!.copy(hidden = true))
+        assertFalse(concealed(hidden = true))
+    }
+
+    @Test
+    fun einmalZaehltUndSeineFristStoertDenVergleichNicht() = open().use { store ->
+        store.saveContact(Contact("bob"))
+        val day = 86_400_000L
+        val now = System.currentTimeMillis()
+        val none = ByteArray(0)
+        store.saveMessage(text("1", "a", time = now - 40 * day))
+        store.saveMessage(StoredMessage("2", "bob", false, Content.Once("b", none, none, 1, 1, 1, until = now + day), MessageState.RECEIVED, now, true, now + day))
+        val stats = runBlocking { store.observeContactStats("bob").first() }
+        assertEquals(1, stats.media)
+        assertEquals(0, stats.change)
+        store.saveMessage(StoredMessage("3", "bob", false, Content.Text("weg", expiresAfter = 60), MessageState.RECEIVED, now, true, now + day))
+        assertEquals(null, runBlocking { store.observeContactStats("bob").first() }.change)
     }
 }

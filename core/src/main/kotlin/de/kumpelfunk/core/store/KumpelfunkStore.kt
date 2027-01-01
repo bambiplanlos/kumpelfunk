@@ -30,7 +30,7 @@ fun signalAddress(username: String) = SignalProtocolAddress(username, 1)
  * die Regeln für Signal-Schlüssel stehen einmalig hier.
  */
 abstract class KumpelfunkStore : SignalProtocolStore {
-    private companion object { const val DISCARDS = "momentDiscards"; const val UNFINISHED = "unfinishedMoments"; const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INTERESTS = "interests"; const val INVITATIONS = "invitations"; const val INVITER = "inviter"; const val SHARING = "statusSharing"; const val STATUS_SENT = "statusSent"; const val RECEIPTS = "momentReceipts"; const val AUDIENCE = "momentAudience"; const val MUTED = "momentsMuted" }
+    private companion object { const val DISCARDS = "momentDiscards"; const val ONCE_DISCARDS = "onceDiscards"; const val UNFINISHED = "unfinishedMoments"; const val PENDING = "pendingRegistration"; const val RESTORE = "pendingRestore"; const val CODE = "backupCode"; const val HIDDEN = "hiddenCode"; const val NAME = "displayName"; const val INTERESTS = "interests"; const val INVITATIONS = "invitations"; const val INVITER = "inviter"; const val SHARING = "statusSharing"; const val STATUS_SENT = "statusSent"; const val RECEIPTS = "momentReceipts"; const val AUDIENCE = "momentAudience"; const val MUTED = "momentsMuted" }
 
     protected enum class Kind { LOCAL, SESSION, PRE_KEY, SIGNED_PRE_KEY, KYBER_PRE_KEY, USED_BASE_KEY }
 
@@ -189,10 +189,17 @@ abstract class KumpelfunkStore : SignalProtocolStore {
     internal fun saveMutedMoments(names: Set<String>) = put(Kind.LOCAL, MUTED, names.joinToString(" ").toByteArray())
 
     /** Dateien gelöschter Momente, die der Server noch hat, mit dem Zeitpunkt des Löschens. */
-    internal fun momentDiscards(): Map<String, Long> =
-        get(Kind.LOCAL, DISCARDS)?.decodeToString()?.lines()?.filter { it.isNotEmpty() }?.mapNotNull { line -> line.substringAfter(' ').toLongOrNull()?.let { line.substringBefore(' ') to it } }?.toMap().orEmpty()
-    internal fun saveMomentDiscards(files: Map<String, Long>) =
-        if (files.isEmpty()) remove(Kind.LOCAL, DISCARDS) else put(Kind.LOCAL, DISCARDS, files.entries.joinToString("\n") { "${it.key} ${it.value}" }.toByteArray())
+    internal fun momentDiscards(): Map<String, Long> = discards(DISCARDS)
+    internal fun saveMomentDiscards(files: Map<String, Long>) = saveDiscards(DISCARDS, files)
+
+    /** Ebenso Dateien zum einmal Ansehen, die hier niemand mehr holt. */
+    internal fun onceDiscards(): Map<String, Long> = discards(ONCE_DISCARDS)
+    internal fun saveOnceDiscards(files: Map<String, Long>) = saveDiscards(ONCE_DISCARDS, files)
+
+    private fun discards(key: String): Map<String, Long> =
+        get(Kind.LOCAL, key)?.decodeToString()?.lines()?.filter { it.isNotEmpty() }?.mapNotNull { line -> line.substringAfter(' ').toLongOrNull()?.let { line.substringBefore(' ') to it } }?.toMap().orEmpty()
+    private fun saveDiscards(key: String, files: Map<String, Long>) =
+        if (files.isEmpty()) remove(Kind.LOCAL, key) else put(Kind.LOCAL, key, files.entries.joinToString("\n") { "${it.key} ${it.value}" }.toByteArray())
 
     /** Dateien auf diesem Handy, zu denen der Eintrag noch fehlt. */
     internal fun unfinishedMoments(): Set<String> =

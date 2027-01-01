@@ -58,6 +58,8 @@ class RoutesTest {
             check("wallpaper/", "settings/APPEARANCE")
             check("wallpaper/bob", "contact/bob")
             check("licenses", "settings/HELP")
+            check("poll/bob", "chat/bob")
+            check("poll/#g", "chat/#g")
             check("backup", "settings")
             check("settings/HELP", "settings")
             check("owncode/chats", "chats")

@@ -90,8 +90,11 @@ internal class FaultyApi(private val real: ServerApi) : ServerApi by real {
         real.restoreAccount(username, authKey, keys, sign).also { afterRestore() }
     override suspend fun keyBundle(username: String) = onBundle(real.keyBundle(username))
 
+    val downloads = CopyOnWriteArrayList<String>()
+
     override suspend fun downloadBlob(id: String): ByteArray {
         if (offline) throw IOException("offline")
+        downloads += id
         delay(downloadDelay)
         return real.downloadBlob(id)
     }
@@ -269,4 +272,14 @@ internal suspend fun ServerTest.replaced(anna: Device, scope: CoroutineScope): D
     anna.stop()
     Accounts(db, clock, NameHash.load(dir)).revoke("anna")
     return device("anna").start(scope).also { it.client.addContact("bob") }
+}
+
+/** Kleinstes MP4, das der Reiniger annimmt, mit [secret] als versteckter Angabe und [size] Bytes Bilddaten. */
+internal fun mp4(secret: String, size: Int = 10): ByteArray {
+    fun box(type: String, vararg parts: ByteArray): ByteArray {
+        val body = parts.fold(ByteArray(0)) { all, part -> all + part }
+        return java.nio.ByteBuffer.allocate(8).putInt(8 + body.size).put(type.toByteArray()).array() + body
+    }
+    val handler = box("hdlr", ByteArray(8), "vide".toByteArray(), ByteArray(13))
+    return box("moov", box("udta", secret.toByteArray()), box("trak", box("mdia", handler))) + box("mdat", ByteArray(size) { 7 })
 }

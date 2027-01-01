@@ -229,7 +229,8 @@ class DeleteEndToEndTest {
                 bob.store.deliveries(order.chat, order.id).single { it.member == "uwe" }.state == MessageState.BLOCKED_GROUP_KEY
             } == true
         }
-        assertEquals(MessageState.BLOCKED_GROUP_KEY, bob.store.outgoing(target.id)!!.state)
+        // Steht im selben Schritt an der Nachricht, der Speicher im Test lässt aber dazwischen lesen.
+        eventually("steht da") { bob.store.outgoing(target.id)!!.state == MessageState.BLOCKED_GROUP_KEY }
         assertTrue(bob.client.verifyScan("uwe", fake.store.identityKeyPair.publicKey.serialize()))
         eventually("Auftrag hinaus") { bob.orders(chat).isEmpty() }
         eventually("fertig") { bob.store.outgoing(target.id)!!.state in setOf(MessageState.SENT, MessageState.DELIVERED) }

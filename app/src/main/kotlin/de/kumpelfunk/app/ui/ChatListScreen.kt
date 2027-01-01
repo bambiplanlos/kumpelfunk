@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.ui
 
+import de.kumpelfunk.app.data.Hit
 import de.kumpelfunk.app.data.AppStyle
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.res.painterResource
@@ -259,12 +260,12 @@ private fun SearchResults(
     if (wanted.isEmpty()) return
     val names = chats.filter { it.title.contains(wanted, ignoreCase = true) || !it.isGroup && it.username.contains(wanted, ignoreCase = true) }
     // Ohne Schlüssel, damit beim Weitertippen die Treffer stehen bleiben.
-    val found = remember { mutableStateOf<List<StoredMessage>?>(null) }
+    val found = remember { mutableStateOf<List<Hit>?>(null) }
     // Kein „by“: Sonst läse die Liste den Stand erst beim Messen. Beim Verlassen ist er leer, sie mäße nur die Namen und spränge nach oben.
     val hits = remember(wanted) {
         flow {
             delay(200)
-            emitAll(container.store.observeSearch(wanted))
+            emitAll(container.store.observeHits(wanted))
         }
     }.collectWhileVisible(found).value
     // Nach der Rückkehr zur App: Die Namen sind vor den Nachrichten da, und auf der kürzeren Liste ginge die Stelle verloren.
@@ -282,9 +283,9 @@ private fun SearchResults(
                 color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge,
             )
         }
-        items(hits.orEmpty(), key = { "message/${it.chat}/${it.outgoing}/${it.id}" }) { hit ->
+        items(hits.orEmpty(), key = { "message/${it.message.chat}/${it.message.outgoing}/${it.message.id}" }) { (hit, concealed) ->
             val chat = chats.firstOrNull { it.username == hit.chat } ?: ChatPreview(hit.chat, false, hit, 0)
-            ChatRow(chat.copy(last = hit, unread = 0)) { onOpen(hit.chat) }
+            ChatRow(chat.copy(last = hit, unread = 0, concealed = concealed), concealedText = R.string.search_concealed) { onOpen(hit.chat) }
         }
     }
 }
@@ -354,7 +355,7 @@ fun ListRow(color: Color, onClick: () -> Unit, content: @Composable RowScope.() 
 
 /** [status] nur in der Chatliste, nie bei Gruppen und Verstecktem. [concealed]: ohne Name und Text, siehe [de.kumpelfunk.app.data.RecentChat]. */
 @Composable
-fun ChatRow(chat: ChatPreview, status: SeenStatus? = null, concealed: Boolean = false, onClick: () -> Unit) = ListRow(chatColor(chat.username, chat.title), onClick) {
+fun ChatRow(chat: ChatPreview, status: SeenStatus? = null, concealed: Boolean = chat.concealed, concealedText: Int = R.string.home_new_message, onClick: () -> Unit) = ListRow(chatColor(chat.username, chat.title), onClick) {
     Box {
         if (chat.isGroup) Avatar(chat.title, user = null, verified = chat.verified) else Avatar(chat.username, verified = chat.verified)
         // Oben, denn unten sitzt der Haken für „geprüft“.
@@ -363,7 +364,7 @@ fun ChatRow(chat: ChatPreview, status: SeenStatus? = null, concealed: Boolean = 
     Column(Modifier.weight(1f)) {
         Text(chat.title, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Text(
-            if (concealed) stringResource(R.string.home_new_message) else previewText(chat.last),
+            if (concealed) stringResource(concealedText) else previewText(chat.last),
             color = if (chat.unread > 0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (chat.unread > 0) FontWeight.SemiBold else null,
             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -396,7 +397,8 @@ fun VerifiedIcon() {
 
 @Composable
 private fun previewText(message: StoredMessage?): String = when (val content = message?.content) {
-    is Content.Text -> own(message, content.meeting?.let { meetingText(LocalContext.current, it) } ?: content.text)
+    is Content.Text -> own(message, shortText(LocalContext.current, content))
+    is Content.Once -> own(message, onceText(LocalContext.current, content))
     is Content.Image -> own(message, stringResource(R.string.chats_photo))
     is Content.Video -> own(message, stringResource(R.string.chats_video))
     is Content.Voice -> own(message, stringResource(R.string.chats_voice))

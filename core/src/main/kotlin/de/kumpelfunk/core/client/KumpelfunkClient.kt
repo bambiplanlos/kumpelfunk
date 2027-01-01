@@ -73,6 +73,11 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import de.kumpelfunk.core.content.Answer
 import de.kumpelfunk.core.content.Meeting
+import de.kumpelfunk.core.content.Poll
+import de.kumpelfunk.core.content.Vote
+import de.kumpelfunk.core.polls.MAX_POLL_OPTIONS
+import de.kumpelfunk.core.polls.cleanPoll
+import de.kumpelfunk.core.polls.cleanVote
 import de.kumpelfunk.core.content.MomentAction
 import de.kumpelfunk.core.meetings.cleanMeeting
 import de.kumpelfunk.core.media.Mp4Cleaner
@@ -539,6 +544,7 @@ class KumpelfunkClient(
     fun deleteChat(username: String) {
         val messages = store.transaction {
             val messages = store.messages(username)
+            messages.forEach(::discardUnfetched)
             store.deleteMessages(username)
             dropMeetingOrders(username)
             // Wer nicht mehr dabei ist, wird damit auch die Gruppe los.
@@ -550,6 +556,7 @@ class KumpelfunkClient(
             messages
         }
         status.wake()
+        outboxWake.trySend(Unit)
         for (message in messages) images.delete(imageName(message.chat, message.outgoing, message.id))
     }
 
@@ -599,8 +606,10 @@ class KumpelfunkClient(
         moments.deleteExpired()
         val messages = store.transaction {
             store.forgetSeen(clock.millis() - KEEP_SEEN_MILLIS)
-            store.expired(clock.millis()).onEach(store::deleteMessage).also { gone -> gone.map { it.chat }.toSet().forEach(::dropMeetingOrders) }
+            store.expired(clock.millis()).forEach(::giveUpOnce)
+            store.expired(clock.millis()).onEach(::discardUnfetched).onEach(store::deleteMessage).also { gone -> gone.map { it.chat }.toSet().forEach(::dropMeetingOrders) }
         }
+        if (messages.isNotEmpty()) outboxWake.trySend(Unit)
         for (message in messages) images.delete(imageName(message.chat, message.outgoing, message.id))
     }
 
@@ -609,6 +618,7 @@ class KumpelfunkClient(
         val upload = store.transaction {
             val current = stored(message) ?: return@transaction null
             val unsent = unsentUpload(current)
+            discardUnfetched(current)
             store.deleteMessage(current)
             dropMeetingOrders(current.chat)
             // In der Transaktion: Wird die App gleich danach beendet, bliebe die Datei sonst liegen.
@@ -617,6 +627,7 @@ class KumpelfunkClient(
             unsent
         }
         status.wake()
+        outboxWake.trySend(Unit)
         if (upload != null) discardUpload(upload)
     }
 
@@ -641,13 +652,16 @@ class KumpelfunkClient(
             val recipients = if (group == null) listOf(current.chat)
             else store.deliveries(current.chat, current.id).map { it.member }.let { reached ->
                 // Ein Treffen kann auch erst durch eine Änderung angekommen sein. Blockierte hatten es nie.
-                if (current.meeting != null) (reached + unblocked(store.group(group)!!)).distinct()
+                // Ebenso Blockierte eine Umfrage, auch wenn sie es erst vor dem Absenden wurden.
+                if (current.poll != null) store.deliveries(current.chat, current.id)
+                    .filter { it.state != MessageState.NOT_DELIVERED || store.contact(it.member)?.blocked != true }.map { it.member }
+                else if (current.meeting != null) (reached + unblocked(store.group(group)!!)).distinct()
                 else reached.ifEmpty { others(store.group(group)!!) }
             }
             store.strip(current)
             // Vor dem Senden war noch keine Frist gesetzt, der Platzhalter soll sie trotzdem haben.
             val state = if (recipients.isEmpty()) MessageState.SENT else MessageState.WAITING
-            store.saveMessage(startExpiry(current).copy(content = Content.Deleted, state = state))
+            store.saveMessage(startExpiry(withoutLimit(current)).copy(content = Content.Deleted, state = state))
             images.delete(imageName(current.chat, true, current.id))
             dropMeetingOrders(current.chat)
             // Ältere Versionen haben aus jeder Änderung eines Treffens eine eigene Nachricht gemacht.
@@ -702,7 +716,7 @@ class KumpelfunkClient(
         val content = message.content
         if (content !is Content.Text && content !is Content.Attachment && content != Content.Unknown) return null
         store.strip(message)
-        val placeholder = startExpiry(message).copy(content = Content.Deleted, read = true)
+        val placeholder = startExpiry(withoutLimit(message)).copy(content = Content.Deleted, read = true)
         store.saveMessage(placeholder)
         images.delete(imageName(chat, false, target))
         erased += placeholder
@@ -729,7 +743,132 @@ class KumpelfunkClient(
     private fun startExpiry(message: StoredMessage): StoredMessage {
         // Die Angabe kommt vom Absender und kann Unsinn sein.
         val seconds = message.content?.expiresAfter?.takeIf { it > 0 } ?: return message
+        if (message.content is Content.Once && !message.content.gone) {
+            // Beim Empfänger läuft sie erst ab dem Öffnen, sonst wäre ein Foto weg, bevor es jemand sehen konnte.
+            if (!message.outgoing) return message
+            // Eine eigene wartet vielleicht noch auf jemanden. Es gilt, was zuerst kommt.
+            return message.copy(expiresAt = minOf(message.expiresAt ?: Long.MAX_VALUE, clock.millis() + seconds * 1000L))
+        }
         return if (message.expiresAt != null) message else message.copy(expiresAt = clock.millis() + seconds * 1000L)
+    }
+
+    // --- Einmal ansehen ---
+
+    /** Was gerade angekommen ist. Die Frist zählt ab jetzt, auch wenn es hier noch auf etwas wartet, und was der Absender dazu sagt, gilt nicht. */
+    private fun arriving(content: Content): Content = when {
+        content is Content.Once -> content.arrived(clock.millis() + KEEP_ONCE_MILLIS)
+        content is Content.InGroup && content.content is Content.Once -> content.copy(content = arriving(content.content))
+        else -> content
+    }
+
+    private fun onceUntil(content: Content?): Long? = when (content) {
+        is Content.Once -> content.until
+        is Content.InGroup -> onceUntil(content.content)
+        else -> null
+    }
+
+    private fun limited(message: StoredMessage) = onceUntil(message.content)?.let { message.copy(expiresAt = it) } ?: message
+
+    private fun sendLimit(content: Content, timestamp: Long) = if (content is Content.Once) timestamp + KEEP_ONCE_MILLIS else null
+
+    /** Die Frist fürs Ungeöffnete gilt nicht für das, was danach davon übrig bleibt. */
+    private fun withoutLimit(message: StoredMessage): StoredMessage {
+        val once = (message.content as? Content.Once)?.takeIf { !it.gone } ?: return message
+        return message.copy(content = once.opened(), expiresAt = null)
+    }
+
+    /** Ist eine eigene hinaus und wartet niemand mehr darauf, gehen Datei und Schlüssel. Nur in einer Transaktion. */
+    private fun clearOnce(id: String) {
+        val message = store.outgoing(id) ?: return
+        if ((message.content as? Content.Once)?.gone != false) return
+        val states = if (Group.idOf(message.chat) == null) listOf(message.state) else store.deliveries(message.chat, id).map { it.state }
+        if (states.any { it in UNSENT } || states.isNotEmpty() && states.none { it in ARRIVED }) return
+        store.saveMessage(startExpiry(cleared(message)))
+        images.delete(imageName(message.chat, true, id))
+    }
+
+    /** Eine schon laufende Zeit vom Selbstlöschen bleibt. */
+    private fun cleared(message: StoredMessage) = message.copy(
+        content = (message.content as Content.Once).cleared(), expiresAt = message.expiresAt?.takeIf { it < message.timestamp + KEEP_ONCE_MILLIS },
+    )
+
+    private fun onceOver(message: StoredMessage) =
+        message.outgoing && (message.content as? Content.Once)?.gone == false && clock.millis() >= message.timestamp + KEEP_ONCE_MILLIS
+
+    /** Eine eigene, die nach der Frist noch auf jemanden wartet, geht dort nicht mehr hin. Nur in einer Transaktion. */
+    private fun giveUpOnce(message: StoredMessage) {
+        if (!onceOver(message)) return
+        unsentUpload(message)?.let(::discardLater)
+        if (Group.idOf(message.chat) == null) {
+            if (message.state in UNSENT) fail(message.id)
+        } else for (delivery in store.deliveries(message.chat, message.id)) if (delivery.state in UNSENT) fail(delivery.envelopeId)
+        val left = store.outgoing(message.id)?.takeIf { (it.content as? Content.Once)?.gone == false } ?: return
+        store.saveMessage(cleared(left))
+        images.delete(imageName(message.chat, true, message.id))
+    }
+
+    /** Was im Einzelchat hier niemand mehr holt, braucht auch der Server nicht mehr. Nur in einer Transaktion. */
+    private fun discardUnfetched(message: StoredMessage) {
+        val once = (message.content as? Content.Once)?.takeIf { !message.outgoing && !it.gone } ?: return
+        // Auch von denen, die noch unsichtbar warten, ist keine im Einzelchat.
+        if (store.contact(message.chat) == null || !BLOB_ID.matches(once.blobId)) return
+        if (!images.exists(imageName(message.chat, false, message.id))) discardLater(once.blobId)
+    }
+
+    /** Ob auf dem Server noch etwas zu löschen ist, sobald wieder Netz da ist. */
+    fun discardsWaiting(): Boolean = store.onceDiscards().isNotEmpty()
+
+    private fun discardLater(blobId: String) = store.saveOnceDiscards(store.onceDiscards() + (blobId to clock.millis()))
+
+    private suspend fun discardPending(only: String? = null) {
+        for ((blobId, since) in store.onceDiscards()) {
+            if (only != null && blobId != only) continue
+            // Nach 30 Tagen hat der Server sie selbst gelöscht.
+            if (clock.millis() - since < KEEP_BLOB_MILLIS && !discardFile(blobId)) continue
+            store.transaction { store.saveOnceDiscards(store.onceDiscards() - blobId) }
+        }
+    }
+
+    /**
+     * Holt die Datei, lässt sie aber verschlossen. Getrennt vom Öffnen, damit niemand am Abruf sieht, wann geöffnet wird.
+     * [beforeStart] wie bei [loadAttachment].
+     */
+    suspend fun fetchOnce(message: StoredMessage, beforeStart: () -> Unit = {}) {
+        val once = message.content as? Content.Once
+        if (message.outgoing || once == null || isOver(message)) throw AttachmentUnavailableException()
+        val name = imageName(message.chat, false, message.id)
+        (if (once.isFilm) videoLoading else imageLoading).withLock {
+            if (stored(message)?.let { (it.content as? Content.Once)?.gone } != false) throw AttachmentUnavailableException()
+            if (images.exists(name)) return
+            beforeStart()
+            download(message, name) { }
+        }
+    }
+
+    /**
+     * Öffnet, was [fetchOnce] geholt hat, und spricht dabei nicht mit dem Server. Danach gibt es hier weder Schlüssel noch
+     * Datei. null, wenn es nichts (mehr) zu öffnen gibt oder [stillVisible] gerade nein sagt. Dann bleibt alles, wie es ist.
+     */
+    fun openOnce(message: StoredMessage, stillVisible: () -> Boolean = { true }): ByteArray? {
+        val name = imageName(message.chat, false, message.id)
+        val plain = unlockOnce(message, name, stillVisible) ?: return null
+        // Erst jetzt, sonst wäre nach einem Absturz dazwischen das Bild ungesehen weg. Ohne Schlüssel ist ein Rest unlesbar.
+        images.delete(name)
+        return plain
+    }
+
+    private fun unlockOnce(message: StoredMessage, name: String, stillVisible: () -> Boolean): ByteArray? = store.transaction {
+        val current = stored(message)?.takeIf { !it.outgoing && !isOver(it) } ?: return@transaction null
+        val once = (current.content as? Content.Once)?.takeIf { !it.gone } ?: return@transaction null
+        val data = images.read(name) ?: return@transaction null
+        val plain = try {
+            BlobCipher.decrypt(once.key, data)
+        } catch (_: UndecryptableException) {
+            throw AttachmentUnavailableException()
+        }
+        if (!stillVisible()) return@transaction null
+        store.saveMessage(startExpiry(withoutLimit(current).copy(read = true)))
+        plain
     }
 
     private fun timer(chat: String) = Group.idOf(chat)?.let { store.group(it)?.timer } ?: store.contact(chat)?.timer
@@ -779,12 +918,12 @@ class KumpelfunkClient(
 
     val moments = Moments(
         store, images, clock, writing, { data -> authorized { api.uploadMoment(data) } }, { id -> authorized { api.downloadBlob(id) } },
-        ::discardMoment, { chat, to, moment -> enqueueGroup(chat, to, Content.Reaction("", null, moment = moment)) },
+        ::discardFile, { chat, to, moment -> enqueueGroup(chat, to, Content.Reaction("", null, moment = moment)) },
         { outboxWake.trySend(Unit) },
     )
 
     /** Ob die Datei sicher weg ist oder der Server sie nicht (mehr) hergibt. */
-    private suspend fun discardMoment(blobId: String): Boolean = try {
+    private suspend fun discardFile(blobId: String): Boolean = try {
         authorized { api.deleteBlob(blobId) }
         true
     } catch (e: ApiRejected) {
@@ -851,6 +990,19 @@ class KumpelfunkClient(
         return sendAttachment(to, clean, video)
     }
 
+    /** Der Empfänger kann es nur einmal öffnen. */
+    suspend fun sendOncePhoto(to: String, jpeg: ByteArray, width: Int, height: Int, replyTo: String? = null): String {
+        if (jpeg.size > MAX_ATTACHMENT) throw ImageTooLargeException()
+        return sendAttachment(to, jpeg, Content.Once(NOT_UPLOADED, ByteArray(0), ByteArray(0), jpeg.size, width, height, 0, expiresAfter = timer(to), replyTo = replyTo))
+    }
+
+    suspend fun sendOnceVideo(to: String, mp4: ByteArray, width: Int, height: Int, durationMillis: Int, replyTo: String? = null): String {
+        if (mp4.size > MAX_VIDEO) throw VideoTooLargeException()
+        require(durationMillis > 0) { "invalid video" }
+        val clean = Mp4Cleaner.clean(mp4)
+        return sendAttachment(to, clean, Content.Once(NOT_UPLOADED, ByteArray(0), ByteArray(0), clean.size, width, height, durationMillis, expiresAfter = timer(to), replyTo = replyTo))
+    }
+
     /** Ob die Datei schon auf dem Handy liegt. */
     fun hasAttachment(message: StoredMessage): Boolean = images.exists(imageName(message.chat, message.outgoing, message.id))
 
@@ -884,7 +1036,7 @@ class KumpelfunkClient(
         require(text.isNotBlank() && text.length <= MAX_TEXT) { "invalid text length" }
         requireNotBlocked(chat)
         return store.transaction {
-            enqueueUnblocked(chat, Content.Text(text, timer(chat), meeting = clean)).also { rememberMeeting(chat, it) }
+            enqueueUnblocked(chat, Content.Text(text, timer(chat), meeting = clean)).also { rememberTarget(chat, it) }
         }
     }
 
@@ -958,20 +1110,118 @@ class KumpelfunkClient(
             if (valid?.answerTo(id)?.takeIf { it.revision >= meeting.asked }?.going == going) return@transaction
             // Was der andere schon hat, gilt weiter, falls die neue nicht ankommt. Danach räumt [dropOlderAnswers] auf.
             for (row in rows) if (row !== valid || row.state !in ARRIVED) store.deleteMessage(row)
-            // Das Smiley reist mit, denn ältere Versionen lesen nur das und nähmen es sonst zurück.
-            val smiley = currentReactions(store.reactions(chat))[id]?.own
-            enqueueUnblocked(chat, Content.Reaction(id, smiley, answer = Answer(going, meeting.revision)))
+            enqueueUnblocked(chat, Content.Reaction(id, ownSmiley(chat, id), answer = Answer(going, meeting.revision)))
         }
     }
+
+    // --- Umfragen ---
+
+    /** [text] lesen Versionen, die noch keine Umfragen kennen. Gibt die Kennung zurück. */
+    fun createPoll(chat: String, poll: Poll, text: String): String {
+        val clean = requireNotNull(cleanPoll(poll.copy(closed = false))) { "invalid poll" }
+        require(text.isNotBlank() && text.length <= MAX_TEXT) { "invalid text length" }
+        requireNotBlocked(chat)
+        return store.transaction {
+            enqueueUnblocked(chat, Content.Text(text, timer(chat), poll = clean)).also { rememberTarget(chat, it) }
+        }
+    }
+
+    /** Ersetzt die eigene Stimme. Nichts gewählt nimmt sie zurück. */
+    fun vote(chat: String, id: String, choices: Set<Int>) {
+        requireNotBlocked(chat)
+        require(Group.idOf(chat) != null || !isRequest(chat)) { "contact is not accepted" }
+        store.transaction {
+            val message = store.messages(chat).firstOrNull { it.id == id && it.poll != null }
+            val poll = message?.poll
+            require(poll != null && !poll.closed) { "no such poll" }
+            val vote = requireNotNull(cleanVote(Vote(choices.toList()), poll)) { "invalid vote" }
+            // Wie beim Lesen läuft ab jetzt die Zeit, wenn sich die Umfrage selbst löscht.
+            if (!message.outgoing) store.saveMessage(startExpiry(message.copy(read = true)))
+            val rows = store.reactions(chat).filter { it.outgoing && it.voteOn(id) != null }
+            val valid = rows.lastOrNull { it.state != MessageState.NOT_DELIVERED }
+            if ((valid?.voteOn(id) ?: Vote()) == vote) return@transaction
+            // Was die anderen schon haben, gilt weiter, falls die neue nicht ankommt. Danach räumt [dropOlderAnswers] auf.
+            for (row in rows) if (row !== valid || row.state !in ARRIVED) store.deleteMessage(row)
+            enqueueUnblocked(chat, Content.Reaction(id, ownSmiley(chat, id), vote = vote))
+        }
+    }
+
+    /** Wählt [choice] dazu oder ab. Geht vom Gespeicherten aus, damit schnelles Tippen keine Stimme verliert. */
+    fun toggleVote(chat: String, id: String, choice: Int) = store.transaction {
+        val many = store.messages(chat).firstOrNull { it.id == id }?.poll?.many == true
+        val own = store.reactions(chat).lastOrNull { it.outgoing && it.state != MessageState.NOT_DELIVERED && it.voteOn(id) != null }
+            ?.voteOn(id)?.choices.orEmpty().toSet()
+        vote(chat, id, if (choice in own) own - choice else if (many) own + choice else setOf(choice))
+    }
+
+    /** Nur für eigene. Was danach noch an Stimmen kommt, zählt nicht mehr. */
+    fun closePoll(chat: String, id: String) {
+        requireNotBlocked(chat)
+        store.transaction {
+            val message = store.messages(chat).firstOrNull { it.outgoing && it.id == id }
+            require(message?.poll?.closed == false) { "no such poll" }
+            close(message)
+            enqueueUnblocked(chat, Content.Reaction(id, ownSmiley(chat, id), pollEnd = true))
+        }
+    }
+
+    /** Das Smiley reist mit, denn ältere Versionen lesen nur das und nähmen es sonst zurück. */
+    private fun ownSmiley(chat: String, id: String) = currentReactions(store.reactions(chat))[id]?.own
+
+    private fun close(message: StoredMessage) {
+        val content = message.content as Content.Text
+        store.saveMessage(message.copy(content = content.copy(poll = content.poll!!.copy(closed = true))))
+    }
+
+    /**
+     * Stimme von [from]. In einer Gruppe kann sie vor der Umfrage da sein, dann wartet sie. Je Person bleibt nur die
+     * letzte liegen. Meldet nichts, denn in einer großen Gruppe käme sonst für jede Stimme eine Mitteilung. Nur in einer Transaktion.
+     */
+    private fun saveVote(chat: String, id: String, from: String, reaction: Content.Reaction) {
+        val target = reaction.target
+        val sender = from.takeIf { Group.idOf(chat) != null }
+        if (target.length !in 1..MAX_ID) return
+        val message = store.messages(chat).firstOrNull { it.id == target }
+        val vote = if (message == null) {
+            if (sender == null || knewTarget(chat, target)) return
+            reaction.vote!!.takeIf { it.choices.size <= MAX_POLL_OPTIONS } ?: return
+        } else message.poll?.takeIf { !it.closed }?.let { cleanVote(reaction.vote!!, it) } ?: return
+        store.reactions(chat).filter { !it.outgoing && it.sender == sender && it.voteOn(target) != null }.forEach(store::deleteMessage)
+        if (vote.choices.isEmpty()) return
+        store.saveMessage(
+            StoredMessage(
+                id, chat, false, Content.Reaction(target, null, vote = vote), MessageState.RECEIVED, clock.millis(), read = true,
+                expiresAt = if (message == null) waitingLimit(chat) else null, sender = sender,
+            ),
+        )
+    }
+
+    private fun takePollReaction(chat: String, id: String, from: String, reaction: Content.Reaction) {
+        if (reaction.vote != null) saveVote(chat, id, from, reaction)
+        if (reaction.pollEnd) applyPollEnd(chat, from, reaction.target)
+    }
+
+    /** [from] beendet seine Umfrage. Die eines anderen läuft weiter. Nur in einer Transaktion. */
+    private fun applyPollEnd(chat: String, from: String, target: String) {
+        val sender = from.takeIf { Group.idOf(chat) != null }
+        store.messages(chat).firstOrNull { !it.outgoing && it.id == target && it.sender == sender && it.poll?.closed == false }?.let(::close)
+    }
+
+    /** Kommt das, worauf sich eine Antwort bezieht, nie, soll sie nicht liegen bleiben. */
+    private fun waitingLimit(chat: String) = clock.millis() + minOf((timer(chat) ?: Int.MAX_VALUE) * 1000L, KEEP_ANSWER_MILLIS)
+
+    private val StoredMessage.poll: Poll? get() = (content as? Content.Text)?.poll
+
+    private fun StoredMessage.voteOn(id: String): Vote? = (content as? Content.Reaction)?.takeIf { it.target == id }?.vote
 
     private val StoredMessage.meeting: Meeting? get() = (content as? Content.Text)?.meeting
 
     private fun StoredMessage.answerTo(id: String): Answer? = (content as? Content.Reaction)?.takeIf { it.target == id }?.answer
 
     private fun dropOlderAnswers(message: StoredMessage) {
-        val id = (message.content as? Content.Reaction)?.takeIf { it.answer != null }?.target ?: return
+        val id = (message.content as? Content.Reaction)?.takeIf { it.answer != null || it.vote != null }?.target ?: return
         for (row in store.reactions(message.chat).takeWhile { !it.outgoing || it.id != message.id }) {
-            if (row.outgoing && row.answerTo(id) != null) store.deleteMessage(row)
+            if (row.outgoing && (row.answerTo(id) != null || row.voteOn(id) != null)) store.deleteMessage(row)
         }
     }
 
@@ -985,18 +1235,20 @@ class KumpelfunkClient(
     private fun enqueueUnblocked(chat: String, content: Content): String =
         Group.idOf(chat)?.let { enqueueGroup(chat, unblocked(checkNotNull(store.group(it))), content) } ?: enqueue(chat, content)
 
-    /** Damit eine Änderung ein hier gelöschtes oder abgelaufenes Treffen nicht zurückbringt. */
-    private fun rememberMeeting(chat: String, id: String) {
+    /** Damit eine Änderung oder Stimme ein hier gelöschtes oder abgelaufenes Treffen und eine solche Umfrage nicht zurückbringt. */
+    private fun rememberTarget(chat: String, id: String) {
         store.markSeen(chat, "m:$id", clock.millis())
         // Ab jetzt enden wartende Antworten mit dem Treffen.
-        for (row in store.reactions(chat)) if (row.expiresAt != null && row.answerTo(id) != null) store.saveMessage(row.copy(expiresAt = null))
+        for (row in store.reactions(chat)) if (row.expiresAt != null && (row.answerTo(id) != null || row.voteOn(id) != null)) store.saveMessage(row.copy(expiresAt = null))
     }
-    private fun knewMeeting(chat: String, id: String) = store.wasSeen(chat, "m:$id")
+    private fun knewTarget(chat: String, id: String) = store.wasSeen(chat, "m:$id")
 
     /** Ein Vorschlag, wie er gespeichert wird. Unbrauchbare Angaben fallen weg, der Text bleibt. */
     private fun received(chat: String, id: String, content: Content): Content {
-        val meeting = (content as? Content.Text)?.meeting ?: return content
-        return content.copy(meeting = cleanMeeting(meeting)?.also { rememberMeeting(chat, id) })
+        if (content !is Content.Text) return content
+        if (content.poll != null) return content.copy(meeting = null, poll = cleanPoll(content.poll)?.also { rememberTarget(chat, id) })
+        val meeting = content.meeting ?: return content
+        return content.copy(meeting = cleanMeeting(meeting)?.also { rememberTarget(chat, id) })
     }
 
     /**
@@ -1010,9 +1262,9 @@ class KumpelfunkClient(
         val sender = from.takeIf { Group.idOf(chat) != null }
         val known = store.messages(chat).firstOrNull { !it.outgoing && it.id == of }
         if (known == null) {
-            if (sent.cancelled || knewMeeting(chat, of) || store.hasIncoming(chat, of)) return null
-            rememberMeeting(chat, of)
-            return StoredMessage(of, chat, false, content.copy(meeting = sent.copy(changedAt = clock.millis())), MessageState.RECEIVED, clock.millis(), read = false, sender = sender)
+            if (sent.cancelled || knewTarget(chat, of) || store.hasIncoming(chat, of)) return null
+            rememberTarget(chat, of)
+            return StoredMessage(of, chat, false, content.copy(meeting = sent.copy(changedAt = clock.millis()), poll = null), MessageState.RECEIVED, clock.millis(), read = false, sender = sender)
                 .also(store::saveMessage)
         }
         if (known.sender != sender) return null
@@ -1026,7 +1278,7 @@ class KumpelfunkClient(
         // Eine Zusage gilt nie für eine andere Zeit, auch wenn der Absender das behauptet.
         val new = if (moved && sent.asked <= old.revision) sent.copy(asked = sent.revision) else sent
         dropAnswers(chat, of) { it.revision < new.asked }
-        rememberMeeting(chat, of)
+        rememberTarget(chat, of)
         return known.copy(content = before.copy(text = content.text, meeting = new.copy(changedAt = clock.millis())), read = false).also(store::saveMessage)
     }
 
@@ -1042,13 +1294,12 @@ class KumpelfunkClient(
         val message = store.messages(chat).firstOrNull { it.id == target }
         if (message == null) {
             // Im Einzelchat gehört das Treffen einem selbst. Fehlt es, ist es gelöscht.
-            if (sender == null || knewMeeting(chat, target)) return null
+            if (sender == null || knewTarget(chat, target)) return null
         } else {
             val meeting = message.meeting ?: return null
             if (!message.outgoing && message.sender == sender || answer.revision < meeting.asked) return null
         }
-        // Kommt das Treffen nie, soll die Antwort nicht liegen bleiben.
-        val limit = if (message == null) clock.millis() + minOf((timer(chat) ?: Int.MAX_VALUE) * 1000L, KEEP_ANSWER_MILLIS) else null
+        val limit = if (message == null) waitingLimit(chat) else null
         val before = store.reactions(chat).filter { !it.outgoing && it.sender == sender && it.answerTo(target) != null }
         if (before.any { it.answerTo(target)!!.revision > answer.revision }) return null
         before.forEach(store::deleteMessage)
@@ -1069,6 +1320,8 @@ class KumpelfunkClient(
         store.transaction {
             val message = store.outgoing(messageId) ?: return@transaction
             if (message.state != MessageState.NOT_DELIVERED || message.content == Content.Deleted) return@transaction
+            // Ihre Datei gibt es nicht mehr.
+            if ((message.content as? Content.Once)?.gone == true) return@transaction
             // Vielleicht fehlt nur die letzte Änderung. Sie legt das Treffen auch an, wo es noch gar nicht ist.
             if ((message.meeting?.revision ?: 1) > 1) return@transaction sendMeetingChange(message)
             val group = Group.idOf(message.chat)
@@ -1076,7 +1329,7 @@ class KumpelfunkClient(
             val open = store.deliveries(message.chat, message.id).filter { it.member in group?.let(store::group)?.members.orEmpty() }
             if (group != null && open.isEmpty()) return@transaction
             store.saveMessage(
-                message.copy(content = message.content?.let(::withoutUpload), state = MessageState.WAITING, expiresAt = null),
+                message.copy(content = message.content?.let(::withoutUpload), state = MessageState.WAITING, expiresAt = message.content?.let { sendLimit(it, message.timestamp) }),
             )
             if (group == null) store.putOutbox(OutboxItem(message.id, message.chat, null))
             else for (delivery in open) {
@@ -1096,7 +1349,8 @@ class KumpelfunkClient(
      * kein anderes Laden mehr vorher dran ist, und kann es mit einer Ausnahme noch verhindern.
      */
     suspend fun loadAttachment(message: StoredMessage, beforeStart: () -> Unit = {}): ByteArray {
-        if (isOver(message)) throw AttachmentUnavailableException()
+        // Hier läge sonst entschlüsselt, was sich nur einmal öffnen lassen soll.
+        if (message.content is Content.Once || isOver(message)) throw AttachmentUnavailableException()
         val name = imageName(message.chat, message.outgoing, message.id)
         images.read(name)?.let { return it }
         // Nur ein Abruf zur Zeit: Der erste löscht die Datei vom Server, der zweite fände nichts mehr.
@@ -1104,7 +1358,9 @@ class KumpelfunkClient(
         return loading.withLock {
             images.read(name) ?: run {
                 beforeStart()
-                download(message, name)
+                lateinit var plain: ByteArray
+                download(message, name) { plain = it }
+                plain
             }
         }
     }
@@ -1113,7 +1369,8 @@ class KumpelfunkClient(
     private fun isOver(message: StoredMessage) = store.expired(clock.millis())
         .any { it.chat == message.chat && it.outgoing == message.outgoing && it.id == message.id }
 
-    private suspend fun download(message: StoredMessage, name: String): ByteArray {
+    /** [opened] bekommt den Inhalt. Bleibt er verschlossen, liegt auch die Datei so da, wie sie vom Server kam. */
+    private suspend fun download(message: StoredMessage, name: String, opened: (ByteArray) -> Unit) {
         val content = message.content as? Content.Attachment
         if (message.outgoing || content == null || !BLOB_ID.matches(content.blobId)) throw AttachmentUnavailableException()
         val data = try {
@@ -1122,25 +1379,29 @@ class KumpelfunkClient(
             if (e.status == 404) throw AttachmentUnavailableException() else throw e
         }
         if (!sha256(data).contentEquals(content.sha256)) throw AttachmentUnavailableException()
-        val plain = try {
+        val kept = if (content is Content.Once) data else try {
             BlobCipher.decrypt(content.key, data)
         } catch (_: UndecryptableException) {
             throw AttachmentUnavailableException()
         }
-        whileWriting(name) { images.write(name, plain) }
+        whileWriting(name) { images.write(name, kept) }
+        // Vorgemerkt, falls das Löschen unten nicht klappt. Das hängt nur am Holen und verrät nichts über das Öffnen.
+        val once = content is Content.Once && Group.idOf(message.chat) == null
+        if (once) store.transaction { discardLater(content.blobId) }
         // Beim Laden gelöscht oder abgelaufen: Dann darf auch die Datei nicht bleiben, weder hier noch auf dem Server.
         val gone = store.messages(message.chat).none { !it.outgoing && it.id == message.id && it.content != Content.Deleted } || isOver(message)
         if (gone) images.delete(name)
         // In einer Gruppe brauchen die anderen die Datei noch. Der Server löscht sie nach 30 Tagen.
         // Hier liegt sie schon, also auch dann, wenn das Laden gerade abgebrochen wird.
-        if (Group.idOf(message.chat) == null) try {
+        if (once) withContext(NonCancellable) { discardPending(content.blobId) }
+        else if (Group.idOf(message.chat) == null) try {
             withContext(NonCancellable) { api.deleteBlob(content.blobId) }
         } catch (_: ApiRejected) {
         } catch (_: IOException) {
             // Der Server löscht es spätestens nach 30 Tagen selbst.
         }
         if (gone) throw AttachmentUnavailableException()
-        return plain
+        opened(kept)
     }
 
     /** Gibt die Kennung auf dem Server zurück. */
@@ -1150,12 +1411,13 @@ class KumpelfunkClient(
         val blobId = authorized { api.uploadBlob(data) }
         store.transaction {
             // Beim Hochladen gelöscht: Speichern brächte die Nachricht zurück.
-            if (stillThere(message.id)) store.saveMessage(message.copy(content = content.withBlob(blobId, key, sha256(data))))
+            if (stillThere(message.id)) store.saveMessage(store.outgoing(message.id)!!.copy(content = content.withBlob(blobId, key, sha256(data))))
         }
         return blobId
     }
 
-    private fun stillThere(id: String) = store.outgoing(id).let { it != null && it.content != Content.Deleted }
+    private fun stillThere(id: String) =
+        store.outgoing(id).let { it != null && it.content != Content.Deleted && (it.content as? Content.Once)?.gone != true }
 
     private suspend fun discardUpload(blobId: String) {
         try {
@@ -1237,11 +1499,14 @@ class KumpelfunkClient(
 
     private fun agreement(delivery: Delivery?) = delivery?.chat?.startsWith(StatusSharing.CHAT) == true
 
-    /** Treffen und Antworten gehen nicht an Blockierte und Ehemalige, auch wenn sie das erst nach dem Einreihen wurden. */
+    /** Treffen, Umfragen und Antworten darauf gehen nicht an Blockierte und Ehemalige, auch wenn sie das erst nach dem Einreihen wurden. */
     private fun unwanted(item: OutboxItem): Boolean {
         val delivery = store.delivery(item.messageId)
         val message = store.outgoing(delivery?.messageId ?: item.messageId) ?: return false
-        if (message.meeting == null && (message.content as? Content.Reaction)?.answer == null && delivery?.chat?.startsWith(MEETING) != true) return false
+        val reaction = message.content as? Content.Reaction
+        if (message.meeting == null && message.poll == null && reaction?.answer == null && reaction?.vote == null && reaction?.pollEnd != true &&
+            delivery?.chat?.startsWith(MEETING) != true
+        ) return false
         if (store.contact(item.chat)?.blocked == true) return true
         val group = delivery?.chat?.let(::groupOf).orEmpty()
         return group.isNotEmpty() && item.chat !in store.group(group)?.members.orEmpty()
@@ -1267,6 +1532,11 @@ class KumpelfunkClient(
         }
         if (unwanted(item)) {
             fail(item.messageId)
+            return true
+        }
+        val once = store.outgoing(store.delivery(item.messageId)?.messageId ?: item.messageId)
+        if (once != null && onceOver(once)) {
+            store.transaction { giveUpOnce(once) }
             return true
         }
         val waiting = store.delivery(item.messageId) ?: return false
@@ -1339,6 +1609,7 @@ class KumpelfunkClient(
         // Wie weit ein geändertes Treffen ist, sagt seine Änderung, nicht mehr der erste Vorschlag.
         if (message.meeting != null && changing(message)) return
         store.saveMessage(sentAs(message, state))
+        clearOnce(message.id)
         if (state in ARRIVED) dropOlderAnswers(message)
     }
 
@@ -1369,7 +1640,8 @@ class KumpelfunkClient(
             if (joins != null) store.saveContact(joins.copy(listed = true, request = false))
             // Vor der Nachricht, damit das Gegenüber gleich sieht, von wem sie ist.
             tellName(to)
-            val message = StoredMessage(id, to, true, content, MessageState.WAITING, clock.millis(), read = true)
+            val now = clock.millis()
+            val message = StoredMessage(id, to, true, content, MessageState.WAITING, now, read = true, expiresAt = sendLimit(content, now))
             store.saveMessage(message)
             store.putOutbox(OutboxItem(id, to, null))
             if (joins != null) renewPicture(to)
@@ -1610,12 +1882,14 @@ class KumpelfunkClient(
         store.transaction {
             // Ohne Empfänger gilt sie sofort als zugestellt.
             val state = combinedState(to.map { MessageState.WAITING })
-            store.saveMessage(sentAs(StoredMessage(id, chat, true, content, state, clock.millis(), read = true), state))
+            val now = clock.millis()
+            store.saveMessage(sentAs(StoredMessage(id, chat, true, content, state, now, read = true, expiresAt = sendLimit(content, now)), state))
             for (member in to) {
                 val envelope = UUID.randomUUID().toString()
                 store.saveDelivery(Delivery(envelope, chat, id, member, MessageState.WAITING))
                 store.putOutbox(OutboxItem(envelope, member, null))
             }
+            clearOnce(id)
         }
         outboxWake.trySend(Unit)
         return id
@@ -1655,6 +1929,7 @@ class KumpelfunkClient(
             occupied += item.chat
             api.send(frame)
         }
+        discardPending()
         return slowDown
     }
 
@@ -1897,6 +2172,7 @@ class KumpelfunkClient(
         if (state != MessageState.NOT_DELIVERED) store.outgoing(id)?.let {
             store.saveMessage(startExpiry(it))
             dropOlderAnswers(it)
+            clearOnce(id)
         }
         store.removeOutbox(id)
     }
@@ -2120,10 +2396,10 @@ class KumpelfunkClient(
                 api.send(ClientFrame.Ack(frame.from, frame.id))
                 passOnCalls()
                 // Videos sind groß. Die lädt erst der Chat, unterwegs nur auf Antippen. Von Unbekannten kommt gar nichts ungefragt.
-                if (message?.content is Content.Attachment && message.content !is Content.Video && !isRequest(message.chat)) {
+                if (message?.content is Content.Attachment && !message.content.isFilm && !isRequest(message.chat)) {
                     launch {
                         try {
-                            work { loadAttachment(message) }
+                            work { if (message.content is Content.Once) fetchOnce(message) else loadAttachment(message) }
                         } catch (_: AttachmentUnavailableException) {
                         } catch (_: ApiRejected) {
                         } catch (_: IOException) {
@@ -2239,7 +2515,7 @@ class KumpelfunkClient(
                             // Einträge und Hinweise schreibt nur das eigene Handy, Verwaltung gehört in eine Gruppe.
                             is Content.CallNotice, is Content.GroupNotice, is Content.GroupState, Content.GroupLeave, Content.Deleted,
                             -> Content.Unknown
-                            else -> it
+                            else -> arriving(it)
                         }
                     }
                 } catch (e: IllegalArgumentException) {
@@ -2322,6 +2598,12 @@ class KumpelfunkClient(
                     if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
                     return@transaction saveAnswer(frame.from, frame.id, frame.from, content)
                 }
+                if (content is Content.Reaction && (content.vote != null || content.pollEnd)) {
+                    store.markSeen(frame.from, frame.id, clock.millis())
+                    if (!listed) store.saveContact(store.contact(frame.from)!!.copy(listed = false))
+                    takePollReaction(frame.from, frame.id, frame.from, content)
+                    return@transaction null
+                }
                 if ((content is Content.Text || content is Content.Attachment || content == Content.Unknown) &&
                     store.wasSeen(frame.from, deletedMark(frame.from, frame.id))
                 ) {
@@ -2372,9 +2654,9 @@ class KumpelfunkClient(
     /** Was eine Gruppe oder das Bild eines Kontakts ändert, soll niemand mit einem unbestätigten Schlüssel können. */
     private fun needsTrust(content: Content): Boolean = when (content) {
         is Content.InGroup -> content.content is Content.GroupState || content.content is Content.GroupLeave ||
-            (content.content as? Content.Reaction)?.let { it.delete || it.answer != null } == true ||
+            (content.content as? Content.Reaction)?.let { it.delete || !it.isSmiley } == true ||
             (content.content as? Content.Text)?.meeting?.of != null
-        is Content.Reaction -> content.picture != null || content.name != null || content.delete || content.answer != null || content.interests != null
+        is Content.Reaction -> content.picture != null || content.name != null || content.delete || !content.isSmiley || content.interests != null
         is Content.Text -> content.meeting?.of != null
         is Content.Timer -> true
         else -> false
@@ -2394,7 +2676,7 @@ class KumpelfunkClient(
         val sender = HELD_FOR + key
         // Eine vorhandene bliebe für ihren alten Schlüssel vermerkt, nur mit neuem Inhalt.
         if (waiting.any { it.id == id } || isFull(waiting, sender)) return
-        store.saveMessage(StoredMessage(id, chat, false, content, MessageState.RECEIVED, clock.millis(), true, sender = sender))
+        store.saveMessage(limited(StoredMessage(id, chat, false, content, MessageState.RECEIVED, clock.millis(), true, sender = sender)))
     }
 
     /** Eine Flut unter einem falschen Schlüssel nimmt dem echten nicht den Platz, und was ohnehin verfällt, niemandem. */
@@ -2430,6 +2712,7 @@ class KumpelfunkClient(
             is Content.Reaction -> {
                 if (content.delete) applyDelete(username, username, content.target)
                 if (content.answer != null) saveAnswer(username, message.id, username, content)
+                takePollReaction(username, message.id, username, content)
                 content.picture?.let { receivePicture(username, it, listed) }
                 content.name?.let { receiveName(username, it) }
                 content.interests?.let { receiveInterests(username, it, listed) }
@@ -2457,7 +2740,7 @@ class KumpelfunkClient(
         val content = if (valid) reaction else Content.Reaction("", null)
         if (valid) for (old in store.reactions(chat)) {
             // Von einer ersetzten Reaktion soll keine Benachrichtigung stehen bleiben.
-            if (!old.outgoing && !old.read && old.sender == sender && (old.content as Content.Reaction).let { it.target == reaction.target && it.answer == null }) {
+            if (!old.outgoing && !old.read && old.sender == sender && (old.content as Content.Reaction).let { it.target == reaction.target && it.isSmiley }) {
                 store.saveMessage(old.copy(read = true))
             }
         }
@@ -2468,7 +2751,7 @@ class KumpelfunkClient(
 
     private fun save(frame: ServerFrame.Deliver, content: Content?, state: MessageState, unsettled: Boolean = false) =
         StoredMessage(frame.id, frame.from, false, content, state, clock.millis(), read = false, unsettled = unsettled)
-            .also(store::saveMessage)
+            .let(::limited).also(store::saveMessage)
 
     // --- Gruppen ---
 
@@ -2675,7 +2958,7 @@ class KumpelfunkClient(
         val sender = HELD_FOR + key
         // Eine vorhandene bliebe für ihren alten Schlüssel vermerkt, nur mit neuem Inhalt.
         if (store.hasIncoming(chat, id) || isFull(store.messages(chat), sender)) return
-        store.saveMessage(StoredMessage(id, chat, false, message, MessageState.RECEIVED, clock.millis(), true, sender = sender))
+        store.saveMessage(limited(StoredMessage(id, chat, false, message, MessageState.RECEIVED, clock.millis(), true, sender = sender)))
     }
 
     /** Was unter dem jetzt gültigen Schlüssel kam, erscheint. Alles andere war nie echt. */
@@ -2718,7 +3001,7 @@ class KumpelfunkClient(
         val now = clock.millis()
         // Vor dem Beitritt erscheint nichts. Ohne die Marke verfällt es auch dort.
         if (group.status == GroupStatus.INVITED) {
-            store.saveMessage(StoredMessage(id, HELD + group.id, false, content, MessageState.RECEIVED, now, true, sender = member))
+            store.saveMessage(limited(StoredMessage(id, HELD + group.id, false, content, MessageState.RECEIVED, now, true, sender = member)))
         }
         if (group.status != GroupStatus.ACTIVE) return null
         return StoredMessage(id, group.chat, false, null, MessageState.UNDECRYPTABLE, now, read = false).also(store::saveMessage)
@@ -2802,9 +3085,13 @@ class KumpelfunkClient(
         if (store.wasSeen(from, deletedMark(chat, id))) return null
         if (content is Content.Text && content.meeting?.of != null) return applyMeeting(chat, from, id, content)
         if (content is Content.Reaction && content.answer != null) return saveAnswer(chat, id, from, content)
+        if (content is Content.Reaction && !content.isSmiley) {
+            takePollReaction(chat, id, from, content)
+            return null
+        }
         if (content is Content.Reaction) return saveReaction(chat, id, from, content)
         return StoredMessage(id, chat, false, received(chat, id, content), MessageState.RECEIVED, clock.millis(), read = false, sender = from)
-            .also(store::saveMessage)
+            .let(::limited).also(store::saveMessage)
     }
 
     /**
@@ -2822,7 +3109,7 @@ class KumpelfunkClient(
             store.deleteMessage(it)
         }
         store.saveMessage(
-            StoredMessage(message.id, chat, false, message.content, MessageState.RECEIVED, clock.millis(), true, sender = "$HELD_FOR$from $key"),
+            limited(StoredMessage(message.id, chat, false, message.content, MessageState.RECEIVED, clock.millis(), true, sender = "$HELD_FOR$from $key")),
         )
         return null
     }
@@ -2952,6 +3239,9 @@ class KumpelfunkClient(
         private val ARRIVED = setOf(MessageState.SENT, MessageState.DELIVERED)
         private const val WEEK_MILLIS = 7L * 24 * 60 * 60 * 1000
         private const val KEEP_ANSWER_MILLIS = 30L * 24 * 60 * 60 * 1000
+        /** So lange lässt sich öffnen, was nur einmal anzusehen ist, und so lange wartet es beim Absender. */
+        private const val KEEP_ONCE_MILLIS = 14L * 24 * 60 * 60 * 1000
+        private const val KEEP_BLOB_MILLIS = 30L * 24 * 60 * 60 * 1000
         private const val MAX_HELD = 100
         private const val MAX_DISMISSED = 20
         private const val MAX_ID = 64

@@ -22,6 +22,8 @@ class VideoSender : ViewModel() {
         val max: Int = VideoPreparer.MAX_MILLIS,
         /** 0 bis 100, null solange nicht gesendet wird. */
         val progress: Int? = null, @param:StringRes val error: Int? = null,
+        /** Lässt sich nur einmal ansehen. */
+        val once: Boolean = false,
     )
 
     val draft = MutableStateFlow<Draft?>(null)
@@ -62,6 +64,8 @@ class VideoSender : ViewModel() {
             else it.copy(from = maxOf(start, end - it.max), to = end)
         }
     }
+
+    fun setOnce(once: Boolean) = draft.update { if (it?.progress == null) it?.copy(once = once) else it }
 
     fun show(preparer: VideoPreparer, atMillis: Int) {
         val uri = draft.value?.uri ?: return

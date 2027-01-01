@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.data
 
+import de.kumpelfunk.core.store.StoredMessage
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Contact
 
@@ -26,11 +27,13 @@ fun homeNow(contacts: List<Contact>, chats: List<ChatPreview>, lastContact: Map<
         friends.count { (it.addedAt ?: 0).let { added -> added > 0 && added > now - FRESH } },
         // Bei Gleichstand bleibt die Reihenfolge, sonst tauschten sie bei jeder Änderung die Plätze.
         friends.sortedByDescending { lastContact[it.username] ?: Long.MIN_VALUE }.take(ON_ORBIT),
-        chats.filter { it.last != null && (it.isGroup || it.username in names) }.take(RECENT).map { RecentChat(it, it.isGroup && it.concerns(shy)) },
+        chats.filter { it.last != null && (it.isGroup || it.username in names) }.take(RECENT).map { RecentChat(it, it.isGroup && it.last?.concerns { name -> name in shy } == true) },
     )
 }
 
-private fun ChatPreview.concerns(people: Set<String>): Boolean {
-    val content = last?.content
-    return last?.sender in people || content is Content.GroupNotice && content.names.any { it in people }
+/** Ob eine Nachricht in einer Gruppe jemanden von [people] verrät, als Absender oder in einem Hinweis. */
+internal fun StoredMessage.concerns(people: (String) -> Boolean): Boolean {
+    val notice = content as? Content.GroupNotice
+    // Beim Umbenennen steht dort der Name der Gruppe.
+    return sender?.let(people) == true || notice != null && notice.change != Content.GroupChange.RENAMED && notice.names.any(people)
 }

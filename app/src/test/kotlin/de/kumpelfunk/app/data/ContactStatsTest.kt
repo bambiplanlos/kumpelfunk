@@ -23,12 +23,12 @@ class ContactStatsTest {
         val stats = stats(
             message(Content.Text("Moin")), message(Content.Voice("b", none, none, 1, 1000)),
             message(Content.Image("b", none, none, 1, 1, 1)), message(Content.Video("b", none, none, 1, 1, 1, 1, none)),
-            message(Content.CallNotice(EndReason.HANGUP, 60)), message(Content.CallNotice(EndReason.MISSED)),
+            message(Content.Once("b", none, none, 1, 1, 1)), message(Content.CallNotice(EndReason.HANGUP, 60)), message(Content.CallNotice(EndReason.MISSED)),
             message(Content.Deleted), message(Content.Timer(60)), message(Content.Unknown), message(Content.Reaction("1", "👍")),
         )
-        assertEquals(listOf(2, 2, 2), listOf(stats.messages, stats.media, stats.calls))
-        assertEquals(6, stats.total)
-        assertEquals(4, stats.days.last(), "Anrufe stehen nicht im Verlauf der Nachrichten")
+        assertEquals(listOf(2, 3, 2), listOf(stats.messages, stats.media, stats.calls))
+        assertEquals(7, stats.total)
+        assertEquals(5, stats.days.last(), "Anrufe stehen nicht im Verlauf der Nachrichten")
     }
 
     @Test

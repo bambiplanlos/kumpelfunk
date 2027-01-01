@@ -195,13 +195,11 @@ private fun WithWhom(
     val context = LocalContext.current
     val people by remember { container.store.observeContacts() }.collectAsStateWithLifecycle(emptyList())
     val all by remember { container.store.observeGroups() }.collectAsStateWithLifecycle(emptyList())
-    val own = ownUsername(container)
     val friends = people.filter { !it.blocked }
     val rounds = all.filter { it.status == GroupStatus.ACTIVE && !it.hidden }
     // Auch der offene versteckte Chat, von dem aus man hierher kam.
     val group = all.firstOrNull { it.chat == target }
     val contact by remember(target) { container.store.observeContact(target.orEmpty()) }.collectAsStateWithLifecycle(null)
-    val members by remember(target) { container.store.observeMembers(target?.let(ChatGroup::idOf)) }.collectAsStateWithLifecycle(null)
     if (fixed != null) {
         if (group != null) GroupRow(group) else contact?.let { PersonRow(it, null, Modifier) }
     } else {
@@ -217,14 +215,22 @@ private fun WithWhom(
             )
         }
     }
+    StrangersWarning(container, group)
+    val timer = if (group != null) group.timer else contact?.timer
+    if (timer != null && System.currentTimeMillis() + timer * 1000L < at) Warning(stringResource(R.string.meeting_vanishes, timerLabel(context, timer)))
+}
+
+/** Wie viele in [group] das sehen, die man nicht kennt. */
+@Composable
+internal fun StrangersWarning(container: AppContainer, group: ChatGroup?) {
+    val own = ownUsername(container)
+    val members by remember(group?.id) { container.store.observeMembers(group?.id) }.collectAsStateWithLifecycle(null)
     val strangers = if (group == null || own.isEmpty()) 0 else members?.let { known ->
         // Versteckte zählen wie Fremde. Sonst verriete die Zahl, dass man sie kennt.
         val friendly = known.filter { it.listed && !it.request && !it.hidden }.map { it.username }
         group.members.count { it != own && it !in friendly }
     } ?: 0
     if (strangers > 0) Warning(pluralStringResource(R.plurals.meeting_strangers, strangers, strangers))
-    val timer = if (group != null) group.timer else contact?.timer
-    if (timer != null && System.currentTimeMillis() + timer * 1000L < at) Warning(stringResource(R.string.meeting_vanishes, timerLabel(context, timer)))
 }
 
 @Composable

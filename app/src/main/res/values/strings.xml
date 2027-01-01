@@ -233,7 +233,7 @@
     <string name="reset_explain">Dafür werden alle Chats und Kontakte auf diesem Handy gelöscht. Du brauchst eine neue Einladung.</string>
     <string name="reset_confirm">Löschen und neu anmelden</string>
 
-    <string name="media_send">Foto, Video oder Treffen senden</string>
+    <string name="media_send">Foto, Video und mehr senden</string>
     <string name="media_pick">Aus der Galerie</string>
     <string name="media_record">Video aufnehmen</string>
     <string name="video_send">Senden</string>
@@ -408,7 +408,7 @@
     <string name="backup_never">Noch keine Sicherung</string>
     <string name="backup_last">Letzte Sicherung: %1$s</string>
     <string name="backup_due">Zeit für eine neue Sicherung</string>
-    <string name="backup_explain">Alles kommt verschlüsselt in eine Datei: Chats, Bilder, Kontakte, Gruppen und dein Konto. Du bestimmst, wo sie liegt, am besten nicht nur auf diesem Handy. Auf unseren Server kommt sie nie.</string>
+    <string name="backup_explain">Alles kommt verschlüsselt in eine Datei: Chats, Bilder, Kontakte, Gruppen und dein Konto. Videos und alles zum einmaligen Ansehen sind nicht dabei. Du bestimmst, wo sie liegt, am besten nicht nur auf diesem Handy. Auf unseren Server kommt sie nie.</string>
     <string name="backup_now">Jetzt sichern</string>
     <string name="backup_running">Sicherung läuft. Lass die App bitte offen.</string>
     <string name="backup_done">Fertig. Die Sicherung ist gespeichert und geprüft.</string>
@@ -731,4 +731,50 @@
     <string name="link_action">Link öffnen: %1$s</string>
     <string name="share_title">Teilen mit</string>
     <string name="share_hint">Gesendet wird erst, wenn du im Chat auf Senden tippst.</string>
+
+    <!-- Einmal ansehen -->
+    <string name="photo_title">Foto senden</string>
+    <string name="once">Einmal ansehen</string>
+    <string name="once_hint">Nach dem Schließen ist es weg.</string>
+    <string name="once_limits">Geht nur, wenn dein Kumpel Version 1.22 oder neuer hat. Ein Foto mit einem zweiten Handy können wir nicht verhindern.</string>
+    <string name="once_photo">Foto, einmal ansehen</string>
+    <string name="once_video">Video, einmal ansehen</string>
+    <string name="once_tap">Einmal ansehen, antippen</string>
+    <string name="once_gone">Angesehen und gelöscht</string>
+    <string name="once_loading">Lädt …</string>
+    <string name="once_load">Antippen zum Laden</string>
+    <string name="once_retry">Nicht geladen. Noch einmal versuchen</string>
+    <string name="once_lost">Nicht mehr verfügbar</string>
+    <string name="once_closing">Beim Schließen wird es gelöscht</string>
+    <string name="state_not_delivered_final">Nicht zugestellt</string>
+
+    <!-- Umfragen -->
+    <string name="poll">Umfrage</string>
+    <string name="poll_text">Umfrage: %1$s</string>
+    <string name="poll_fallback">Umfrage: %1$s. Abstimmen geht ab Version 1.22.</string>
+    <string name="poll_new">Neue Umfrage</string>
+    <string name="poll_question">Frage</string>
+    <string name="poll_option">Antwort %1$d</string>
+    <string name="poll_more">Noch eine Antwort</string>
+    <string name="poll_same">Zwei Antworten sind gleich.</string>
+    <string name="poll_many_switch">Mehrere Antworten</string>
+    <string name="poll_many_hint">Jeder darf mehr als eine wählen.</string>
+    <string name="poll_many">Mehrere Antworten möglich</string>
+    <string name="poll_group_hint">In der Gruppe sieht jeder, wer wie gestimmt hat.</string>
+    <string name="poll_versions">Abstimmen geht ab Version 1.22, ältere zeigen die Umfrage als Text.</string>
+    <string name="poll_send">Umfrage senden</string>
+    <string name="poll_no_votes">Noch keine Stimme</string>
+    <plurals name="poll_voters">
+        <item quantity="one">Einer hat abgestimmt</item>
+        <item quantity="other">%1$d haben abgestimmt</item>
+    </plurals>
+    <string name="poll_who">Wer wie?</string>
+    <string name="poll_nobody">Niemand</string>
+    <string name="poll_end">Beenden</string>
+    <string name="poll_end_question">Umfrage beenden?</string>
+    <string name="poll_end_explain">Danach zählt keine neue Stimme mehr. Zurücknehmen lässt sich das nicht.</string>
+    <string name="poll_closed">Beendet</string>
+
+    <!-- Treffer von jemandem, der nicht auffallen soll -->
+    <string name="search_concealed">Nachricht</string>
 </resources>

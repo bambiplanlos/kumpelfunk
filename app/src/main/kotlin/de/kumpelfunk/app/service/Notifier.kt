@@ -1,5 +1,8 @@
 package de.kumpelfunk.app.service
 
+import de.kumpelfunk.app.data.concerns
+import de.kumpelfunk.app.ui.onceText
+import de.kumpelfunk.app.ui.shortText
 import android.annotation.SuppressLint
 import android.app.KeyguardManager
 import android.app.NotificationChannel
@@ -17,7 +20,6 @@ import de.kumpelfunk.app.ui.MainActivity
 import de.kumpelfunk.app.ui.callNotice
 import de.kumpelfunk.app.ui.groupNotice
 import de.kumpelfunk.app.ui.meetingClock
-import de.kumpelfunk.app.ui.meetingText
 import de.kumpelfunk.app.ui.timerNotice
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.store.Group
@@ -61,8 +63,8 @@ class Notifier(
             val style = NotificationCompat.MessagingStyle(Person.Builder().setName(context.getString(R.string.me)).build())
             if (Group.idOf(chat) != null) style.setConversationTitle(title(chat)).setGroupConversation(true)
             for (message in unread.takeLast(MAX_LINES)) {
-                // Wer versteckt ist, dessen Treffen und Antworten stehen auch in einer sichtbaren Gruppe nur im Chat.
-                val shy = message.sender?.let(hidden) == true && ((message.content as? Content.Text)?.meeting != null || (message.content as? Content.Reaction)?.answer != null)
+                // Wer versteckt ist, steht auch in einer sichtbaren Gruppe nur im Chat.
+                val shy = message.concerns(hidden)
                 val name = message.sender?.takeUnless { shy } ?: chat
                 style.addMessage(if (shy) context.getString(R.string.notification_message) else text(message), message.timestamp, Person.Builder().setName(title(name)).setKey(name).build())
             }
@@ -134,7 +136,8 @@ class Notifier(
 
     private fun text(message: StoredMessage): String = when (val content = message.content) {
         // Mit eingeschaltetem Benachrichtigungsverlauf überlebte der Text sonst die Nachricht.
-        is Content.Text -> if (content.expiresAfter != null) context.getString(R.string.notification_message) else (content.meeting?.let { meetingText(context, it) } ?: content.text).take(MAX_TEXT)
+        is Content.Text -> if (content.expiresAfter != null) context.getString(R.string.notification_message) else shortText(context, content).take(MAX_TEXT)
+        is Content.Once -> onceText(context, content)
         is Content.Image -> context.getString(R.string.chats_photo)
         is Content.Video -> context.getString(R.string.chats_video)
         is Content.Voice -> context.getString(R.string.chats_voice)

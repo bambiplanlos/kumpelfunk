@@ -18,6 +18,7 @@ import de.kumpelfunk.core.call.EndReason
 import de.kumpelfunk.core.content.Answer
 import de.kumpelfunk.core.content.Content
 import de.kumpelfunk.core.content.Meeting
+import de.kumpelfunk.core.content.Poll
 import de.kumpelfunk.core.crypto.SignalCryptoEngine
 import de.kumpelfunk.core.store.Contact
 import de.kumpelfunk.core.store.InMemoryKumpelfunkStore
@@ -436,5 +437,36 @@ class NotifierTest {
         assertFalse("carl" in text || "Ist bei deinem" in text, text)
         assertTrue("bob: Treffen: GRILLEN" in text, text)
         assertEquals(3, text.split("Neue Nachricht").size, text)
+    }
+
+    /** Auch in einer sichtbaren Gruppe fällt niemand Verstecktes auf, auch nicht durch Gruppenhinweise. */
+    @Test
+    fun versteckteStehenInGruppenNieMitNameOderText() {
+        var hidden = setOf("carl")
+        val shy = Notifier(context, revealingLockScreen = { false }, hidden = { it in hidden }, title = { if (it == "#g") "Stammtisch" else it }, detail = { NotificationDetail.NAME_AND_TEXT })
+        val said = secret.copy(id = "8", chat = "#g", sender = "carl")
+        val photo = said.copy(id = "9", content = Content.Image("b", ByteArray(0), ByteArray(0), 1, 1, 1))
+        val added = secret.copy(id = "10", chat = "#g", sender = "bob", content = Content.GroupNotice(Content.GroupChange.ADDED, listOf("carl")))
+        val open = secret.copy(id = "11", chat = "#g", sender = "bob", content = Content.Text("Moin"))
+        val all = listOf(said, photo, added, open)
+        shy.update("#g", all)
+        val text = everything(shown().getValue("#g"))
+        assertFalse("carl" in text || "GEHEIM" in text || "Foto" in text, text)
+        assertTrue("bob: Moin" in text, text)
+        assertEquals(3, text.split("Stammtisch: Neue Nachricht").size - 1, text)
+        // Erst später versteckt: Was schon dasteht, wird sofort neutral.
+        hidden = setOf("bob")
+        shy.refresh { all }
+        assertFalse("Moin" in everything(shown().getValue("#g")))
+    }
+
+    @Test
+    fun einmalUndUmfrageHabenEigeneWorte() {
+        val photo = secret.copy(id = "7", content = Content.Once("b", ByteArray(0), ByteArray(0), 1, 1, 1))
+        val poll = secret.copy(id = "8", content = Content.Text("ALTER-TEXT", poll = Poll("Was grillen wir?", listOf("a", "b"))))
+        notifier.update("bob", listOf(photo, poll))
+        val text = everything(shown().getValue("bob"))
+        assertTrue("Foto, einmal ansehen" in text && "Umfrage: Was grillen wir?" in text, text)
+        assertFalse("ALTER-TEXT" in text, text)
     }
 }

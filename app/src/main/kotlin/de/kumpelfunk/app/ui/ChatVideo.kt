@@ -1,5 +1,12 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.SurfaceTexture
@@ -321,32 +328,39 @@ internal fun VideoPlayer(
 private val MOVIE: AudioAttributes = AudioAttributes.Builder()
     .setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_MOVIE).build()
 
-/** Zeigt das gewählte Video, lässt es kürzen und sendet es. */
+/** Zeigt das gewählte Video, lässt es kürzen und sendet es. Mit [mayOnce] gibt es den Schalter „Einmal ansehen“. */
 @Composable
-fun VideoDraft(sender: VideoSender, preparer: VideoPreparer, action: Int = R.string.video_send, onSend: () -> Unit) {
+fun VideoDraft(sender: VideoSender, preparer: VideoPreparer, action: Int = R.string.video_send, mayOnce: Boolean = false, onSend: () -> Unit) {
     val state by sender.draft.collectAsStateWithLifecycle()
     val draft = state ?: return
     FullScreenDialog(sender::close, dismissOnClickOutside = false) {
-        Column(
-            Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(16.dp),
+        BoxWithConstraints(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding().padding(16.dp)) { val room = maxHeight; Column(
+            Modifier.fillMaxSize(),
             Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally,
         ) {
             Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
                 draft.frame?.let { Image(it.asImageBitmap(), stringResource(R.string.chats_video), Modifier.fillMaxSize(), contentScale = ContentScale.Fit) }
                     ?: CircularProgressIndicator()
             }
-            if (draft.durationMillis > 0) {
-                val busy = draft.progress != null
-                Text(
-                    stringResource(R.string.video_part, videoTime(draft.from), videoTime(draft.to), videoTime(draft.to - draft.from)),
-                    color = Color.White,
-                )
-                if (draft.durationMillis > draft.max) Text(stringResource(if (draft.max == VideoPreparer.MAX_MILLIS) R.string.video_max else R.string.moment_video_max), color = Color.White, textAlign = TextAlign.Center)
-                RangeSlider(
-                    draft.from.toFloat()..draft.to.toFloat(), { sender.select(it.start.toInt(), it.endInclusive.toInt()) },
-                    Modifier.testTag("videoRange"), enabled = !busy, valueRange = 0f..draft.durationMillis.toFloat(),
-                    onValueChangeFinished = { sender.draft.value?.let { sender.show(preparer, it.from) } },
-                )
+            // Auf kleinen Bildschirmen rollt das hier, damit die Knöpfe darunter immer zu sehen sind.
+            Column(Modifier.heightIn(max = room * .45f).verticalScroll(rememberScrollState()), Arrangement.spacedBy(12.dp), Alignment.CenterHorizontally) {
+                if (draft.durationMillis > 0) {
+                    val busy = draft.progress != null
+                    Text(
+                        stringResource(R.string.video_part, videoTime(draft.from), videoTime(draft.to), videoTime(draft.to - draft.from)),
+                        color = Color.White,
+                    )
+                    if (draft.durationMillis > draft.max) Text(stringResource(if (draft.max == VideoPreparer.MAX_MILLIS) R.string.video_max else R.string.moment_video_max), color = Color.White, textAlign = TextAlign.Center)
+                    RangeSlider(
+                        draft.from.toFloat()..draft.to.toFloat(), { sender.select(it.start.toInt(), it.endInclusive.toInt()) },
+                        Modifier.testTag("videoRange"), enabled = !busy, valueRange = 0f..draft.durationMillis.toFloat(),
+                        onValueChangeFinished = { sender.draft.value?.let { sender.show(preparer, it.from) } },
+                    )
+                }
+                if (mayOnce && draft.durationMillis > 0) CompositionLocalProvider(LocalContentColor provides Color.White) {
+                    OnceSwitch(draft.once, draft.progress == null, sender::setOnce)
+                    if (draft.once) Text(stringResource(R.string.once_limits), style = MaterialTheme.typography.bodySmall)
+                }
             }
             draft.error?.let { Text(stringResource(it), color = Color(0xFFFFB4AB), textAlign = TextAlign.Center) }
             draft.progress?.let {
@@ -357,6 +371,6 @@ fun VideoDraft(sender: VideoSender, preparer: VideoPreparer, action: Int = R.str
                 TextButton(sender::close) { Text(stringResource(R.string.cancel), color = Color.White) }
                 Button(onSend, enabled = draft.progress == null && draft.to > 0) { Text(stringResource(action)) }
             }
-        }
+        } }
     }
 }

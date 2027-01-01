@@ -46,7 +46,7 @@ class AttachmentLoads(
     /** Alles Veränderliche gehört unter die Sperre von [running]. */
     private class Loading(message: StoredMessage, var reason: LoadReason) {
         val key = Triple(message.chat, message.outgoing, message.id)
-        val video = message.content is Content.Video
+        val video = message.content?.isFilm == true
         val turn = CompletableDeferred<Unit>()
         lateinit var result: Deferred<ByteArray>
         var waiting = 0

@@ -73,7 +73,8 @@ class StoreScreenshots {
     @get:Rule
     val compose = createComposeRule(testContext())
     private val screen = TestScreen(compose)
-    private val container by lazy { testContainer(FakeServerApi(), registeredAs = "steiger_tom") }
+    private val api = FakeServerApi()
+    private val container by lazy { testContainer(api, registeredAs = "steiger_tom") }
 
     @Before
     fun onlyOnRequest() = assumeTrue(InstrumentationRegistry.getArguments().getString("screenshots") == "ja")
@@ -335,7 +336,7 @@ class StoreScreenshots {
             compose.onNodeWithText("kathrin").performClick()
             compose.await("Moin! Schick mal das Video von gestern.")
             save("m1_chat")
-            compose.onNodeWithContentDescription("Foto, Video oder Treffen senden").performClick()
+            compose.onNodeWithContentDescription("Foto, Video und mehr senden").performClick()
             compose.await("Video aufnehmen")
             save("m2_menue", compose.onNode(androidx.compose.ui.test.isPopup()))
             compose.onNodeWithText("Video aufnehmen").assertExists()
@@ -589,6 +590,131 @@ class StoreScreenshots {
             compose.back()
             compose.back()
         }
+    }
+
+    /** Ein gemaltes Winterbild, damit kein echtes gebraucht wird. */
+    private fun winter(): ByteArray {
+        val image = Bitmap.createBitmap(1200, 1600, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(image)
+        val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        fun gradient(top: Float, bottom: Float, vararg colors: Int) {
+            paint.shader = android.graphics.LinearGradient(0f, top, 0f, bottom, colors, null, android.graphics.Shader.TileMode.CLAMP)
+            canvas.drawRect(0f, top, 1200f, bottom, paint)
+        }
+        gradient(0f, 950f, 0xFF27406F.toInt(), 0xFFE58A6B.toInt(), 0xFFFFD9A0.toInt())
+        gradient(950f, 1600f, 0xFFF3C9A8.toInt(), 0xFF8FB4D6.toInt(), 0xFFEAF3FB.toInt())
+        paint.shader = null
+        paint.color = 0xFFFFF1CC.toInt()
+        canvas.drawCircle(820f, 800f, 90f, paint)
+        for (x in 0..1200 step 75) {
+            val height = 190f + (x * 37 % 170)
+            paint.color = if (x % 2 == 0) 0xFF1D2F4A.toInt() else 0xFF2A4163.toInt()
+            canvas.drawPath(android.graphics.Path().apply { moveTo(x - 75f, 960f); lineTo(x.toFloat(), 960f - height); lineTo(x + 75f, 960f); close() }, paint)
+        }
+        return java.io.ByteArrayOutputStream().also { image.compress(Bitmap.CompressFormat.JPEG, 92, it) }.toByteArray()
+    }
+
+    /** Einmal ansehen und Umfragen in 1.22. */
+    @Test
+    fun einmalUndUmfragen() {
+        val store = container.store
+        val now = System.currentTimeMillis()
+        val me = store.username()!!
+        for ((name, title) in listOf("lena_m" to "Lena", "sven_k" to "Sven", "tina_w" to "Tina", "ben_r" to "Ben")) store.saveContact(Contact(name, name = title, verified = name == "lena_m"))
+        // Ohne sie gälte die eigene Stimme als nicht zugestellt.
+        for (name in listOf("lena_m", "sven_k", "tina_w", "ben_r")) api.addUser(name)
+        // Steht in einer sichtbaren Gruppe und darf in der Liste nicht auffallen.
+        store.saveContact(Contact("geheim", hidden = true))
+        val group = Group("g1", "Stammtisch", listOf(me, "lena_m", "sven_k", "tina_w", "ben_r"), "sven_k", 1, status = GroupStatus.ACTIVE).also(store::saveGroup).chat
+        val hikers = Group("g2", "Wanderfreunde", listOf(me, "lena_m", "geheim"), "lena_m", 1, status = GroupStatus.ACTIVE).also(store::saveGroup).chat
+        store.saveMessage(StoredMessage("w1", hikers, false, Content.Text("Darf man nicht lesen"), MessageState.RECEIVED, now - 120_000, false, sender = "geheim"))
+        fun once(id: String, own: Boolean, gone: Boolean, minutesAgo: Int, millis: Int = 0) {
+            val (key, data) = de.kumpelfunk.core.crypto.BlobCipher.encrypt(winter())
+            val until = now + 86_400_000
+            val message = StoredMessage(
+                id, "lena_m", own,
+                Content.Once(id.repeat(43).take(43), if (gone) ByteArray(0) else key, java.security.MessageDigest.getInstance("SHA-256").digest(data), data.size, 1200, 1600, millis, until = until, gone = gone),
+                if (own) MessageState.DELIVERED else MessageState.RECEIVED, now - minutesAgo * 60_000L, true, until,
+            )
+            api.blobs[id.repeat(43).take(43)] = data
+            store.saveMessage(message)
+        }
+        say("lena_m", "Rate mal, wo ich gerade bin", own = false, minutesAgo = 9)
+        once("a", own = false, gone = true, minutesAgo = 8)
+        say("lena_m", "Schön da! Ich hab auch was", own = true, minutesAgo = 6)
+        once("b", own = true, gone = false, minutesAgo = 5)
+        once("c", own = false, gone = false, minutesAgo = 2)
+        fun poll(id: String, closed: Boolean = false, own: Boolean = false, many: Boolean = false, question: String, vararg options: String) = store.saveMessage(StoredMessage(
+            id, group, own, Content.Text("x", poll = de.kumpelfunk.core.content.Poll(question, options.toList(), many, closed)),
+            if (own) MessageState.DELIVERED else MessageState.RECEIVED, now - 400_000, true, sender = if (own) null else "sven_k",
+        ))
+        fun vote(id: String, who: String, vararg choice: Int) = store.saveMessage(StoredMessage(
+            "v-$id-$who", group, false, Content.Reaction(id, null, vote = de.kumpelfunk.core.content.Vote(choice.toList())), MessageState.RECEIVED, now - 300_000, true, sender = who,
+        ))
+        poll("p1", question = "Was grillen wir?", options = arrayOf("Bratwurst", "Steak", "Gemüsespieße"))
+        for ((who, choice) in listOf("sven_k" to 0, "lena_m" to 1, "tina_w" to 0)) vote("p1", who, choice)
+        poll("p2", own = true, many = true, question = "Wann passt es euch?", options = arrayOf("Freitag", "Samstag"))
+        vote("p2", "ben_r", 0, 1)
+        vote("p2", "tina_w", 1)
+        val photo = winter()
+        val drawn = android.graphics.BitmapFactory.decodeByteArray(photo, 0, photo.size)
+        var page by mutableStateOf("app")
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) {
+            when (page) {
+                "app" -> KumpelfunkRoot(container)
+                "foto" -> WithBackdrop(container, false, glow = container.settings.style.value in listOf(AppStyle.AURORA, AppStyle.NEON)) {
+                    PhotoPage(PhotoSender.Draft(de.kumpelfunk.app.images.PreparedImage(photo, 1200, 1600), drawn, once = true), {}, {}) {}
+                }
+                else -> CompositionLocalProvider(LocalNames provides mapOf("lena_m" to "Lena")) {
+                    OnceView(OnceViewer.Shown(store.messages("lena_m").last(), store.messages("lena_m").last().content as Content.Once, drawn, null)) {}
+                }
+            }
+        } } }
+        fun tap(tag: String) {
+            compose.waitUntil(WAIT) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+            compose.onNodeWithTag(tag).performClick()
+        }
+        for (style in listOf(AppStyle.AURORA, AppStyle.NEON, AppStyle.SEAM)) {
+            container.settings.setStyle(style)
+            page = "app"
+            tap("tab/chats")
+            compose.await("Wanderfreunde")
+            compose.await("Neue Nachricht")
+            save("neu122_${style}_1_liste")
+            compose.onNodeWithText("Lena").performClick()
+            compose.await("Einmal ansehen, antippen")
+            save("neu122_${style}_2_einmal_chat")
+            compose.back()
+            compose.await("Stammtisch")
+            compose.onNodeWithText("Stammtisch").performClick()
+            compose.await("Was grillen wir?")
+            if (style == AppStyle.AURORA) { compose.settle(); tap("vote/p1/1"); compose.await("4 haben abgestimmt"); Thread.sleep(1_500); compose.settle(); compose.await("4 haben abgestimmt") }
+            save("neu122_${style}_3_umfrage")
+            tap("pollWho/p1")
+            compose.waitUntil(WAIT) { compose.onAllNodesWithTag("pollVoters").fetchSemanticsNodes().isNotEmpty() }
+            save("neu122_${style}_4_wer_wie", compose.onNode(isDialog()))
+            compose.onNodeWithText("OK").performClick()
+            compose.onNodeWithContentDescription("Foto, Video und mehr senden").performClick()
+            compose.await("Umfrage")
+            compose.onNodeWithText("Umfrage").performClick()
+            for ((tag, text) in listOf("pollQuestion" to "Wer bringt was mit?", "pollOption/0" to "Salat", "pollOption/1" to "Getränke")) {
+                compose.waitUntil(WAIT) { compose.onAllNodesWithTag(tag).fetchSemanticsNodes().isNotEmpty() }
+                compose.onNodeWithTag(tag).fetchSemanticsNode().config[androidx.compose.ui.semantics.SemanticsActions.SetText].let { set ->
+                    compose.runOnUiThread { set.action!!(androidx.compose.ui.text.AnnotatedString(text)) }
+                }
+            }
+            SystemClock.sleep(600)
+            save("neu122_${style}_5_neue_umfrage")
+            compose.back()
+            compose.await("Was grillen wir?")
+            compose.back()
+            page = "foto"
+            compose.await("Foto senden")
+            save("neu122_${style}_6_foto_senden")
+        }
+        page = "offen"
+        compose.await("Beim Schließen wird es gelöscht")
+        save("neu122_7_offen")
     }
 
     @Test

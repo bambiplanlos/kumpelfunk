@@ -36,6 +36,12 @@ internal const val SHARE = "share"
 /** Dahinter der Chat, zu dem das Treffen gehört, und zum Ändern dessen Kennung. Ohne beides wählt man selbst. */
 internal const val MEETING = "meeting/"
 
+/** Dahinter der Chat, für den die Umfrage ist. */
+internal const val POLL = "poll/"
+
+/** Angefangenes, von dem nach dem Verlassen nichts im gemerkten Zustand bleiben soll. */
+internal fun isDraft(route: String) = route.startsWith(MEETING) || route.startsWith(POLL)
+
 /** Hier stehen die Leiste und nie etwas Verstecktes. Wer hierher kommt, hat den versteckten Bereich verlassen. */
 val MAIN_PAGES = setOf(START, CHATS, CALENDAR, CONTACTS, SETTINGS)
 
@@ -57,6 +63,7 @@ fun backFrom(route: String, from: String?, toHidden: Boolean, glows: Boolean): S
         route == BACKUP || route.startsWith(SETTINGS_PAGE) -> SETTINGS
         route.startsWith(OWN_CODE) -> route.removePrefix(OWN_CODE)
         route.startsWith(WALLPAPER) -> CONTACT + route.removePrefix(WALLPAPER)
+        route.startsWith(POLL) -> CHAT + route.removePrefix(POLL)
         route == MEETING -> CALENDAR
         route.startsWith(MEETING) -> CHAT + route.removePrefix(MEETING).substringBefore('/')
         route.startsWith(CHAT) && toHidden -> HIDDEN

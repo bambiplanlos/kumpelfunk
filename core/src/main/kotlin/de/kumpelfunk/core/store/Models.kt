@@ -56,7 +56,8 @@ fun cleanNickname(text: String): String? = cleanLine(text, MAX_NICKNAME)
 /** Eine Zeile ohne Steuer- und Richtungszeichen, höchstens [max] lang. */
 fun cleanLine(text: String, max: Int): String? = text
     .filterNot { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() || it == '\u2028' || it == '\u2029' }
-    .trim().let { if (it.length > max) it.take(max).trimEnd().dropLastWhile(Char::isHighSurrogate) else it }.ifEmpty { null }
+    // Auch ein Eingabefeld kann schon mitten in einem Emoji abgeschnitten haben.
+    .trim().take(max).dropLastWhile(Char::isHighSurrogate).trimEnd().ifEmpty { null }
 
 const val MAX_NICKNAME = 40
 const val MAX_INTERESTS = 5
@@ -157,8 +158,8 @@ fun currentReactions(rows: List<StoredMessage>): Map<String, Reactions> {
     val result = mutableMapOf<String, Reactions>()
     for (row in rows) {
         val reaction = row.content as? Content.Reaction ?: continue
-        // Die Antwort auf ein Treffen ist kein Smiley und nimmt auch keins zurück.
-        if (reaction.answer != null) continue
+        // Die Antwort auf ein Treffen oder eine Umfrage ist kein Smiley und nimmt auch keins zurück.
+        if (!reaction.isSmiley) continue
         // Kam sie nicht an, gilt weiter die vorige.
         if (row.state == MessageState.NOT_DELIVERED) continue
         val known = result[reaction.target] ?: Reactions()

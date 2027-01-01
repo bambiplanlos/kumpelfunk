@@ -108,35 +108,36 @@ fun ChatImage(container: AppContainer, message: StoredMessage, content: Content.
 @Composable
 private fun ImageViewer(container: AppContainer, message: StoredMessage, onClose: () -> Unit) {
     val loaded by produceState<Loaded?>(null, message.id) { value = load(container, message, 2048, LoadReason.TAPPED) }
-    var zoom by remember { mutableFloatStateOf(1f) }
-    var offset by remember { mutableStateOf(Offset.Zero) }
     FullScreenDialog(onClose) {
-        Box(
-            Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) {
-                detectTransformGestures { _, pan, change, _ ->
-                    zoom = (zoom * change).coerceIn(1f, 5f)
-                    offset = if (zoom == 1f) Offset.Zero else Offset(
-                        (offset.x + pan.x).coerceIn(-size.width * (zoom - 1) / 2, size.width * (zoom - 1) / 2),
-                        (offset.y + pan.y).coerceIn(-size.height * (zoom - 1) / 2, size.height * (zoom - 1) / 2),
-                    )
-                }
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            (loaded as? Loaded.Ready)?.let {
-                Image(
-                    it.bitmap.asImageBitmap(), stringResource(R.string.image_large),
-                    Modifier.fillMaxSize().graphicsLayer {
-                        scaleX = zoom
-                        scaleY = zoom
-                        translationX = offset.x
-                        translationY = offset.y
-                    },
-                )
-            }
+        Box(Modifier.fillMaxSize().background(Color.Black), Alignment.Center) {
+            (loaded as? Loaded.Ready)?.let { ZoomableImage(it.bitmap) }
             IconButton(onClose, Modifier.align(Alignment.TopEnd).safeDrawingPadding()) {
                 Icon(Icons.Default.Close, stringResource(R.string.close), tint = Color.White)
             }
         }
     }
+}
+
+/** Füllt den Platz und lässt sich mit zwei Fingern vergrößern. */
+@Composable
+internal fun ZoomableImage(bitmap: Bitmap) {
+    var zoom by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    Image(
+        bitmap.asImageBitmap(), stringResource(R.string.image_large),
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            detectTransformGestures { _, pan, change, _ ->
+                zoom = (zoom * change).coerceIn(1f, 5f)
+                offset = if (zoom == 1f) Offset.Zero else Offset(
+                    (offset.x + pan.x).coerceIn(-size.width * (zoom - 1) / 2, size.width * (zoom - 1) / 2),
+                    (offset.y + pan.y).coerceIn(-size.height * (zoom - 1) / 2, size.height * (zoom - 1) / 2),
+                )
+            }
+        }.graphicsLayer {
+            scaleX = zoom
+            scaleY = zoom
+            translationX = offset.x
+            translationY = offset.y
+        },
+    )
 }

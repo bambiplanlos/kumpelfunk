@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.ui
 
+import androidx.compose.ui.window.SecureFlagPolicy
 import de.kumpelfunk.app.data.AppStyle
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.material.icons.filled.CheckCircle
@@ -227,9 +228,9 @@ fun ConnectionBanner(container: AppContainer) {
  * Nur die Größe zu setzen reicht nicht, die überschreibt Compose bei jedem Layout.
  */
 @Composable
-fun FullScreenDialog(onClose: () -> Unit, dismissOnClickOutside: Boolean = true, content: @Composable () -> Unit) {
+fun FullScreenDialog(onClose: () -> Unit, dismissOnClickOutside: Boolean = true, secure: Boolean = false, content: @Composable () -> Unit) {
     val full = Build.VERSION.SDK_INT >= 35
-    Dialog(onClose, DialogProperties(dismissOnClickOutside = dismissOnClickOutside, usePlatformDefaultWidth = false, decorFitsSystemWindows = !full)) {
+    Dialog(onClose, DialogProperties(dismissOnClickOutside = dismissOnClickOutside, securePolicy = if (secure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit, usePlatformDefaultWidth = false, decorFitsSystemWindows = !full)) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
         if (full) SideEffect {
             window?.attributes = window?.attributes?.apply {

@@ -119,7 +119,8 @@ class Backups(
             // Und vergangene Treffen sollen nirgends zum Protokoll werden.
             val now = clock.millis()
             val (kept, vanishing) = all.partition {
-                it.expiresAt == null && it.content?.expiresAfter == null && ((it.content as? Content.Text)?.meeting?.at ?: now) >= now
+                // Auch nicht, was sich nur einmal ansehen lassen soll.
+                it.content !is Content.Once && it.expiresAt == null && it.content?.expiresAfter == null && ((it.content as? Content.Text)?.meeting?.at ?: now) >= now
             }
             val gone = vanishing.map { it.id }.toSet()
             for (message in kept + store.reactions(chat).filter { it.expiresAt == null && (it.content as? Content.Reaction)?.target !in gone }) {

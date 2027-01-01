@@ -15,7 +15,7 @@ const val EXCHANGE_START = 20
 /** Erkennt die Art am Anfang des Inhalts. So muss zum Zählen niemand Texte und Vorschaubilder lesen. */
 fun exchangeOf(start: String): Exchange? = when (start.removePrefix("{\"t\":\"").substringBefore('"')) {
     "text", "voice" -> Exchange.MESSAGE
-    "image", "video" -> Exchange.MEDIA
+    "image", "video", "once" -> Exchange.MEDIA
     "callNotice" -> Exchange.CALL
     else -> null
 }

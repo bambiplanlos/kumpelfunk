@@ -129,7 +129,7 @@ class ContentTest {
         val blob = ByteArray(32)
         val contents = listOf(
             Content.Text("hallo"), Content.Image("b", blob, blob, 1, 1, 1), Content.Voice("b", blob, blob, 1, 1),
-            Content.Video("b", blob, blob, 1, 1, 1, 1, blob), Content.CallNotice(EndReason.HANGUP),
+            Content.Video("b", blob, blob, 1, 1, 1, 1, blob), Content.CallNotice(EndReason.HANGUP), Content.Once("b", blob, blob, 1, 1, 1),
             Content.Reaction("1", "👍"), Content.Timer(60), Content.Unknown, Content.GroupLeave,
             Content.GroupNotice(Content.GroupChange.TIMER_UNSURE), Content.GroupState("Runde", listOf("anna"), "anna", 1),
             Content.InGroup("g", "i", Content.Text("hallo")),
@@ -157,5 +157,34 @@ class ContentTest {
     fun unbekanntesZeichenWirdSonstiges() {
         val text = Content.decode("""{"t":"text","text":"a","meeting":{"title":"b","at":5,"sign":"RAKETE"}}""".encodeToByteArray()) as Content.Text
         assertEquals(Meeting("b", 5), text.meeting)
+    }
+
+    @Test
+    fun umfrageUndStimmeUeberstehenHinUndZurueck() {
+        val text = Content.Text("Umfrage: Was?", 60, poll = Poll("Was?", listOf("A", "B"), many = true, closed = true))
+        assertEquals(text, Content.decode(text.encode()))
+        for (reaction in listOf(
+            Content.Reaction("p1", "👍", vote = Vote(listOf(0, 1))), Content.Reaction("p1", null, vote = Vote()), Content.Reaction("p1", null, pollEnd = true),
+        )) assertEquals(reaction, Content.decode(reaction.encode()))
+        // Ohne das Neue sieht alles aus wie bisher.
+        assertEquals("""{"t":"text","text":"a"}""", Content.Text("a").encode().decodeToString())
+        assertEquals("""{"t":"reaction","target":"m1","emoji":"👍"}""", Content.Reaction("m1", "👍").encode().decodeToString())
+    }
+
+    @Test
+    fun einmalAnsehenUebersteht() {
+        val once = Content.Once("b", byteArrayOf(1), byteArrayOf(2), 3, 4, 5, 6_000, expiresAfter = 60, replyTo = "r")
+        val back = Content.decode(once.encode()) as Content.Once
+        assertEquals(listOf<Any?>("b", 3, 4, 5, 6_000, false, null, 60, "r"), listOf<Any?>(back.blobId, back.size, back.width, back.height, back.durationMillis, back.gone, back.until, back.expiresAfter, back.replyTo))
+        assertEquals(listOf<Byte>(1, 2), listOf(back.key.single(), back.sha256.single()))
+        assertEquals(true, back.isFilm)
+        val gone = back.opened()
+        assertEquals(listOf<Any?>(true, "", 0, 0, null, 6_000), listOf<Any?>(gone.gone, gone.blobId, gone.key.size, gone.sha256.size, gone.until, gone.durationMillis))
+    }
+
+    /** So liest eine App, die den Inhaltstyp nicht kennt. Der Schlüssel bleibt dort nirgends stehen. */
+    @Test
+    fun neuererInhaltstypIstUnbekannt() {
+        assertEquals(Content.Unknown, Content.decode("""{"t":"once2","blobId":"b","key":"AQ=="}""".encodeToByteArray()))
     }
 }

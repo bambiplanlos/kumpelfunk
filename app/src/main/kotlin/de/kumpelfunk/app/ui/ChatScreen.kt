@@ -1,5 +1,12 @@
 package de.kumpelfunk.app.ui
 
+import android.media.AudioManager
+import kotlinx.coroutines.flow.drop
+import de.kumpelfunk.core.polls.pollViews
+import de.kumpelfunk.core.polls.PollView
+import de.kumpelfunk.core.call.CallState
+import de.kumpelfunk.app.data.glows
+import androidx.compose.runtime.MutableState
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.activity.compose.LocalActivity
 import de.kumpelfunk.app.data.AppStyle
@@ -93,7 +100,6 @@ import de.kumpelfunk.app.audio.RecorderViewModel
 import de.kumpelfunk.app.audio.VoicePlayer
 import de.kumpelfunk.app.data.AppContainer
 import de.kumpelfunk.app.data.TextSize
-import de.kumpelfunk.app.images.ImagePreparer
 import de.kumpelfunk.core.client.KeyStanding
 import de.kumpelfunk.core.client.keyStanding
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -140,7 +146,7 @@ private const val FOLLOW_MILLIS = 5 * 60_000L
 private fun listKey(message: StoredMessage) = "${message.outgoing}${message.id}"
 
 @Composable
-fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit, onMeeting: (id: String?) -> Unit = {},
+fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit, onMeeting: (id: String?) -> Unit = {}, onPoll: () -> Unit = {},
     /** Text aus einer anderen App. Er kommt ins Eingabefeld, gesendet wird er nicht. */
     shared: String? = null, onShared: () -> Unit = {},
 ) {
@@ -148,11 +154,25 @@ fun ChatScreen(container: AppContainer, username: String, onBack: () -> Unit, on
     var checking by rememberSaveable { mutableStateOf<String?>(null) }
     val states = rememberSaveableStateHolder()
     val member = checking
-    if (member == null) states.SaveableStateProvider("chat") {
-        ChatContent(container, username, onBack, onVerify, onContact, onMeeting, shared, onShared, onVerifyMember = { checking = it })
-    } else {
+    // Hier oben, denn auch ein Foto von der Seite davor kann die Antwort sein.
+    val reply = rememberSaveable { mutableStateOf<String?>(null) }
+    val photos = viewModel<PhotoSender>(key = "photo/$username")
+    val photo by photos.draft.collectAsStateWithLifecycle()
+    val draft = photo
+    if (member != null) {
         BackHandler { checking = null }
         VerifyScreen(container, member, onBack = { checking = null })
+    } else if (draft != null) WithBackdrop(container, visible = false, glow = LocalStyle.current.glows) {
+        PhotoPage(draft, photos::setOnce, onBack = photos::close) {
+            val target = reply.value
+            photos.send { image, once ->
+                if (once) container.client.sendOncePhoto(username, image.jpeg, image.width, image.height, target)
+                else container.client.sendImage(username, image.jpeg, image.width, image.height, target)
+                if (reply.value == target) reply.value = null
+            }
+        }
+    } else states.SaveableStateProvider("chat") {
+        ChatContent(container, username, onBack, onVerify, onContact, onMeeting, onPoll, reply, photos, shared, onShared, onVerifyMember = { checking = it })
     }
 }
 
@@ -183,7 +203,7 @@ private fun HeaderLines(content: @Composable () -> Unit) {
 @Composable
 private fun ChatContent(
     container: AppContainer, username: String, onBack: () -> Unit, onVerify: () -> Unit, onContact: () -> Unit, onMeeting: (id: String?) -> Unit,
-    shared: String?, onShared: () -> Unit, onVerifyMember: (String) -> Unit,
+    onPoll: () -> Unit, reply: MutableState<String?>, photos: PhotoSender, shared: String?, onShared: () -> Unit, onVerifyMember: (String) -> Unit,
 ) {
     /** null, solange noch nichts gelesen ist, auch kurz nach der Rückkehr zur App. */
     val loaded by remember(username) { container.store.observeMessages(username) }.collectWhileVisible()
@@ -204,16 +224,19 @@ private fun ChatContent(
     val meetings = remember(messages, reactionRows, group) {
         if (groupId != null && group == null) emptyMap() else meetingViews(messages, reactionRows, group?.members?.toSet()).associateBy { it.message.id }
     }
+    val polls = remember(messages, reactionRows, group, members) {
+        if (groupId != null && group == null) emptyMap()
+        else pollViews(messages, reactionRows, group?.members?.toSet(), members.filter { it.blocked }.map { it.username }.toSet()).associateBy { it.message.id }
+    }
     val byId = remember(messages) { messages.associateBy { it.id } }
-    var replyTo by rememberSaveable { mutableStateOf<String?>(null) }
+    var replyTo by reply
     /** Erst nach dem Senden, damit die Antwort nach einem Fehler nicht verloren ist. */
     fun replied(id: String?) { if (replyTo == id) replyTo = null }
     LaunchedEffect(loaded) { if (loaded != null && (replyTo !in byId || byId[replyTo]?.content == Content.Deleted)) replyTo = null }
     val contact by remember(username) { container.store.observeContact(username) }.collectAsStateWithLifecycle(null)
     val scope = rememberCoroutineScope()
 
-    val imageTask = viewModel<TaskViewModel>(key = "image/$username")
-    val imageState by imageTask.state.collectAsStateWithLifecycle()
+    val photoError by photos.failed.collectAsStateWithLifecycle()
     val resolver = LocalContext.current.applicationContext.contentResolver
     val context = LocalContext.current.applicationContext
     val videos = remember { VideoPreparer(context) }
@@ -245,21 +268,19 @@ private fun ChatContent(
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) record() else cameraError = R.string.video_camera_denied
     }
-    VideoDraft(videoSender, videos) {
+    VideoDraft(videoSender, videos, mayOnce = true) {
         val target = replyTo
+        val once = videoSender.draft.value?.once == true
         videoSender.send(videos) {
-            container.client.sendVideo(username, it.mp4, it.width, it.height, it.durationMillis, it.preview, target)
+            if (once) container.client.sendOnceVideo(username, it.mp4, it.width, it.height, it.durationMillis, target)
+            else container.client.sendVideo(username, it.mp4, it.width, it.height, it.durationMillis, it.preview, target)
             replied(target)
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         container.door.onPicked()
         if (uri != null && resolver.getType(uri)?.startsWith("video/") == true) videoSender.open(videos, uri)
-        else if (uri != null) imageTask.start {
-            val image = ImagePreparer(resolver).prepare(uri)
-            val target = replyTo
-            container.client.sendImage(username, image.jpeg, image.width, image.height, target).also { replied(target) }
-        }
+        else if (uri != null) photos.open(resolver, uri)
     }
 
     val recorder = recorderFor(username)
@@ -287,6 +308,33 @@ private fun ChatContent(
     val activity = LocalActivity.current
     // Beim Drehen bleibt die Stelle erhalten, sonst verschwindet der Ton aus dem Speicher, sobald der Chat nicht mehr zu sehen ist.
     LifecycleStartEffect(username) { onStopOrDispose { if (activity?.isChangingConfigurations != true) player.stop() } }
+    val viewer = viewModel<OnceViewer>(key = "once/$username")
+    val once by viewer.shown.collectWhileVisible()
+    // Nur Drehen übersteht es. Verlassen, Sperren und ein anderer Chat schließen es für immer.
+    LifecycleStartEffect(username) {
+        viewer.visible = true
+        onStopOrDispose {
+            if (activity?.isChangingConfigurations != true) {
+                viewer.visible = false
+                viewer.close()
+            }
+        }
+    }
+    once?.let { open ->
+        OnceDialog(open, viewer::close)
+        // Zurückgenommen oder abgelaufen, während es offen ist.
+        LaunchedEffect(open, loaded) {
+            if (loaded?.none { !it.outgoing && it.id == open.message.id && it.content is Content.Once } == true) viewer.close()
+        }
+        LaunchedEffect(open) {
+            awaitPhoneCall(context.getSystemService(AudioManager::class.java))
+            viewer.close()
+        }
+        LaunchedEffect(open) {
+            // Ein Gespräch, das schon lief, stört nicht. Ein neues schon.
+            container.calls.state.map { it is CallState.Call && it !is CallState.Ended }.distinctUntilChanged().drop(1).collect { if (it) viewer.close() }
+        }
+    }
     // Gelöscht oder abgelaufen: Dann darf auch der Ton nicht weiterlaufen.
     LaunchedEffect(loaded) {
         val key = player.state.value.key
@@ -404,7 +452,7 @@ private fun ChatContent(
                                     MessageBubble(
                                         container, player, message, textSize, clear, reactions[message.id], content?.replyTo?.let { byId[it] },
                                         highlighted == message.id, showSender = message.sender != null && !follows(before, message), onQuote = ::jumpTo, onReply = if (answer) ({ replyTo = message.id }) else null,
-                                        meeting = meetings[message.id], active = answer, onChange = { onMeeting(message.id) },
+                                        meeting = meetings[message.id], poll = polls[message.id], active = answer, onChange = { onMeeting(message.id) }, onOnce = { viewer.open(container, message) },
                                     )
                                 }
                             }
@@ -434,7 +482,7 @@ private fun ChatContent(
                 BlockedBar(container, username)
                 return@Column
             }
-            (imageState.error ?: videoError ?: cameraError ?: callError)?.let {
+            (photoError ?: videoError ?: cameraError ?: callError)?.let {
                 Text(stringResource(it), Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.error)
             }
             (recording as? RecorderViewModel.State.Idle)?.error?.let {
@@ -453,6 +501,7 @@ private fun ChatContent(
             }
             val pick = {
                 cameraError = null
+                photos.failed.value = null
                 container.door.onPick()
                 picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo))
             }
@@ -460,7 +509,7 @@ private fun ChatContent(
                 cameraError = null
                 if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) record()
                 else cameraPermission.launch(Manifest.permission.CAMERA)
-            }, onMeeting = { onMeeting(null) }, imageBusy = imageState.busy, textSize, replyTo, shared, onShared, onSend = { text ->
+            }, onMeeting = { onMeeting(null) }, onPoll = onPoll, textSize, replyTo, shared, onShared, onSend = { text ->
                 val target = replyTo
                 replyTo = null
                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.sendText(username, text, target) }
@@ -529,7 +578,7 @@ private fun BlockedBar(container: AppContainer, username: String) {
 
 @Composable
 private fun MessageInput(
-    recorder: RecorderViewModel, onPick: () -> Unit, onRecord: () -> Unit, onMeeting: () -> Unit, imageBusy: Boolean, textSize: TextSize, replyTo: String?,
+    recorder: RecorderViewModel, onPick: () -> Unit, onRecord: () -> Unit, onMeeting: () -> Unit, onPoll: () -> Unit, textSize: TextSize, replyTo: String?,
     shared: String?, onShared: () -> Unit, onSend: (String) -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
@@ -553,13 +602,14 @@ private fun MessageInput(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Box {
                 var menu by remember { mutableStateOf(false) }
-                IconButton({ menu = true }, enabled = !imageBusy) {
+                IconButton({ menu = true }) {
                     Icon(Icons.Default.Add, stringResource(R.string.media_send))
                 }
                 DropdownMenu(menu, { menu = false }) {
                     DropdownMenuItem({ Text(stringResource(R.string.media_pick)) }, { menu = false; onPick() })
                     DropdownMenuItem({ Text(stringResource(R.string.media_record)) }, { menu = false; onRecord() })
                     DropdownMenuItem({ Text(stringResource(R.string.meeting_propose)) }, { menu = false; onMeeting() })
+                    DropdownMenuItem({ Text(stringResource(R.string.poll)) }, { menu = false; onPoll() })
                 }
             }
             TextField(
@@ -587,12 +637,12 @@ private fun MessageInput(
 private fun MessageBubble(
     container: AppContainer, player: VoicePlayer, message: StoredMessage, textSize: TextSize, clear: Clear, reactions: Reactions?,
     quoted: StoredMessage?, highlighted: Boolean, showSender: Boolean, onQuote: (String) -> Unit, onReply: (() -> Unit)?,
-    meeting: MeetingView?, active: Boolean, onChange: () -> Unit,
+    meeting: MeetingView?, poll: PollView?, active: Boolean, onChange: () -> Unit, onOnce: () -> Unit,
 ) {
     var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
     // Selbstlöschendes soll keine Kopie hinterlassen.
-    val copyable = (message.content as? Content.Text)?.takeIf { it.expiresAfter == null }?.let { text -> text.meeting?.let { meetingText(context, it) } ?: text.text }
+    val copyable = (message.content as? Content.Text)?.takeIf { it.expiresAfter == null }?.let { shortText(context, it) }
     var showDelivery by remember { mutableStateOf(false) }
     if (showDelivery) DeliveryDialog(container, message) { showDelivery = false }
     val openMenu = { menu = true }
@@ -659,7 +709,8 @@ private fun MessageBubble(
                         )
                         CompositionLocalProvider(LocalContentColor provides ink, LocalTextStyle provides messageStyle(textSize)) {
                             if (meeting != null) MeetingCard(container, meeting, active, look.solid, onChange)
-                            else MessageContent(container, player, message, look.solid, { imageFailed = it }, openMenu)
+                            else if (poll != null) PollCard(container, poll, active, look.solid, openMenu)
+                            else MessageContent(container, player, message, look.solid, { imageFailed = it }, onOnce, openMenu)
                         }
                         if (deleted && message.outgoing) deletionState(message.state)?.let {
                             Text(stringResource(it), Modifier.halo(), color = ink, style = MaterialTheme.typography.labelSmall)
@@ -680,9 +731,9 @@ private fun MessageBubble(
                                 clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
                                 color = if (message.outgoing) ink else colors.onSurfaceVariant,
                             )
-                            if (!deleted) StateSign(message.state, ink, if (message.outgoing) own.errorOnOutgoing else colors.error, onResend = {
+                            if (!deleted) StateSign(message.state, ink, if (message.outgoing) own.errorOnOutgoing else colors.error, onResend = if ((message.content as? Content.Once)?.gone == true) null else ({
                                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
-                            })
+                            }))
                         }
                     }
                 }
@@ -742,11 +793,12 @@ private fun TimerNotice(container: AppContainer, message: StoredMessage, content
 
 @Composable
 private fun MessageContent(
-    container: AppContainer, player: VoicePlayer, message: StoredMessage, solid: Color, onImageFailed: (Boolean) -> Unit, onLongPress: () -> Unit,
+    container: AppContainer, player: VoicePlayer, message: StoredMessage, solid: Color, onImageFailed: (Boolean) -> Unit, onOnce: () -> Unit, onLongPress: () -> Unit,
 ) {
     when (val content = message.content) {
-        is Content.Text -> LinkedText(content.text, solid, Modifier.halo(), onLongPress)
+        is Content.Text -> LinkedText(shortText(LocalContext.current, content), solid, Modifier.halo(), onLongPress)
         is Content.Image -> ChatImage(container, message, content, onImageFailed, onLongPress)
+        is Content.Once -> OnceTile(container, message, content, solid, onImageFailed, onOnce, onLongPress)
         // Weiße Schrift auf dunklem Grund, auch beim Abspielen im Vollbild. Ein Schein in Blasenfarbe würde sie dort nur trüben.
         is Content.Video -> Haloed(solid, 0) { ChatVideo(container, message, content, onLongPress) }
         is Content.Voice -> VoiceMessage(container, player, message, content, solid)
@@ -759,13 +811,14 @@ private fun MessageContent(
 }
 
 @Composable
-private fun StateSign(state: MessageState, ink: Color, error: Color, onResend: () -> Unit) {
+private fun StateSign(state: MessageState, ink: Color, error: Color, onResend: (() -> Unit)?) {
     val style = MaterialTheme.typography.labelSmall
     when (state) {
         MessageState.WAITING -> Sign("🕓", stringResource(R.string.state_waiting), ink)
         MessageState.SENT -> Sign("✓", stringResource(R.string.state_sent), ink)
         MessageState.DELIVERED -> Sign("✓✓", stringResource(R.string.state_delivered), ink)
-        MessageState.NOT_DELIVERED -> Text(
+        // Die Datei ist schon weg, also gibt es nichts mehr zu senden.
+        MessageState.NOT_DELIVERED -> if (onResend == null) Text(stringResource(R.string.state_not_delivered_final), color = error, style = style) else Text(
             stringResource(R.string.state_not_delivered), Modifier.clickable(onClick = onResend), color = error, style = style,
         )
         MessageState.BLOCKED_KEY_CHANGE -> Text(stringResource(R.string.state_blocked), color = error, style = style)

@@ -58,7 +58,8 @@ class MeetingScreensTest {
     }
     private fun gone(tag: String) = compose.waitUntil(WAIT) { !exists(tag) }
     private fun tap(tag: String) { waitFor(tag); compose.onNodeWithTag(tag).performClick() }
-    private fun press(tag: String) { waitFor(tag); compose.onNodeWithTag(tag).press() }
+    /** Manche Knöpfe sind gesperrt, bis gelesen ist, was sie brauchen. */
+    private fun press(tag: String) { waitFor(tag); compose.waitUntil(WAIT) { runCatching { compose.onNodeWithTag(tag).press() }.isSuccess } }
     private fun none(text: String) = assertEquals(0, compose.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().size, text)
 
     private fun people(vararg names: String) = names.forEach {
@@ -277,7 +278,7 @@ class MeetingScreensTest {
         compose.await("carl")
         compose.onNodeWithText("carl").performClick()
         waitFor("messages")
-        compose.onNodeWithContentDescription("Foto, Video oder Treffen senden").performClick()
+        compose.onNodeWithContentDescription("Foto, Video und mehr senden").performClick()
         compose.await("Treffen vorschlagen")
         compose.onNodeWithText("Treffen vorschlagen").performClick()
         waitFor("newMeetingPage")

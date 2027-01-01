@@ -1,5 +1,6 @@
 package de.kumpelfunk.app.data
 
+import android.app.Application
 import android.app.KeyguardManager
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
@@ -109,8 +110,10 @@ class AppContainer(
         scope, store::observePresent, { FreeNetwork.isFree(appContext) },
         // Einmal für alle, denn Android erlaubt nur eine begrenzte Zahl. Ein alter Stand darf später nichts anhalten.
         FreeNetwork.watch(appContext).shareIn(scope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), replay = 1),
-        client::loadAttachment,
-    )
+    ) { message, beforeStart ->
+        // Bleibt verschlossen auf dem Handy liegen, hier gibt es also nichts zu zeigen.
+        if (message.content is Content.Once) ByteArray(0).also { client.fetchOnce(message, beforeStart) } else client.loadAttachment(message, beforeStart)
+    }
 
     /**
      * Lädt auch weiter, wenn der Chat nicht mehr zu sehen ist. Nur was dann noch wartet und nicht angetippt wurde,
@@ -118,6 +121,11 @@ class AppContainer(
      */
     suspend fun loadAttachment(message: StoredMessage, reason: LoadReason = LoadReason.TAPPED): ByteArray =
         if (client.hasAttachment(message)) client.loadAttachment(message) else loads.load(message, reason)
+
+    /** Wie [loadAttachment], öffnet aber nichts. */
+    suspend fun fetchOnce(message: StoredMessage, reason: LoadReason) { if (!client.hasAttachment(message)) loads.load(message, reason) }
+
+    val application get() = appContext as Application
 
     /** Beim letzten Wählen kam schon der Hinweis auf das Datenvolumen. */
     @Volatile var mobileVideoAsked = false
@@ -338,6 +346,8 @@ class AppContainer(
     fun deleteExpired() {
         VideoPreparer.removeLeftovers(appContext)
         client.deleteExpired()
+        // Nie Geöffnetes soll auch vom Server verschwinden, ohne dass jemand die App öffnet.
+        if (client.discardsWaiting()) FetchWorker.schedule(appContext)
         refreshNotifications()
     }
 
@@ -551,7 +561,7 @@ class AppContainer(
                 watchNetwork(false)
                 disconnect()
             }
-            if (store.outbox().isNotEmpty() || client.moments.discardsWaiting()) FetchWorker.schedule(appContext)
+            if (store.outbox().isNotEmpty() || client.moments.discardsWaiting() || client.discardsWaiting()) FetchWorker.schedule(appContext)
         }
     }
 

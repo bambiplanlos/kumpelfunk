@@ -159,7 +159,8 @@ fun Quote(message: StoredMessage?, ink: Color, modifier: Modifier = Modifier) {
             )
             Text(
                 when (val content = message?.content) {
-                    is Content.Text -> content.meeting?.let { meetingText(LocalContext.current, it) } ?: content.text
+                    is Content.Text -> shortText(LocalContext.current, content)
+                    is Content.Once -> onceText(LocalContext.current, content)
                     is Content.Image -> stringResource(R.string.chats_photo)
                     is Content.Video -> stringResource(R.string.chats_video)
                     is Content.Voice -> stringResource(R.string.chats_voice)

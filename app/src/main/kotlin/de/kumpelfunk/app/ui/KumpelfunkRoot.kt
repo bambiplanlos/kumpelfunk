@@ -29,6 +29,7 @@ private fun chatOf(route: String): String? = when {
     route.startsWith(CONTACT) -> route.removePrefix(CONTACT)
     route.startsWith(ADD_MEMBERS) -> "#" + route.removePrefix(ADD_MEMBERS)
     route.startsWith(WALLPAPER) -> route.removePrefix(WALLPAPER).takeIf { it.isNotEmpty() && it != Wallpapers.APP }
+    route.startsWith(POLL) -> route.removePrefix(POLL)
     route.startsWith(MEETING) -> route.removePrefix(MEETING).substringBefore('/').takeIf { it.isNotEmpty() }
     else -> null
 }
@@ -81,7 +82,7 @@ fun KumpelfunkRoot(
         container.door.close()
         inside = false
         // Ein offener Moment ginge sonst beim Zurückkommen wieder auf.
-        for (page in listOf(START, NEWS, CHATS)) states.removeState("$generation/$page")
+        for (page in listOfNotNull(START, NEWS, CHATS, route?.takeIf(::isDraft))) states.removeState("$generation/$page")
         // Nach dem Entsperren steht die Auswahl noch da und holte sich die Seite gleich zurück.
         if (route == SHARE) shared.value = null
         route = CHAT + chat
@@ -97,7 +98,7 @@ fun KumpelfunkRoot(
         if (route in setOf(REGISTER, WELCOME, RESTORE)) return@LaunchedEffect shared.run { value = null }
         container.door.close()
         inside = false
-        for (page in listOf(START, NEWS, CHATS)) states.removeState("$generation/$page")
+        for (page in listOfNotNull(START, NEWS, CHATS, route?.takeIf(::isDraft))) states.removeState("$generation/$page")
         route = SHARE
     }
 
@@ -109,8 +110,8 @@ fun KumpelfunkRoot(
     val current = if (shut) CHATS else wanted
     LaunchedEffect(shut, wanted) {
         if (shut) {
-            // Titel und Ort eines Treffens sollen nicht im gemerkten Zustand liegen bleiben.
-            if (wanted.startsWith(MEETING)) states.removeState("$generation/$wanted")
+            // Titel und Ort eines Treffens oder eine Frage sollen nicht im gemerkten Zustand liegen bleiben.
+            if (isDraft(wanted)) states.removeState("$generation/$wanted")
             route = CHATS
         }
         if (current in MAIN_PAGES) {
@@ -125,7 +126,7 @@ fun KumpelfunkRoot(
         route = page
     }
     val back = {
-        if (current.startsWith(MEETING)) states.removeState("$generation/$current")
+        if (isDraft(current)) states.removeState("$generation/$current")
         route = backFrom(current, from, toHidden = inside && chat in hidden.orEmpty(), glows)
     }
     BackHandler(enabled = current !in setOf(homePage(glows), REGISTER, WELCOME, RESTORE), onBack = back)
@@ -135,7 +136,7 @@ fun KumpelfunkRoot(
     val pictures = remember(versions) { Pictures(versions, cache, container.store::picture) }
     val bottomBar = @Composable { if (glows) GlowBar(container, current) { route = it } else BottomBar(current) { route = it } }
     CompositionLocalProvider(LocalPictures provides pictures, LocalNames provides names) { WithBackdrop(
-        container, current in MAIN_PAGES, glow = glows && (current in MAIN_PAGES || current == NEWS || current.startsWith(MEETING) || current.startsWith(CONTACT) && !current.startsWith("$CONTACT#")),
+        container, current in MAIN_PAGES, glow = glows && (current in MAIN_PAGES || current == NEWS || current.startsWith(MEETING) || current.startsWith(POLL) || current.startsWith(CONTACT) && !current.startsWith("$CONTACT#")),
     ) { states.SaveableStateProvider("$generation/$current") {
         when {
             current == WELCOME -> WelcomeScreen(onAccepted = {
@@ -182,6 +183,7 @@ fun KumpelfunkRoot(
             current.startsWith(MEETING) -> current.removePrefix(MEETING).let { rest ->
                 NewMeetingScreen(container, rest.substringBefore('/').ifEmpty { null }, rest.substringAfter('/', "").ifEmpty { null }, onBack = back, onDone = back)
             }
+            current.startsWith(POLL) -> NewPollScreen(container, current.removePrefix(POLL), onBack = back, onDone = back)
             current == SHARE -> {
                 val leave = {
                     shared.value = null
@@ -227,6 +229,11 @@ fun KumpelfunkRoot(
                 shared = handed?.takeIf { it.first == current.removePrefix(CHAT) }?.second, onShared = { handed = null },
                 onMeeting = { id ->
                     val to = MEETING + current.removePrefix(CHAT) + if (id == null) "" else "/$id"
+                    states.removeState("$generation/$to")
+                    route = to
+                },
+                onPoll = {
+                    val to = POLL + current.removePrefix(CHAT)
                     states.removeState("$generation/$to")
                     route = to
                 },

@@ -1834,16 +1834,6 @@ class EndToEndTest {
         assertContentEquals(byteArrayOf(1, 2, 3), carl.client.loadAttachment(photo(carl)!!))
     }
 
-    /** Kleinstes MP4, das der Reiniger annimmt, mit [secret] als versteckter Angabe und [size] Bytes Bilddaten. */
-    private fun mp4(secret: String, size: Int = 10): ByteArray {
-        fun box(type: String, vararg parts: ByteArray): ByteArray {
-            val body = parts.fold(ByteArray(0)) { all, part -> all + part }
-            return java.nio.ByteBuffer.allocate(8).putInt(8 + body.size).put(type.toByteArray()).array() + body
-        }
-        val handler = box("hdlr", ByteArray(8), "vide".toByteArray(), ByteArray(13))
-        return box("moov", box("udta", secret.toByteArray()), box("trak", box("mdia", handler))) + box("mdat", ByteArray(size) { 7 })
-    }
-
     @Test
     fun videoKommtOhneVersteckteAngabenAnUndFehltInDerSicherung() = e2e { scope ->
         val (anna, bob, carl) = people(scope, "anna", "bob", "carl")
