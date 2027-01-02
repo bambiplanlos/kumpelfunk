@@ -30,7 +30,6 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -38,7 +37,7 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class VideoMessageTest {
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
+    val compose = createAndroidComposeRule<ComponentActivity>(testContext())
     private val screen = TestScreen(compose)
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val file = File(context.cacheDir, "test-video-ui.mp4")

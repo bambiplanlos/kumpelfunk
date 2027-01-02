@@ -55,7 +55,6 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -68,7 +67,7 @@ fun plainJpeg(color: Int, width: Int = 60, height: Int = 90): ByteArray = ByteAr
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class WallpaperTest {
     @get:Rule
-    val compose = createComposeRule(StandardTestDispatcher())
+    val compose = createComposeRule(testContext())
     private val screen = TestScreen(compose)
     private val container = testContainer(FakeServerApi())
     private val walls get() = container.wallpapers
@@ -121,6 +120,7 @@ class WallpaperTest {
         compose.back()
 
         compose.onNodeWithTag("tab/chats").performClick()
+        compose.await("bob")
         compose.onNodeWithText("bob").performClick()
         compose.await("hallo")
         compose.onNodeWithText("bob").performClick()
@@ -217,6 +217,7 @@ class WallpaperTest {
         assertEquals(Wallpaper(ChatBackground.PHOTO, photo, 50), walls.of(null))
         compose.back()
         compose.onNodeWithTag("tab/chats").performClick()
+        compose.await("bob")
         compose.onNodeWithText("bob").performClick()
         compose.await("hallo")
         compose.waitUntil(WAIT) { Color.red(edge("messages")) in 110..145 && Color.green(edge("messages")) < 20 }
@@ -248,6 +249,7 @@ class WallpaperTest {
         compose.back()
 
         compose.onNodeWithTag("tab/chats").performClick()
+        compose.await("bob")
         compose.onNodeWithText("bob").performClick()
         compose.await("hallo")
         compose.onNodeWithText("bob").performClick()

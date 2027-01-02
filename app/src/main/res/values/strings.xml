@@ -749,6 +749,45 @@
     <string name="once_broken">Die Datei ist beschädigt und lässt sich nicht öffnen.</string>
     <string name="state_not_delivered_final">Nicht zugestellt</string>
 
+    <!-- Sticker -->
+    <string name="sticker_open">Sticker</string>
+    <string name="sticker_text">Sticker: %1$s</string>
+    <string name="sticker_send">Sticker %1$s senden</string>
+    <string name="sticker_recent">Zuletzt</string>
+    <string name="sticker_pack">Nappian und Neucke</string>
+    <string name="sticker_glueck_auf">Glück auf!</string>
+    <string name="sticker_alles_klar">Alles klar!</string>
+    <string name="sticker_haha">Haha!</string>
+    <string name="sticker_feierabend">Feierabend!</string>
+    <string name="sticker_gute_nacht">Gute Nacht</string>
+    <string name="sticker_hab_dich_lieb">Hab dich lieb</string>
+    <string name="sticker_danke">Danke!</string>
+    <string name="sticker_oh_nein">Oh nein …</string>
+    <string name="sticker_hae">Hä?</string>
+    <string name="sticker_grrr">Grrr!</string>
+    <string name="sticker_alles_gute">Alles Gute!</string>
+    <string name="sticker_beste_kumpels">Beste Kumpels</string>
+    <string name="sticker_guten_morgen">Guten Morgen!</string>
+    <string name="sticker_mahlzeit">Mahlzeit!</string>
+    <string name="sticker_prost">Prost!</string>
+    <string name="sticker_unterwegs">Bin unterwegs</string>
+    <string name="sticker_ruf_mich_an">Ruf mich an</string>
+    <string name="sticker_wo_bist_du">Wo bist du?</string>
+    <string name="sticker_keine_lust">Keine Lust</string>
+    <string name="sticker_psst">Psst!</string>
+    <string name="sticker_super">Super!</string>
+    <string name="sticker_tut_mir_leid">Tut mir leid</string>
+    <string name="sticker_wochenende">Wochenende!</string>
+    <string name="sticker_piep">Piep!</string>
+    <string name="sticker_ins_all">Ab ins All!</string>
+    <string name="sticker_wahnsinn">Wahnsinn!</string>
+    <string name="sticker_montag">Montag …</string>
+    <string name="sticker_bin_weg">Bin dann weg</string>
+    <string name="sticker_magisch">Magisch!</string>
+    <string name="sticker_feuer_frei">Feuer frei!</string>
+    <string name="sticker_buuuh">Buuuh!</string>
+    <string name="sticker_zur_stelle">Bin zur Stelle</string>
+
     <!-- Umfragen -->
     <string name="poll">Umfrage</string>
     <string name="poll_text">Umfrage: %1$s</string>

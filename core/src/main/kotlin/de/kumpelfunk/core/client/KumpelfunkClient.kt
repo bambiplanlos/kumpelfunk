@@ -4,6 +4,7 @@ import de.kumpelfunk.core.call.CallSignal
 import de.kumpelfunk.core.call.EndReason
 import de.kumpelfunk.core.call.IncomingSignal
 import de.kumpelfunk.core.content.Content
+import de.kumpelfunk.core.content.cleanSticker
 import de.kumpelfunk.core.crypto.BlobCipher
 import de.kumpelfunk.core.crypto.ScannedCode
 import de.kumpelfunk.core.crypto.Ciphertext
@@ -1015,6 +1016,14 @@ class KumpelfunkClient(
         return enqueue(to, Content.Text(text, timer(to), replyTo, toMoment, toClip))
     }
 
+    /** [text] lesen Versionen, die noch keine Sticker kennen. */
+    suspend fun sendSticker(to: String, sticker: String, text: String, replyTo: String? = null): String {
+        require(cleanSticker(sticker) != null) { "invalid sticker" }
+        require(text.isNotBlank() && text.length <= MAX_TEXT) { "invalid text length" }
+        requireNotBlocked(to)
+        return enqueue(to, Content.Text(text, timer(to), replyTo, sticker = sticker))
+    }
+
     suspend fun sendImage(to: String, jpeg: ByteArray, width: Int, height: Int, replyTo: String? = null): String {
         if (jpeg.size > MAX_ATTACHMENT) throw ImageTooLargeException()
         val image = Content.Image(NOT_UPLOADED, ByteArray(0), ByteArray(0), jpeg.size, width, height, timer(to), replyTo)
@@ -1293,12 +1302,12 @@ class KumpelfunkClient(
     }
     private fun knewTarget(chat: String, id: String) = store.wasSeen(chat, "m:$id")
 
-    /** Ein Vorschlag, wie er gespeichert wird. Unbrauchbare Angaben fallen weg, der Text bleibt. */
+    /** Ein Vorschlag oder Sticker, wie er gespeichert wird. Unbrauchbare Angaben fallen weg, der Text bleibt. */
     private fun received(chat: String, id: String, content: Content): Content {
         if (content !is Content.Text) return content
-        if (content.poll != null) return content.copy(meeting = null, poll = cleanPoll(content.poll)?.also { rememberTarget(chat, id) })
-        val meeting = content.meeting ?: return content
-        return content.copy(meeting = cleanMeeting(meeting)?.also { rememberTarget(chat, id) })
+        if (content.poll != null) return content.copy(meeting = null, sticker = null, poll = cleanPoll(content.poll)?.also { rememberTarget(chat, id) })
+        val meeting = content.meeting ?: return content.copy(sticker = content.sticker?.let(::cleanSticker))
+        return content.copy(sticker = null, meeting = cleanMeeting(meeting)?.also { rememberTarget(chat, id) })
     }
 
     /**
@@ -1314,7 +1323,7 @@ class KumpelfunkClient(
         if (known == null) {
             if (sent.cancelled || knewTarget(chat, of) || store.hasIncoming(chat, of)) return null
             rememberTarget(chat, of)
-            return StoredMessage(of, chat, false, content.copy(meeting = sent.copy(changedAt = clock.millis()), poll = null), MessageState.RECEIVED, clock.millis(), read = false, sender = sender)
+            return StoredMessage(of, chat, false, content.copy(meeting = sent.copy(changedAt = clock.millis()), poll = null, sticker = null), MessageState.RECEIVED, clock.millis(), read = false, sender = sender)
                 .also(store::saveMessage)
         }
         if (known.sender != sender) return null

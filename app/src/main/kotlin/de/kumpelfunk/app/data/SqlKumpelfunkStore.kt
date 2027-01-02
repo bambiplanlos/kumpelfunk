@@ -541,8 +541,20 @@ class SqlKumpelfunkStore(
             .filter { it.chat !in hidden && (it.content as? Content.Text)?.let(::readable)?.contains(text.trim(), ignoreCase = true) == true }
             .take(SEARCH_LIMIT) }
 
-    /** Bei einer Umfrage nicht das, was nur ältere Versionen lesen. */
-    private fun readable(content: Content.Text) = content.poll?.let { (listOf(it.question) + it.options).joinToString("\n") } ?: content.text
+    /** Bei einer Umfrage nicht das, was nur ältere Versionen lesen. Ein Sticker ist ein Bild, den findet die Suche nicht. */
+    private fun readable(content: Content.Text) =
+        content.poll?.let { (listOf(it.question) + it.options).joinToString("\n") } ?: if (stickerOf(content) != null) "" else content.text
+
+    /** Die zuletzt gesendeten Sticker. Was versteckt ist oder sich selbst löscht, verrät sich hier nicht. Deshalb gibt es auch keine eigene Liste davon. */
+    fun observeRecentStickers(): Flow<List<Sticker>> = searchRuns(changes, { messageChanges.get() to hidden() }) {
+        val hidden = hidden()
+        query(
+            "SELECT chat, content FROM messages WHERE outgoing = 1 AND expires_at IS NULL AND target IS NULL AND content IS NOT NULL " +
+                "AND instr(CAST(content AS TEXT), '\"sticker\":\"') > 0 ORDER BY seq DESC LIMIT $STICKER_ROWS",
+        ) { it.getString(0) to it.getBlob(1) }.asSequence().filter { it.first !in hidden }
+            .mapNotNull { (Content.decode(it.second) as? Content.Text)?.takeIf { text -> text.expiresAfter == null }?.let(::stickerOf) }
+            .distinct().take(RECENT_STICKERS).toList()
+    }.flowOn(Dispatchers.IO)
 
     /** Wer in sichtbaren Gruppen nicht auffallen darf. */
     private fun shy(): Set<String> = query("SELECT username FROM contacts WHERE hidden = 1 OR blocked = 1") { it.getString(0) }.toSet()
@@ -607,6 +619,9 @@ class SqlKumpelfunkStore(
 
     private companion object {
         const val SEARCH_LIMIT = 100
+
+        /** Weiter zurück sucht „Zuletzt“ nicht. */
+        const val STICKER_ROWS = 500
 
         /** Wie [StoredMessage.isOver], nur umgekehrt. Braucht die Uhrzeit als Wert. */
         const val NOT_OVER = "(expires_at IS NULL OR expires_at > CAST(? AS INTEGER))"

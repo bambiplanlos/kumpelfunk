@@ -32,7 +32,6 @@ import de.kumpelfunk.core.store.StoredMessage
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -40,7 +39,7 @@ import org.junit.Test
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class GroupScreensTest {
     @get:Rule
-    val compose = createComposeRule(StandardTestDispatcher())
+    val compose = createComposeRule(testContext())
     private val screen = TestScreen(compose)
     private val api = FakeServerApi().apply { for (name in listOf("bob", "carla", "dora")) addUser(name) }
     private val container = testContainer(api)
@@ -80,6 +79,7 @@ class GroupScreensTest {
 
     private fun openInfo() {
         openGroup()
+        compose.await("Wandern")
         compose.onNodeWithText("Wandern").performClick()
         compose.await("Mitglieder")
     }

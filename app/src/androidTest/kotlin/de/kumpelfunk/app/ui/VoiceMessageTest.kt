@@ -32,7 +32,6 @@ import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.StandardTestDispatcher
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -46,7 +45,7 @@ import kotlin.test.assertTrue
 @OptIn(ExperimentalTestApi::class, ExperimentalCoroutinesApi::class)
 class VoiceMessageTest {
     @get:Rule
-    val compose = createComposeRule(StandardTestDispatcher())
+    val compose = createComposeRule(testContext())
     private val screen = TestScreen(compose)
 
     @After
@@ -104,7 +103,10 @@ class VoiceMessageTest {
         assertEquals(1, described("Abspielen"))
     }
 
-    private fun click(description: String) = compose.onNodeWithContentDescription(description).performClick()
+    private fun click(description: String) {
+        awaitDescribed(description)
+        compose.onNodeWithContentDescription(description).performClick()
+    }
     private fun sent() = container.store.messages("bob").filter { it.outgoing }
 
     @Test
@@ -325,6 +327,7 @@ class VoiceMessageTest {
         compose.waitUntil(WAIT) { barTime() == "0:02 / 0:04" }
         click("Zurück")
         compose.waitUntil(WAIT) { described("Sprachnachricht aufnehmen") == 0 }
+        compose.await("bob")
         compose.onNodeWithText("bob").performClick()
         awaitDescribed("Abspielen")
         assertEquals("0:00 / 0:04", barTime())

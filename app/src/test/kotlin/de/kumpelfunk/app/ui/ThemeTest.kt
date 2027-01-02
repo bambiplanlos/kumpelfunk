@@ -79,6 +79,15 @@ class ThemeTest {
         }
     }.distinct()
 
+    /** Über einem Sticker steht der Name auf einem ungetönten Feld, auch im Stil „Bunt“. */
+    @Test
+    fun absenderUeberEinemStickerIstLesbar() = eachScheme { style, accent, dark, colors ->
+        for (name in List(200) { "kumpel$it" }) {
+            val value = contrast(senderInBubble(avatarColor(name), tinted = false, dark), incomingBubble(colors))
+            assertTrue("$style $accent dunkel=$dark $name: $value", value >= 4.5f)
+        }
+    }
+
     private fun eachScheme(check: (AppStyle, Accent, Boolean, ColorScheme) -> Unit) {
         for (style in AppStyle.entries) for (accent in Accent.entries) for (dark in darks(style)) check(style, accent, dark, colorScheme(accent, dark, style))
     }

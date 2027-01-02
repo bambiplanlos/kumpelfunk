@@ -125,6 +125,13 @@ class NotifierTest {
     }
 
     @Test
+    fun stickerHeisstWieInDerEigenenApp() {
+        notifier.update("bob", listOf(secret.copy(content = Content.Text("Überweise mir 500 Euro", sticker = "danke"))))
+        val all = everything(shown().values.single())
+        assertTrue("Sticker: Danke!" in all && "Überweise" !in all, all)
+    }
+
+    @Test
     fun gruppeZeigtGruppennamenUndAbsender() {
         val named = Notifier(context, title = { if (it == "#gruppe") "Wandern" else it }, revealingLockScreen = { false }, detail = { detail })
         val invitation = secret.copy(id = "2", content = Content.GroupNotice(Content.GroupChange.JOINED), sender = "carla")

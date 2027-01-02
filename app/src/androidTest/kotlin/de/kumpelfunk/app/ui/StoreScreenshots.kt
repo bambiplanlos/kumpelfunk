@@ -56,6 +56,7 @@ import de.kumpelfunk.core.store.MessageState
 import de.kumpelfunk.core.store.StoredMessage
 import de.kumpelfunk.core.wire.ServerFrame
 import java.io.File
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import org.junit.After
 import org.junit.Assume.assumeTrue
@@ -205,6 +206,50 @@ class StoreScreenshots {
         compose.onNodeWithText("kathrin").performClick()
         compose.await("Wird gemacht. Um drei an der Halde?")
         save("8_chat_dunkel_blau")
+    }
+
+    /** Dazu die Zeiten bei großem Verlauf, zu lesen im Bericht des Laufs. */
+    @Test
+    fun sticker() {
+        for (name in listOf("kathrin", "opa_heinz")) container.store.saveContact(Contact(name, "acc", ByteArray(33), true))
+        container.store.saveContact(Contact("lager", "acc", ByteArray(33)))
+        container.store.transaction { repeat(20_000) { say("lager", "Nachricht $it", own = true, minutesAgo = 90_000) } }
+        val group = Group("gruppe-sticker", "Stammtisch", listOf("steiger_tom", "kathrin", "opa_heinz"), "steiger_tom", 1)
+        container.store.saveGroup(group)
+        fun say(id: String, sender: String?, content: Content, minutesAgo: Int) = container.store.saveMessage(StoredMessage(
+            id, group.chat, sender == null, content, if (sender == null) MessageState.DELIVERED else MessageState.RECEIVED, System.currentTimeMillis() - minutesAgo * 60_000L, true, sender = sender,
+        ))
+        say("1", "opa_heinz", Content.Text("x", sticker = "guten_morgen"), 30)
+        say("2", null, Content.Text("x", sticker = "prost"), 20)
+        say("3", "kathrin", Content.Text("Wer kommt heute Abend?"), 9)
+        say("4", "opa_heinz", Content.Text("x", replyTo = "3", sticker = "unterwegs"), 6)
+        say("5", null, Content.Text("x", replyTo = "3", sticker = "glueck_auf"), 2)
+        say("r", "kathrin", Content.Reaction("5", "❤️"), 1)
+        val start = System.nanoTime()
+        kotlinx.coroutines.runBlocking { container.store.observeRecentStickers().first() }
+        val read = (System.nanoTime() - start) / 1_000_000
+        screen.show { KumpelfunkTheme(container.settings) { Surface(Modifier.fillMaxSize()) { KumpelfunkRoot(container) } } }
+        compose.await("Stammtisch")
+        save("s0_liste")
+        compose.onNodeWithText("Stammtisch").performClick()
+        compose.await("Wer kommt heute Abend?")
+        for (style in AppStyle.entries) for (dark in listOf(false, true)) {
+            container.settings.setStyle(style)
+            container.settings.setThemeMode(if (dark) ThemeMode.DARK else ThemeMode.LIGHT)
+            container.wallpapers.set(null, Wallpaper(ChatBackground.LAKE))
+            save("s1_${style.name.lowercase()}_" + if (dark) "dunkel" else "hell")
+        }
+        container.settings.setStyle(AppStyle.SEAM)
+        container.settings.setThemeMode(ThemeMode.LIGHT)
+        compose.waitForIdle()
+        val tap = System.nanoTime()
+        compose.onNodeWithTag("stickerButton").performClick()
+        compose.waitForIdle()
+        val open = (System.nanoTime() - tap) / 1_000_000
+        save("s2_auswahl_hell")
+        container.settings.setThemeMode(ThemeMode.DARK)
+        save("s2_auswahl_dunkel")
+        InstrumentationRegistry.getInstrumentation().sendStatus(0, android.os.Bundle().apply { putString("stream", "\nZuletzt bei 20.000 Nachrichten: $read ms, Auswahl öffnen: $open ms\n") })
     }
 
     @Test

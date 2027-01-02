@@ -1,6 +1,14 @@
 package de.kumpelfunk.app.ui
 
 import android.media.AudioManager
+import android.os.SystemClock
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
+import de.kumpelfunk.app.data.Sticker
+import de.kumpelfunk.app.data.TapGuard
+import de.kumpelfunk.app.data.stickerOf
 import kotlinx.coroutines.flow.drop
 import de.kumpelfunk.core.polls.pollViews
 import de.kumpelfunk.core.polls.PollView
@@ -208,6 +216,7 @@ private fun ChatContent(
     /** null, solange noch nichts gelesen ist, auch kurz nach der Rückkehr zur App. */
     val loaded by remember(username) { container.store.observeMessages(username) }.collectWhileVisible()
     val messages = loaded.orEmpty()
+    val recentStickers by remember { container.store.observeRecentStickers() }.collectWhileVisible()
     val groupId = Group.idOf(username)
     val group by remember(username) { container.store.observeGroup(groupId) }.collectAsStateWithLifecycle(null)
     // Abgelehnt oder gelöscht, auch wenn man über eine alte Benachrichtigung hierher kommt.
@@ -509,7 +518,12 @@ private fun ChatContent(
                 cameraError = null
                 if (context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) record()
                 else cameraPermission.launch(Manifest.permission.CAMERA)
-            }, onMeeting = { onMeeting(null) }, onPoll = onPoll, textSize, replyTo, shared, onShared, onSend = { text ->
+            }, onMeeting = { onMeeting(null) }, onPoll = onPoll, textSize, replyTo, shared, onShared, recentStickers, onSticker = { sticker ->
+                val target = replyTo
+                replyTo = null
+                val text = stickerText(context, sticker)
+                scope.launch(Dispatchers.IO + NonCancellable) { container.client.sendSticker(username, sticker.id, text, target) }
+            }, onSend = { text ->
                 val target = replyTo
                 replyTo = null
                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.sendText(username, text, target) }
@@ -579,7 +593,7 @@ private fun BlockedBar(container: AppContainer, username: String) {
 @Composable
 private fun MessageInput(
     recorder: RecorderViewModel, onPick: () -> Unit, onRecord: () -> Unit, onMeeting: () -> Unit, onPoll: () -> Unit, textSize: TextSize, replyTo: String?,
-    shared: String?, onShared: () -> Unit, onSend: (String) -> Unit,
+    shared: String?, onShared: () -> Unit, recentStickers: List<Sticker>?, onSticker: (Sticker) -> Unit, onSend: (String) -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf("") }
     LaunchedEffect(shared) {
@@ -589,7 +603,15 @@ private fun MessageInput(
         onShared()
     }
     val focus = remember { FocusRequester() }
-    LaunchedEffect(replyTo) { if (replyTo != null) focus.requestFocus() }
+    var choosing by rememberSaveable { mutableStateOf(false) }
+    // Wer gerade Sticker auswählt, will mit einem antworten.
+    LaunchedEffect(replyTo) { if (replyTo != null && !choosing) focus.requestFocus() }
+    val focusManager = LocalFocusManager.current
+    val taps = remember { TapGuard(SystemClock::elapsedRealtime) }
+    val touches = remember { MutableInteractionSource() }
+    // Auch wenn das Feld den Fokus schon hat.
+    LaunchedEffect(touches) { touches.interactions.collect { if (it is PressInteraction.Press) choosing = false } }
+    BackHandler(choosing) { choosing = false }
     val tooLong = text.length > MAX_TEXT
     Column(Modifier.fillMaxWidth().padding(8.dp)) {
         if (tooLong) {
@@ -613,7 +635,7 @@ private fun MessageInput(
                 }
             }
             TextField(
-                text, { text = it }, Modifier.weight(1f).focusRequester(focus).testTag("message"),
+                text, { text = it }, Modifier.weight(1f).focusRequester(focus).onFocusChanged { if (it.isFocused) choosing = false }.testTag("message"),
                 textStyle = messageStyle(textSize), placeholder = { Text(stringResource(R.string.message_hint)) },
                 maxLines = 5, isError = tooLong, shape = RoundedCornerShape(24.dp),
                 colors = TextFieldDefaults.colors(
@@ -621,6 +643,18 @@ private fun MessageInput(
                     errorIndicatorColor = Color.Transparent,
                 ),
                 keyboardOptions = KeyboardOptions(KeyboardCapitalization.Sentences),
+                trailingIcon = {
+                    IconButton({
+                        if (!choosing) focusManager.clearFocus()
+                        choosing = !choosing
+                    }, Modifier.testTag("stickerButton")) {
+                        Icon(
+                            painterResource(R.drawable.ic_sticker), stringResource(R.string.sticker_open),
+                            tint = if (choosing) MaterialTheme.colorScheme.primary else LocalContentColor.current,
+                        )
+                    }
+                },
+                interactionSource = touches,
             )
             Spacer(Modifier.width(8.dp))
             if (text.isEmpty()) MicrophoneButton(recorder)
@@ -628,6 +662,7 @@ private fun MessageInput(
                 Icon(Icons.AutoMirrored.Filled.Send, stringResource(R.string.message_send))
             }
         }
+        if (choosing) StickerPanel(recentStickers, { if (taps.allows(it)) onSticker(it) }, Modifier.padding(top = 4.dp))
     }
 }
 
@@ -641,8 +676,9 @@ private fun MessageBubble(
 ) {
     var menu by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val sticker = (message.content as? Content.Text)?.let(::stickerOf)
     // Selbstlöschendes soll keine Kopie hinterlassen.
-    val copyable = (message.content as? Content.Text)?.takeIf { it.expiresAfter == null }?.let { shortText(context, it) }
+    val copyable = (message.content as? Content.Text)?.takeIf { it.expiresAfter == null && sticker == null }?.let { shortText(context, it) }
     var showDelivery by remember { mutableStateOf(false) }
     if (showDelivery) DeliveryDialog(container, message) { showDelivery = false }
     val openMenu = { menu = true }
@@ -664,7 +700,10 @@ private fun MessageBubble(
     }
     val deleted = message.content == Content.Deleted
     val own = styleColors()
-    val ink = if (message.outgoing) own.onOutgoing else colors.onSurface
+    val ink = if (message.outgoing && sticker == null) own.onOutgoing else colors.onSurface
+    val alarm = if (message.outgoing && sticker == null) own.errorOnOutgoing else colors.error
+    // Ein Sticker steht ohne Sprechblase da. Jede Schrift um ihn herum bekommt ein eigenes Feld, damit sie auf jedem Hintergrund lesbar ist.
+    val field = if (sticker == null) Modifier else Modifier.padding(vertical = 1.dp).clip(RoundedCornerShape(12.dp)).background(incomingBubble(colors)).padding(horizontal = 8.dp, vertical = 3.dp)
     val sender = avatarColor(message.sender ?: message.chat).takeIf { LocalStyle.current == AppStyle.COLORFUL }
     val corners = if (message.outgoing) RoundedCornerShape(18.dp, 18.dp, 5.dp, 18.dp) else RoundedCornerShape(18.dp, 18.dp, 18.dp, 5.dp)
     val glow by animateColorAsState(if (highlighted) colors.primary.copy(alpha = .25f) else Color.Transparent, label = "glow")
@@ -672,7 +711,8 @@ private fun MessageBubble(
     val contentFailed = imageFailed || message.content is Content.Voice && voiceFailed(player, message)
     // Erst wenn das Leuchten ganz verklungen ist, scheint wieder etwas durch.
     val glowing = highlighted || glow.alpha > 0f
-    val look = bubbleLook(own, colors, message.outgoing, clear, sender, message.state, glowing, contentFailed)
+    val look = if (sticker != null) BubbleLook(incomingBubble(colors), Color.Transparent, 0)
+    else bubbleLook(own, colors, message.outgoing, clear, sender, message.state, glowing, contentFailed)
     val area by animateColorAsState(look.area, label = "area")
     SwipeToReply(onReply) {
         Column(
@@ -687,12 +727,12 @@ private fun MessageBubble(
                             interactionSource = null, indication = null, onLongClickLabel = stringResource(R.string.message_actions),
                             onLongClick = openMenu, onClick = {},
                         )
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                        .padding(horizontal = if (sticker == null) 12.dp else 4.dp, vertical = if (sticker == null) 8.dp else 2.dp),
                 ) {
                     Haloed(look.solid, look.halo) {
                         if (showSender) Text(
-                            displayName(message.sender.orEmpty()), Modifier.halo(),
-                            color = senderInBubble(avatarColor(message.sender.orEmpty()), tinted = sender != null, dark = !colors.isLight()),
+                            displayName(message.sender.orEmpty()), field.halo(),
+                            color = senderInBubble(avatarColor(message.sender.orEmpty()), tinted = sender != null && sticker == null, dark = !colors.isLight()),
                             style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         message.content?.replyTo?.let { id ->
@@ -700,7 +740,7 @@ private fun MessageBubble(
                                 quoted, ink,
                                 Modifier.combinedClickable(
                                     onLongClickLabel = stringResource(R.string.message_actions), onLongClick = openMenu,
-                                ) { onQuote(id) }.padding(bottom = 6.dp),
+                                ) { onQuote(id) }.then(field).padding(bottom = if (sticker == null) 6.dp else 0.dp),
                             )
                         }
                         val words = (message.content as? Content.Text)?.takeIf { message.sender == null }
@@ -720,7 +760,7 @@ private fun MessageBubble(
                             Text(stringResource(it), Modifier.halo(), color = ink, style = MaterialTheme.typography.labelSmall)
                         }
                         if (message.unsettled && !deleted) Text(
-                            stringResource(R.string.message_unsettled), Modifier.halo(),
+                            stringResource(R.string.message_unsettled), field.halo(),
                             color = if (message.outgoing) ink else colors.error, style = MaterialTheme.typography.labelSmall,
                         )
                         val details = !deleted && message.outgoing && Group.idOf(message.chat) != null && message.state != MessageState.NOT_DELIVERED
@@ -728,14 +768,14 @@ private fun MessageBubble(
                             Modifier.align(Alignment.End).then(
                                 if (details) Modifier.clickable(onClickLabel = stringResource(R.string.delivery_show)) { showDelivery = true }
                                 else Modifier,
-                            ).halo(),
+                            ).then(field).halo(),
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
                                 clockText(LocalContext.current, message.timestamp), style = MaterialTheme.typography.labelSmall,
                                 color = if (message.outgoing) ink else colors.onSurfaceVariant,
                             )
-                            if (!deleted) StateSign(message.state, ink, if (message.outgoing) own.errorOnOutgoing else colors.error, onResend = if ((message.content as? Content.Once)?.gone == true) null else ({
+                            if (!deleted) StateSign(message.state, ink, alarm, onResend = if ((message.content as? Content.Once)?.gone == true) null else ({
                                 scope.launch(Dispatchers.IO + NonCancellable) { container.client.resend(message.id) }
                             }))
                         }
@@ -800,7 +840,7 @@ private fun MessageContent(
     container: AppContainer, player: VoicePlayer, message: StoredMessage, solid: Color, onImageFailed: (Boolean) -> Unit, onOnce: () -> Unit, onLongPress: () -> Unit,
 ) {
     when (val content = message.content) {
-        is Content.Text -> LinkedText(shortText(LocalContext.current, content), solid, Modifier.halo(), onLongPress)
+        is Content.Text -> stickerOf(content)?.let { StickerPicture(it, Modifier.width(144.dp)) } ?: LinkedText(shortText(LocalContext.current, content), solid, Modifier.halo(), onLongPress)
         is Content.Image -> ChatImage(container, message, content, onImageFailed, onLongPress)
         is Content.Once -> OnceTile(container, message, content, solid, onImageFailed, onOnce, onLongPress)
         // Weiße Schrift auf dunklem Grund, auch beim Abspielen im Vollbild. Ein Schein in Blasenfarbe würde sie dort nur trüben.

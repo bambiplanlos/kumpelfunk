@@ -30,6 +30,7 @@ import kotlin.test.assertEquals
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import kotlinx.coroutines.flow.MutableStateFlow
+import androidx.compose.ui.unit.dp
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
@@ -67,7 +68,8 @@ class LinkScreensTest {
         compose.waitUntil(WAIT) { compose.onAllNodesWithTag("links", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
         val spoken = compose.onNodeWithText("https://bank.de@müller.example/a").fetchSemanticsNode().config[SemanticsActions.CustomActions]
         assertEquals(listOf("Link öffnen: https://bank.de@müller.example/a"), spoken.map { it.label })
-        link().performTouchInput { click() }
+        // In die erste Zeile. Bricht der Link um, ist die Mitte schon die zweite, und die kann zu kurz sein.
+        link().performTouchInput { click(androidx.compose.ui.geometry.Offset(width / 4f, 8.dp.toPx())) }
         waitFor("linkHost")
         compose.onNodeWithTag("linkHost").assertTextEquals("Die Seite gehört zu: xn--mller-kva.example")
         compose.onNodeWithTag("linkUrl").assertTextEquals("https://xn--mller-kva.example/a")

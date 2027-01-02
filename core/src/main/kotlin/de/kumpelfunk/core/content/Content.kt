@@ -67,6 +67,8 @@ sealed interface Content {
         val meeting: Meeting? = null,
         /** Ebenso. */
         val poll: Poll? = null,
+        /** Ebenso. Nur der Name, das Bild steckt in der App. */
+        val sticker: String? = null,
     ) : Content
 
     /**

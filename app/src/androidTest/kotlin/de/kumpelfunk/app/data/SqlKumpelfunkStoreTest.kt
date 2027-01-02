@@ -68,6 +68,44 @@ class SqlKumpelfunkStoreTest {
         "acc-$name", keys.identityKey, keys.registrationId, keys.signedPreKey, keys.kyberPreKey, keys.oneTimeKeys[0],
     )
 
+    private fun sticker(id: String, name: String, chat: String = "bob", outgoing: Boolean = true, timer: Int? = null, expiresAt: Long? = null) = StoredMessage(
+        id, chat, outgoing, Content.Text("Sticker: Danke!", timer, sticker = name), if (outgoing) MessageState.WAITING else MessageState.RECEIVED, 1, true, expiresAt = expiresAt,
+    )
+
+    @Test
+    fun zuletztNurEigenesSichtbaresUndBleibendes() = open().use { store ->
+        fun recent() = runBlocking { store.observeRecentStickers().first() }
+        store.saveContact(Contact("bob"))
+        store.saveContact(Contact("carla"))
+        store.saveGroup(Group("g", "Runde", listOf("anna", "bob"), "anna", 1, status = GroupStatus.ACTIVE))
+        assertEquals(emptyList(), recent())
+        store.saveMessage(text("t", "\"sticker\":\"danke\"", outgoing = true))
+        store.saveMessage(sticker("1", "danke"))
+        store.saveMessage(sticker("2", "prost", chat = "carla"))
+        store.saveMessage(sticker("3", "danke"))
+        store.saveMessage(sticker("4", "haha", outgoing = false))
+        // Wartet noch, seine Zeit läuft erst ab dem Senden.
+        store.saveMessage(sticker("5", "psst", timer = 60))
+        store.saveMessage(sticker("6", "buuuh", timer = 60, expiresAt = Long.MAX_VALUE))
+        store.saveMessage(sticker("7", "aus_der_zukunft"))
+        store.saveMessage(sticker("8", "super", chat = "#g"))
+        assertEquals(listOf(Sticker.SUPER, Sticker.DANKE, Sticker.PROST), recent())
+        store.setHidden("carla", true)
+        store.saveGroup(store.group("g")!!.copy(hidden = true))
+        assertEquals(listOf(Sticker.DANKE), recent())
+        for (name in listOf("piep", "montag", "ins_all", "magisch")) store.saveMessage(sticker(name, name))
+        assertEquals(listOf(Sticker.MAGISCH, Sticker.INS_ALL, Sticker.MONTAG, Sticker.PIEP), recent())
+    }
+
+    @Test
+    fun sucheUebergehtNurBekannteSticker() = open().use { store ->
+        store.saveContact(Contact("bob"))
+        store.saveMessage(text("1", "Danke dir"))
+        store.saveMessage(sticker("2", "danke"))
+        store.saveMessage(sticker("3", "aus_der_zukunft"))
+        assertEquals(listOf("3", "1"), store.search("danke").map { it.id })
+    }
+
     /** Die offene Suche rechnet nur bei Nachrichten, Verstecktem und Anfragen neu, auch wenn das in einer Transaktion geschah. */
     @Test
     fun offeneSucheFolgtNachrichtenVerstecktemUndAnfragen() = open().use { store ->
